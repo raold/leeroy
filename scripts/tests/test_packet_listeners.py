@@ -82,6 +82,18 @@ class ListenersTest(unittest.TestCase):
             with self.subTest(text):
                 self.refused(text, "mod-made-up/src/Script.cpp:1: cannot tell")
 
+    def test_a_class_and_its_constructor_may_stand_in_two_files(self):
+        self.module("mod-made-up", "class B : public ServerScript\n{\npublic:\n    B();\n};\n", "src/B.h")
+        module = self.module("mod-made-up", 'B::B()\n    : ServerScript("PlayerbotsServerScript", '
+                                            "{ SERVERHOOK_ON_PACKET_SENT })\n{\n}\n", "src/sub/B.cpp")
+        code, out = self.run_tool(module)
+        self.assertEqual((code, out), (0, "1 scripts listen to sent packets, all in the calendar's list\n"))
+        # Two constructors of one class do not vouch for another class.
+        self.module("mod-made-up", 'B::B(int) : ServerScript("In", {SERVERHOOK_CAN_PACKET_RECEIVE}) { }\n', "src/B2.cpp")
+        self.module("mod-made-up", "\nclass C : public ServerScript { using ServerScript::ServerScript; };\n", "src/C.h")
+        code, out = self.run_tool(module)
+        self.assertEqual((code, out), (1, "mod-made-up/src/C.h:2: cannot tell this ServerScript's name or hooks\n"))
+
     def test_only_what_the_server_compiles_is_read(self):
         code, out = self.run_tool(self.module("mod-made-up", 'ServerScript("Test") {}', "tests/Test.cpp"))
         self.assertEqual(code, 0, out)

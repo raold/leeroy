@@ -26,6 +26,7 @@ What it looks at:
   no tg_pull in 48 h (a note while the gate is in its A/B phase, which records only alternate
   pulls of his raids and offline raids, or has failed), the gate still in its A/B phase with no
   new A/B evidence for 7 days (a note), a realm body hold or an unknown root older than 1 h,
+  realm commands this worldserver.exe refuses over a module's script mod-leeroy does not know (a FAIL),
   cast members without a persona. A table an older mind.db lacks is unavailable, a note;
 - the Realm on in mind.toml with a screen that cannot be ready (realm/blocklist.txt unavailable, or
   no cached guild name: a FAIL), the newest weekly evaluation incomplete, no secret probe ever
@@ -896,6 +897,32 @@ def _table_check(name, operation):
         return Check(name, FAIL, f"{name}: cannot read ({type(exc).__name__})")
 
 
+def _realm_scripts(conn, root: Path) -> Check:
+    """The game server refuses a realm command because an installed module has a script mod-leeroy's list does not
+    know (`..._scripts_unsupported`, as after a module update), and none of that kind was accepted since. Only what
+    the worldserver.exe of today refused counts: after a repair nothing may be due for a week."""
+    name = "realm-scripts"
+    try:
+        built = (bin_dir(root) / "worldserver.exe").stat().st_mtime
+    except OSError:
+        built = 0.0
+
+    def check():
+        refused: dict[str, list[str]] = {}
+        for kind, reason, count, first in conn.execute(
+                "SELECT kind, reason, count(*), min(settled_ms) FROM realm_direct AS r "
+                "WHERE state = 'refused' AND reason LIKE '%\\_scripts\\_unsupported' ESCAPE '\\' AND settled_ms >= ? "
+                "AND NOT EXISTS (SELECT 1 FROM realm_direct AS a WHERE a.kind = r.kind AND a.state = 'acked' "
+                "AND a.dispatched_ms >= r.settled_ms) GROUP BY kind, reason ORDER BY kind, reason", (built * 1000,)):
+            refused.setdefault(_code(reason), []).append(f"{_code(kind)} ({count} since {_when(first / 1000)})")
+        if not refused:
+            return Check(name, OK, "realm commands: none refused over a module's script")
+        said = "; ".join(f"{', '.join(kinds)} as {reason}" for reason, kinds in refused.items())
+        return Check(name, FAIL, f"realm commands: the game server refuses {said}: "
+                     "an installed module has a script that mod-leeroy's list does not know")
+    return _table_check(name, check)
+
+
 def _offline_raid(conn, now: float) -> Check:
     name = "offline-raid"
 
@@ -1293,6 +1320,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
         return [_guarded("telemetry", _telemetry, conn, root, data, now),
                 _guarded("training-gate", _gate_stall, conn, data, now),
                 _guarded("realm-holds", _realm_holds, conn, now),
+                _guarded("realm-scripts", _realm_scripts, conn, root),
                 _guarded("offline-raid", _offline_raid, conn, now),
                 _guarded("guild-raids", _guild_raids, conn, now),
                 _guarded("night-failures", _night_failures, conn, data,

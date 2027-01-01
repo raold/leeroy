@@ -14,11 +14,13 @@
 #                VERIFY_STRICT_WORKFLOWS=1): a workflow change belongs in its own PR
 #   identifiers  modules/*/src C++: added lines naming a <windows.h> macro (near, far, ...)
 #   numbering    new mind migrations against the merge target: no number taken, no hole
-#   patches      patches/mod-playerbots, mod-dungeon-clear or mod-individual-progression: the series entries the live module
-#                checkouts lack, `git am` in temporary --shared clones (scripts/ac-release-patches.py
+#   patches      patches/<module>, a workflow that pins the modules' bases, or mod-leeroy's server scripts and the
+#                calendar's list of them: the series entries the live module checkouts lack, `git am` in temporary --shared clones (scripts/ac-release-patches.py
 #                prepare, as the release does), then the pin guard on the result (CLAUDE.md's awk
 #                and the release helper's comment-aware check); --ci applies each whole series to its
-#                upstream base instead, and wants every dungeon-clear test file in its test target
+#                upstream base instead, and wants every dungeon-clear test file in its test target. Then, as
+#                `listeners`, every module's server scripts that see sent packets against that list
+#                (packet_listeners.py): one it does not know turns the guild's calendar off
 #   contract     guild/bridge command code: the mind's bridge, protocol, wire and contract test files
 #   msvc         modules/mod-leeroy/src C++: `cl /Zs` of the changed translation units with the
 #                live build's include paths and defines (modules.vcxproj)
@@ -34,9 +36,11 @@
 #                       $VERIFY_LIVE_ROOT/mind-data/mind.db)
 #   VERIFY_PYTHON       python with the mind's dependencies (default: the live mind venv; --ci: python3)
 #   VERIFY_JOBS         concurrent cl.exe (default 4)
-#   VERIFY_UPSTREAM_PLAYERBOTS, VERIFY_UPSTREAM_DUNGEON_CLEAR, VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION   --ci clone sources
+#   VERIFY_UPSTREAM_PLAYERBOTS, VERIFY_UPSTREAM_DUNGEON_CLEAR, VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION,
+#   VERIFY_UPSTREAM_OLLAMA_CHAT   --ci clone sources
 #   VERIFY_UPSTREAM_PLAYERBOTS_REF, VERIFY_UPSTREAM_DUNGEON_CLEAR_REF, VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF
-#                       --ci commit to apply each series on (the live install's upstream base); unset: the branch tip
+#                       --ci commit to apply each series on (the live install's upstream base); unset: the branch tip.
+#                       mod-ollama-chat's is build.yml's OLLAMA_SHA, as in patches.yml
 
 set -uo pipefail
 
@@ -110,14 +114,17 @@ other_files="$(for path in "${changed[@]}"; do [[ $path == .github/* ]] || print
 src_files="$(matching "^modules/[^/]+/src/.*$cxx")"
 leeroy_src="$(matching "^modules/mod-leeroy/src/.*$cxx" | present)"
 migration_files="$(matching '^mind/leeroy_mind/storage/(migrations/|db\.py$)')"
-patch_files="$(matching '^patches/(mod-playerbots|mod-dungeon-clear|mod-individual-progression)/')"
+patch_files="$(matching '^patches/(mod-playerbots|mod-dungeon-clear|mod-individual-progression|mod-ollama-chat)/')"
+pin_files="$(matching '^\.github/workflows/(build|patches|verify)\.yml$')"
+listener_files="$(while IFS= read -r path; do
+    [[ -n $path ]] && grep -lE 'ServerScript|CalendarPacketHooksSupported|kCalendarPacketProviders' "$path"; done <<<"$leeroy_src")"
 contract_files="$(matching '^mind/leeroy_mind/(bridge|protocol)\.py$|^mind/leeroy_mind/guild/|^modules/mod-leeroy/src/(LeeroyCommands\.|Guild/BotCommands\.|Lib/(LeeroyProtocol|LeeroyBridge|LeeroyGuildCommands|LeeroyBotCommandPolicy)\.)|contracts?([^a-z]|$)')"
 
 selected=()
 [[ -n $workflow_files ]] && selected+=(workflows)
 [[ -n $src_files ]] && selected+=(identifiers)
 [[ -n $migration_files ]] && selected+=(numbering)
-[[ -n $patch_files ]] && selected+=(patches)
+[[ -n $patch_files$pin_files$listener_files ]] && selected+=(patches)
 [[ -n $contract_files ]] && selected+=(contract)
 [[ -n $src_files ]] && selected+=(msvc)
 [[ -n $migration_files ]] && selected+=(migrate)
@@ -264,9 +271,34 @@ unlisted_tests() {
     done < <(test_files "$1")
 }
 
+# check_listeners: after the patches, on the modules they left in `modules_read` (--ci), or on the live install's.
+modules_read=() module_unread=0
+check_listeners() {
+    local leeroy="$repo/modules/mod-leeroy" module out
+    grep -rqs calendar_scripts_unsupported "$leeroy/src" || return 0  # no such guard, nothing to keep in step
+    if ! ((ci)); then
+        for module in "$live"/azerothcore-wotlk/modules/*/; do
+            [[ -d $module/src && $(basename "$module") != mod-leeroy ]] && modules_read+=("${module%/}")
+        done
+        ((${#modules_read[@]})) || module_unread=1
+    fi
+    local -a paths=()
+    for module in "$leeroy" "${modules_read[@]}"; do paths+=("$(native_path "$module")"); done
+    if ! out="$(pyrun "$(native_path "$here/packet_listeners.py")" --leeroy "$(native_path "$leeroy")" "${paths[@]}")"; then
+        report FAIL listeners "a module's script is not in the calendar's list: the game server would refuse every calendar command. Read what it does with a packet, then add it in LeeroyRealmCalendar.cpp"
+        indent <<<"$out"
+    elif ((module_unread)); then
+        report skip listeners "not every module could be read; of the others, $out"
+    else
+        report ok listeners "$out"
+    fi
+}
+
 check_patches_upstream() {
     local module url ref branch series clone n failed=0
-    for module in mod-playerbots mod-dungeon-clear mod-individual-progression; do
+    for module in mod-playerbots mod-dungeon-clear mod-individual-progression mod-ollama-chat; do
+        local -a how=(--3way)
+        branch=master
         series="$repo/patches/$module"
         compgen -G "$series/*.patch" >/dev/null || continue
         case "$module" in
@@ -276,11 +308,14 @@ check_patches_upstream() {
                 ref="${VERIFY_UPSTREAM_DUNGEON_CLEAR_REF:-}" ;;
             mod-individual-progression) url="${VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION:-https://github.com/ZhengPeiRu21/mod-individual-progression.git}"
                 ref="${VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF:-}" ;;
+            mod-ollama-chat) url="${VERIFY_UPSTREAM_OLLAMA_CHAT:-https://github.com/DustinHendrickson/mod-ollama-chat.git}"
+                ref="$(sed -nE 's/^ *OLLAMA_SHA: ([0-9a-f]{40})$/\1/p' "$repo/.github/workflows/build.yml")"
+                branch=main how+=(--keep-cr) ;;  # git am strips CRs, which breaks a patch to a CRLF file
         esac
-        branch=master
         clone="$scratch/upstream/$module"
         if ! git clone --quiet --filter=blob:none --branch "$branch" "$url" "$clone" 2>/dev/null; then
             report skip patches "$module: upstream clone failed"
+            module_unread=1
             continue
         fi
         if [[ -n $ref ]]; then
@@ -288,18 +323,19 @@ check_patches_upstream() {
             # tip is the nightly `patches` workflow's job.
             if ! git -C "$clone" checkout --quiet "$ref" 2>/dev/null; then
                 report FAIL patches "$module: pinned upstream base $ref not found"
-                failed=1
+                failed=1 module_unread=1
                 continue
             fi
             branch="base ${ref:0:8}"
         fi
         n="$(find "$series" -maxdepth 1 -name '*.patch' | wc -l | tr -d ' ')"
-        if ! git -C "$clone" -c user.name=verify -c user.email=verify@example.invalid am --quiet --3way "$series"/*.patch >"$scratch/am.log" 2>&1; then
+        if ! git -C "$clone" -c user.name=verify -c user.email=verify@example.invalid am --quiet "${how[@]}" "$series"/*.patch >"$scratch/am.log" 2>&1; then
             report FAIL patches "$module: the series ($n) no longer applies to upstream $branch"
             grep -E '^(error|Patch failed|CONFLICT)' "$scratch/am.log" | head -n 5 | indent
-            failed=1
+            failed=1 module_unread=1
             continue
         fi
+        modules_read+=("$clone")
         if [[ $module == mod-playerbots ]]; then
             local guard
             guard="$(pin_guard "$clone")"
@@ -409,7 +445,8 @@ check_migrate() {
 
 for check in "${selected[@]}"; do
     case "$check" in
-        patches) if ((ci)); then check_patches_upstream; else check_patches_live; fi ;;
+        patches) if ((ci)); then check_patches_upstream; else check_patches_live; fi
+            check_listeners ;;
         *) "check_$check" ;;
     esac
 done

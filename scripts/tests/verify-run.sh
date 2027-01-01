@@ -459,6 +459,11 @@ run --ci --only patches listeners; expect 1
 has 'ok   patches: mod-ollama-chat: 1 patch(es) apply to upstream base '"${oc_new:0:8}"
 has "mod-ollama-chat/src/Autopilot.cpp:1: AnotherNewScript listens to sent packets and is not in the calendar's list"
 leftovers
+# A clone that fails leaves a module unread, which is no pass.
+VERIFY_UPSTREAM_OLLAMA_CHAT="$scratch/nowhere.git" run --ci --only patches listeners
+has 'skip patches: mod-ollama-chat: upstream clone failed'
+has 'skip listeners: not every module could be read'
+lacks 'ok   listeners'
 # mod-leeroy's own scripts, and its list, are checked when they change.
 g "$leeroy" checkout --quiet listeners
 g "$leeroy" checkout --quiet -b listeners-own
@@ -466,10 +471,6 @@ listener OwnNewScript > "$leeroy/modules/mod-leeroy/src/Realm/RealmNew.cpp"
 commit "$leeroy" "a listener of our own"
 run --ci --only patches listeners; expect 1
 has "mod-leeroy/src/Realm/RealmNew.cpp:1: OwnNewScript listens to sent packets"
-# A clone that fails leaves a module unread, which is no pass.
-VERIFY_UPSTREAM_OLLAMA_CHAT="$scratch/nowhere.git" run --ci --only patches listeners
-has 'skip patches: mod-ollama-chat: upstream clone failed'
-has 'skip listeners: not every module could be read'
 # On the live install every module there is read, mod-leeroy from the checkout.
 mkdir -p "$live/azerothcore-wotlk/modules/mod-zip/src" "$live/azerothcore-wotlk/modules/mod-leeroy/src"
 listener ZipScript > "$live/azerothcore-wotlk/modules/mod-zip/src/Zip.cpp"
@@ -479,7 +480,7 @@ has "mod-zip/src/Zip.cpp:1: ZipScript listens to sent packets"
 has "mod-leeroy/src/Realm/RealmNew.cpp:1: OwnNewScript listens to sent packets"
 lacks OldLeeroyScript
 rm -r -- "$live/azerothcore-wotlk/modules/mod-zip" "$live/azerothcore-wotlk/modules/mod-leeroy"
-unset VERIFY_UPSTREAM_PLAYERBOTS VERIFY_UPSTREAM_OLLAMA_CHAT
+unset VERIFY_UPSTREAM_OLLAMA_CHAT
 leftovers
 g "$leeroy" checkout --quiet main
 
