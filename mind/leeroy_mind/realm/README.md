@@ -289,10 +289,6 @@ The desk (`calendar.py`) no longer spends a try on a fence, which an older world
 Exactly-once is unchanged: an unknown or acked ref is never sent again, busy refusals or not. A
 write native entered and cannot prove (`calendar_write_unknown`, by ack or by job) settles
 **unknown** in the direct ledger (`NATIVE_UNKNOWN`), never refused: a post reads `posted` with no
-event id and a signup counts as taken, so neither is sent again. Before, such a refusal freed the
-ref, and a post could have been made twice.
-No migration. After release, a ref an older worldserver gave up for busy refusals alone is tried
-again while its event is still ahead and its refusals' ledger rows survive (until now the prune
-kept only the newest 512 refusals): as of 2026-11-14, the raid nights of 11-15 and 11-16 (refused
-`busy_training_cleanup` on 11-10) and a birthday on 11-20 (`busy_realm_owner`). An offline raid's
-post is tried again only while that raid runs.
+event id and a signup counts as taken, so neither is sent again. A ref given up for busy
+refusals alone is tried again while its event is still ahead and its refusals' ledger rows
+survive. An offline raid's post is tried again only while that raid runs.

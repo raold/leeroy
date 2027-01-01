@@ -32,7 +32,7 @@ observation exists. If no measured component has positive weight, this mean is
 zero. Then subtract the fixed owner penalties: 1.0 muted, 0.5 dial-down,
 0.5 negative nudge and 0.1 ignored. This is the owner part.
 
-The quality deduction is `w_quality * clamp(-(hits + guard_penalty), -1, 0)`.
+The quality deduction is the `quality` weight times `-min(1, hits + guard_penalty)`.
 The four detector hits and the maximum guard cost (rewrite 0.25, react 0.5,
 drop 1) can only lower the result. A completed shared screen, a historical
 signals receipt on a supported game row, a detector observation or a live
@@ -198,8 +198,8 @@ registry, the schema requires a null arm; coaching still works.
 
 `python -m leeroy_mind learn lessons --data-dir <data> [--guid N]` opens the
 database read-only, without migration, and prints unexpired active/proposed notes
-to the terminal. Text never enters logs. The stage stores notes but does not yet
-change live prompts unless the separate `apply` switch below is enabled. The Lab
+to the terminal. Text never enters logs. The stage only stores notes; the `apply`
+switch below, on by default, is what brings approved ones into live prompts. The Lab
 provides approve, veto, expire and freeze controls.
 
 The central outgoing-line commit writes one recipe per generation, anchored to
@@ -336,8 +336,8 @@ their existing behavior. Optional typing and callback arms also need
 
 Application reads effective freezes, including Lab overrides. TOML freezes cannot
 be lifted by the Lab. A global or member freeze is identical to `apply = false`
-for generated prompts and model options: this task supplies no arms, lessons,
-fingerprint hint or callback. Established features remain their off baseline,
+for generated prompts and model options: no arms, lessons, fingerprint hint or
+callback are supplied. Established features remain their off baseline,
 including banter's pre-existing fingerprint instruction and typing realism.
 Active application replaces banter's old hint with an audience-scoped baseline
 in its mandatory instruction, so trimming learned style or a later freeze cannot

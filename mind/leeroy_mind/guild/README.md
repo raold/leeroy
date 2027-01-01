@@ -100,8 +100,7 @@ whose database transaction failed cannot be billed on the strength of an empty
 corpse. Old pre-feature uncertain/gone awards have no native proof and are not
 retroactively charged. Keep the Characters receipt table with database backups.
 
-No live configuration or database is changed by this PR. No mind migration is
-needed; native creates its table asynchronously on the first opted-in give.
+No mind migration is needed; native creates its table asynchronously on the first opted-in give.
 
 ## His own group's raid record
 

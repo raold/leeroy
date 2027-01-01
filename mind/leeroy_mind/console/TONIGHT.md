@@ -49,8 +49,3 @@ with configured and running state kept separate (see the console README).
 Other config values and the blocklist's contents stay private; only blocklist
 presence is checked. A newer mind.toml is marked for restart when the running
 process's start time is available. No toggle changes configuration from here.
-
-Deploy this PR with the normal mind-only `bash scripts/ac-release.sh <commit>`
-flow, then restart the console to load the new tab and static files. No migration
-or native rebuild is needed. The implementation and tests do not deploy it or
-change any live services.

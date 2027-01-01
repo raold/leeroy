@@ -25,7 +25,7 @@ null. This is a conservative timestamp, not a fabricated citation.
 
 The `member_claim` table keeps provenance, first/last observation, count, expiry
 and supersession history. Sources are `chat` (extracted) and `owner` (reserved for
-explicit corrections through the store API); this PR adds no correction UI.
+explicit corrections through the store API; there is no UI for them).
 Subject keys are casefolded and whitespace-normalized. Embeddings reuse `Embedder`
 and sqlite-vec: 512 float32 dimensions, cosine distance, per-guid partitions,
 16-vector chunks. Superseded and expired rows retain history; their vectors are
