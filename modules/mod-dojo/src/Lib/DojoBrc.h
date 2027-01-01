@@ -518,6 +518,11 @@ struct ZealotSeen
     Spot at;
     uint32_t stacks;   // of its own Evolution
 };
+// Whom Karsh attacks: a member, or anything else (a pet, a guardian), which has no guid here.
+struct VictimNow
+{
+    std::optional<uint64_t> member;
+};
 struct PullNow
 {
     std::optional<double> bossPct;  // none: the boss is gone
@@ -526,6 +531,7 @@ struct PullNow
     std::vector<uint32_t> trash;    // the entries of the living trash in the fight
     std::vector<MemberNow> members;
     std::vector<ZealotSeen> zealots;  // Corla's
+    std::optional<VictimNow> victim;  // Karsh's; none: he attacks nobody
 };
 // A boss as the instance has it, and the pull's part that is his (no boss: it is gone). All five despawn on evade,
 // which leaves them dead at 0 health until that update is over: only a done state makes a dead boss's health a reading.

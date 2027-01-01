@@ -1511,7 +1511,7 @@ class NearTest(unittest.TestCase):
         fixture = Path(__file__).resolve().parents[2] / "modules/mod-dojo/tests/fixtures/brc_diag_lines.jsonl"
         cases = [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
         lines = [c["line"] for c in cases if c["kind"] == "state"]
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 6)
         self.assertTrue(all(" xy=" in line for line in lines))
         read = brc_diag.states(lines, "romogg", 2) + brc_diag.states(lines, "corla", 1)
         self.assertEqual([[m["on"] for m in s["members"]] for s in read],
@@ -1541,6 +1541,64 @@ class NearTest(unittest.TestCase):
     def test_karsh_s_tries_show_it_and_no_other_boss_s(self):
         self.assertIs(read("karsh").shown.get("near_30s"), True)
         self.assertNotIn("near_30s", read("beauty").shown)
+
+
+class CooledTest(unittest.TestCase):
+    """PM, 2026-12-31, with playerbots patch 0125, which lets Karsh's armour run out: when it did, for how long, and
+    whom he was fighting then. It is only told: no try counts as anything else for it."""
+
+    @staticmethod
+    def karsh(ended=None, cold=None, victims=(), seed=1):
+        """A kill of 90 s. `victims`: whom he attacks by the state line of each ms; the others say the tank."""
+        on = dict(victims)
+        lines = [f"{line} victim={on.get(int(re.search(r' ms=(\d+)', line)[1]), 1001)}"
+                 if "dojo_brc_state" in line and ended else line for line in pull_lines("karsh", 77)]
+        return read("karsh", [f"{line} armour_ended_ms={ended} cold_ms={cold}" if "dojo_brc_karsh" in line and ended
+                              else line for line in lines], seed=seed)
+
+    @staticmethod
+    def told(*found):
+        boss = brc_diag.boss_report(PARTS["karsh"], list(found))
+        return [line for line in brc_diag.text(dict(
+            diagnosis="d", out="o", finished=True, left=[], sets_wait="no", waits_for=[], open=[], voids=[],
+            faults_first=[], follower=None, follower_before=[], bosses=[boss])).splitlines() if "armour" in line]
+
+    def test_each_time_is_told_with_whom_he_was_fighting(self):
+        t = self.karsh("28000,71000", "12600,3000", {30000: 1004, 35000: 1004, 40000: "other"})
+        self.assertEqual(t.shown.get("cooled"), [dict(at_ms=28000, ms=12600, on=["d", "other"]),
+                                                 dict(at_ms=71000, ms=3000, on=[])])
+        self.assertEqual(self.told(t), ["  seed 1: his armour ran out at 28.0 s for 12.6 s (he was on d, other), "
+                                        "at 71.0 s for 3.0 s (no state line says whom he was on)"])
+        nobody = self.karsh("28000", "5000", {30000: "none"})
+        self.assertEqual(nobody.shown["cooled"], [dict(at_ms=28000, ms=5000, on=["none"])])
+        stranger = self.karsh("28000", "5000", {30000: 4711})  # no member of that state line
+        self.assertEqual(stranger.shown["cooled"], [dict(at_ms=28000, ms=5000, on=["4711"])])
+
+    def test_an_armour_that_held_is_told_as_such(self):
+        t = self.karsh("none", "none")
+        self.assertEqual(t.shown.get("cooled"), [])
+        self.assertEqual(self.told(t), ["  seed 1: his armour never ran out"])
+
+    def test_an_older_log_says_nothing_of_it_and_reads_as_before(self):
+        t = self.karsh()
+        self.assertIsNone(t.shown.get("cooled", 0))
+        self.assertEqual(self.told(t), [])
+        self.assertEqual([t.shown[k] for k in ("avoidable", "counted")],
+                         [dict(cleave_nontank=0), dict(reheat_stacks="3,5")])
+
+    def test_fields_that_cannot_be_read_are_named_and_change_nothing_in_the_try(self):
+        good = self.karsh("28000", "5000")
+        for ended, cold in (("28000", "none"), ("28000,71000", "5000"), ("28000", "5000,"), ("na", "na"), ("-1", "4"),
+                            ("none", "5000")):
+            with self.subTest(ended=ended, cold=cold):
+                t = self.karsh(ended, cold)
+                self.assertEqual(t.shown.get("cooled"), "unreadable")
+                self.assertEqual(self.told(t), ["  seed 1: when his armour ran out can't be read"])
+                self.assertEqual((t.pull, t.harness, t.look, brc_diag.verdict(t)),
+                                 (good.pull, good.harness, good.look, brc_diag.verdict(good)))
+
+    def test_only_karsh_s_tries_have_it(self):
+        self.assertNotIn("cooled", read("beauty").shown)
 
 
 class FollowTest(unittest.TestCase):
