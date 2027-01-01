@@ -448,7 +448,8 @@ def record_post(app, seed, speaker, message, now):
         ident = int(seed.key.split(":")[1])
         row = ledger.get(app.store.conn, ident)
         req = json.loads(row["value"])
-        if (not open_request(app.store.conn, req, row["proposed"], now) or req.get("officer") != speaker
+        if (row["status"] != "proposed"  # he overruled it, or it expired, while the officer wrote
+                or not open_request(app.store.conn, req, row["proposed"], now) or req.get("officer") != speaker
                 or req.get("guid") not in members(app)):
             raise BankRefused("bank_request_stale")
         ledger.settle(app.store, ident, settled_by=speaker, message=message, now=now)
