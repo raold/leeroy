@@ -328,9 +328,8 @@ cancelled, as by his login (log `turing_picker_stopped`); its process ends with 
   separate windows spreads more. **A change under about 0.10 between two nights or windows is
   within noise.**
 - The window is `days` long (14), so a change to how members type shows only as fast as new
-  lines replace old ones in a family: after the typing texture went on (2026-11-15) the next
-  night's game and private windows held about 1% textured member lines, because he had not
-  played since. Compare windows that lie wholly after a change, or replay it (`turing texture`).
+  lines replace old ones in a family.
+  Compare windows that lie wholly after a change, or replay it (`turing texture`).
 - Latency and bursts are partly properties of the talk pipeline's timing, not the model's
   writing; they are real tells all the same, since a human reader sees them.
 - The judge is the same reflection model every night and sees a small sample; read its rate as
