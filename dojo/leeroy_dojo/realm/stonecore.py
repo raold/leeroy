@@ -126,7 +126,7 @@ GOLD_RANGE = (1673, 11712)  # C8: ToT's trash gold, which is BRC's (the PM's cor
 # name. On other files the sets neither start nor judge, so rows staged anew change both in one commit.
 LOAD_COUNTS = {"entries": 31, "guids": 292, "spells": 107}
 LOAD_FILES = {"stonecore.sql": "5d653a32543b3591731b7463fe7f56797372d61500e5976ab01c504134d4f3c3",
-              "stonecore-creatures.sql": "98eb800fc1cad2b068b84a875824b918514fc41e3ac2740c807287c420da337e"}
+              "stonecore-creatures.sql": "4ae402e123c969d06c6c501f9d9225eaad67ec642af61a9b095a05316d51738c"}
 
 # G9: StonecorePolicy::PlayerAuras(boss), and every creature the Stonecore's scripts name, Millhouse and the Gravity
 # Well among them (a caster of one of these is a Stonecore creature).

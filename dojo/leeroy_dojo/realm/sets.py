@@ -295,7 +295,8 @@ TJS = Sets(key="tjs", label="TJS", overlay="dungeon-gate",
            stim_gates=tjs.stimulus_gates, instance=tjs.INSTANCE, hits=tjs.COUNTED_HITS,
            variants=_tjs_variant, layers=("jade-serpent-960", "jade-serpent-spells"),
            world_rows=(("map_dbc", (("ID", tjs.MAP),)),
-                       ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT)))),
+                       ("instance_template", (("map", tjs.MAP), ("script", tjs.INSTANCE_SCRIPT))),
+                       own_on_each(107223)),  # the suns' Sunfire Rays
            party=_tjs_party, clears=(tjs.CLEARS_86, tjs.CLEARS_85), runless=("G1", "G8", "G9", "G11"),
            limit="set A says nothing about parties with a druid or shaman healer; set B's seed 11 has a druid, and "
                  "only its clear is judged (A24)")
@@ -321,7 +322,8 @@ STONECORE = Sets(key="sc", label="Stonecore", overlay="dungeon-gate",
                  counted=stonecore.LOAD_FILES,
                  world_rows=(("map_dbc", (("ID", 725),)),
                              ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
-                             own_on_each(78859)))
+                             own_on_each(78859),
+                             ("gameobjectdisplayinfo_dbc", (("ID", 10265),))))  # Corborus's door
 TABLES = {"brc": BRC, "tott": TOTT, "tjs": TJS, "sc": STONECORE}
 # B's gate (PM 2026-12-24, Q-A): dungeon-gate and two logging keys, the pull trace; a dungeon-gate table runs under
 # it too. Every other overlay, the R8 capture's included, stays refused.
