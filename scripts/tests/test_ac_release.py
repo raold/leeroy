@@ -27,11 +27,7 @@ class Installation(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix="leeroy-release-tests-")
         cls.template = Path(cls.temp.name) / "template"
         cls.template.mkdir()
-        cls.git_at(cls.template, "init", "-q", "-b", "main")
-        cls.git_at(cls.template, "config", "user.name", "Release Test")
-        cls.git_at(cls.template, "config", "user.email", "release@example.invalid")
-        cls.git_at(cls.template, "config", "core.autocrlf", "false")
-        cls.git_at(cls.template, "config", "commit.gpgsign", "false")
+        cls.new_repo(cls.template)
         files = {
             ".gitignore": "build/\nazerothcore-wotlk/\nmind-data/\nvoice-data/\nactions.log\nstubs/\n.superpowers/\n__pycache__/\n",
             "mind/app.py": "original\n",
@@ -145,6 +141,15 @@ exit "${FAIL_HEALTH:-0}"
     def git_at(root, *args):
         return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.PIPE).strip()
 
+    @classmethod
+    def new_repo(cls, root):
+        """Without git's own maintenance: on Linux it runs on after a commit, and its lock file can vanish while a
+        test copies the folder."""
+        cls.git_at(root, "init", "-q", "-b", "main")
+        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false"), ("maintenance.auto", "false")):
+            cls.git_at(root, "config", key, value)
+
     def git(self, *args):
         return self.git_at(self.root, *args)
 
@@ -245,10 +250,7 @@ exit "${FAIL_CONSOLE:-0}"
     def module(self, name):
         repo = self.root / "azerothcore-wotlk/modules" / name
         repo.mkdir(parents=True)
-        self.git_at(repo, "init", "-q", "-b", "main")
-        for key, value in (("user.name", "Release Test"), ("user.email", "release@example.invalid"),
-                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
-            self.git_at(repo, "config", key, value)
+        self.new_repo(repo)
         self.write(repo / "payload.txt", "base\n")
         if name == "mod-playerbots":
             self.write(repo / "src/Bot/RandomPlayerbotMgr.cpp", self.PIN)
@@ -1009,39 +1011,6 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
                 said = trace.read_text(encoding="utf-8", errors="replace")
                 self.assertIn("commit", said)
                 self.assertNotIn("maintenance", said)
-
-    def test_experiment_for_this_commit_only(self):
-        """How often a copy right after a commit meets the lock file, and what the setting changes."""
-        if sys.platform != "linux":
-            self.skipTest("git's maintenance runs in the background on Linux only")
-        said = [subprocess.check_output(["git", "version"], text=True).strip()]
-        for setting, value in ((None, None), ("maintenance.auto", "false"), ("gc.auto", "0")):
-            for wait in (False, True):
-                repo = self.root.parent / f"experiment-{setting}-{wait}"
-                self.git_at(self.root.parent, "init", "-q", "-b", "main", str(repo))
-                for key, text in (("user.name", "T"), ("user.email", "t@example.invalid"), (setting, value)):
-                    if key:
-                        self.git_at(repo, "config", key, text)
-                seen, failed = 0, 0
-
-                def look(folder, names):
-                    nonlocal seen
-                    if "maintenance.lock" in names:
-                        seen += 1
-                        end = time.monotonic() + 5
-                        while wait and (Path(folder) / "maintenance.lock").exists() and time.monotonic() < end:
-                            time.sleep(0.001)
-                    return []
-                for number in range(150):
-                    self.git_at(repo, "commit", "-q", "--allow-empty", "-m", f"Commit {number}")
-                    copy = self.root.parent / "experiment-copy"
-                    try:
-                        shutil.copytree(repo, copy, ignore=look)
-                    except shutil.Error as error:
-                        failed += "maintenance.lock" in str(error)
-                    shutil.rmtree(copy)
-                said.append(f"{setting}={value} wait={wait}: 150 commits, lock listed {seen}, copies failed {failed}")
-        self.fail("EXPERIMENT\n" + "\n".join(said))
 
     def test_installed_module_patch_exported_with_other_context_is_not_applied_again(self):
         repo, _ = self.module("mod-playerbots")

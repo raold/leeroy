@@ -44,6 +44,7 @@ class PatchTests(unittest.TestCase):
             self.git(repo, "config", "user.email", "module@example.invalid")
             self.git(repo, "config", "core.autocrlf", "false")
             self.git(repo, "config", "commit.gpgsign", "false")
+            self.git(repo, "config", "maintenance.auto", "false")
             self.write(repo / "engine.cpp", "base\n")
             if name == "mod-playerbots":
                 self.write(repo / release.PIN_FILE, PIN)

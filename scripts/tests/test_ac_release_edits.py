@@ -44,7 +44,7 @@ class EditsTest(unittest.TestCase):
         cls.git_at(cls.template, "init", "-q", "-b", "live")
         # As on the owner's machine: git may turn line ends round whenever it writes a file itself.
         for key, value in (("user.name", "T"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false"),
-                           ("core.autocrlf", "true"), ("core.safecrlf", "false")):
+                           ("core.autocrlf", "true"), ("core.safecrlf", "false"), ("maintenance.auto", "false")):
             cls.git_at(cls.template, "config", key, value)
         for name, data in cls.COMMITTED.items():
             cls.put(cls.template / name, data)
