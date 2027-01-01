@@ -118,10 +118,9 @@ class Release:
         yes = native.check_report(self.root, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
         print("\n".join([*yes.rests, imported.untested(self.root),
                          *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
-        report = json.loads((Path(args.run) / "report.json").read_text(encoding="utf-8"))
         return dict(
-            build=args.build, core=report["source"]["revisions"]["core"], judge=report["source"]["judge"],
-            sql=report["sql"], data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
+            build=args.build, core=yes.core, judge=yes.judge, sql=yes.sql, strand_off=yes.strand_off,
+            data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
             bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
 
     def judge(self) -> None:
@@ -151,7 +150,7 @@ class Release:
             raise Refused([f"{free:.0f} GB are free, not {FREE_GB}"])
         record = imported.rehearse(self.root, self.out, judged["build"], judged["core"])
         self.notes.keep("sql", self._new_sql(record))
-        config.plan(self.root, self.out, self.args.settings, judged["rest"])
+        config.plan(self.root, self.out, self.args.settings, judged["rest"], judged["strand_off"])
         self._rows().check()
 
     def _tested(self, build: str) -> None:
@@ -552,7 +551,8 @@ def main(argv: list[str], wait=time.sleep) -> int:
             command.add_argument(f"--{argument}", required=True, type=kind, help=what)
         if name in ("check", "go"):
             for argument, kind, what in (
-                    ("run", Path, "the sets' folder"), ("sha", str, "its report's sha256"),
+                    ("run", Path, "the sets' folder, or the stimuli's by the simpler rule"),
+                    ("sha", str, "its report's sha256"),
                     ("strand", Path, "the folder of Strand's runs"), ("approvals", Path, "the PM's signed lines"),
                     ("build", str, "the judged build's commit"), ("dungeon", str, "its key, brc for Blackrock")):
                 command.add_argument(f"--{argument}", required=True, type=kind, help=what)

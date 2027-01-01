@@ -34,6 +34,8 @@ HAD_A_WORLD = re.compile(
 NO_TOTALS = "pmon totals missing"  # the cost that nobody can judge; any other problem with it is a loss
 NO_COST = "nobody can judge its cost"
 AFTER = "all four runs that decide have to begin after it"
+OFF = ("Strand of the Ancients stays as it is today; its new tactics are in but switched off until their own test has "
+       "passed.")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
 # Runs in the judge's own code: argv is its dojo/, the folder of a run that broke off, and by the name of each of its
 # traces the line that decides. A match that isn't over is judged by its rounds that are: what those broke stays broken.
@@ -391,10 +393,11 @@ def _look(files: Files, kept: Kept, same: list[Run], realm: Path | None, finishe
     return None if _before_any_world(files, kept, logs) else _killed(files, kept, logs, finished)
 
 
-def check(files: Files, folders: list[Path], source: dict, realm: Path | None, finished) -> Found:
+def check(files: Files, folders: list[Path], source: dict, realm: Path | None, finished, without=False) -> Found:
     """Whether Strand's test passed on the judged build, whose `source` is the one that its sets' report names. A run
     is this build's unless the records that can be read of it name another source commit. `realm` holds the logs of the
-    sets' realm, and `finished` asks the judge's own code what a run that broke off had finished."""
+    sets' realm, and `finished` asks the judge's own code what a run that broke off had finished. `without`: the PM
+    releases before that test has passed, and its tactics stay off. Then a lost run takes a line of its own."""
     try:
         judged = _build(source)
     except (KeyError, TypeError) as error:
@@ -431,10 +434,20 @@ def check(files: Files, folders: list[Path], source: dict, realm: Path | None, f
         elif run.broke and not run.lost:
             key, need = _sign(run)
             needs[key] = need
+        if without and run.lost:
+            needs["strand", name, run.report] = Need(f"it lost: {'; '.join(run.lost)}",
+                                                     reason="why it may go live all the same")
     same.sort(key=lambda run: run.folder.name)
     wrong, decides = _decide(same, judged)
-    bad += [f"{name}: {why}; {AFTER}" for name, why in sorted(after.items())
+    late = [f"{name}: {why}; {AFTER}" for name, why in sorted(after.items())
             if any(run[:15] <= name[:15] for run in decides)]
+    if without:
+        needs["without", "strand"] = Need("a release before Strand of the Ancients' own test, which "
+                                          f"{'has not passed' if same else 'was NOT played'} on this build")
+        passed = not (wrong or bad or late)
+        wrong, late, decides = ["its own test passed on this build, so `without strand` has no place"] * passed, [], {}
+    bad += late
     rests = [f"strand {run.folder.name} {run.report} {_said(run, decides)}" for run in same]
     reasons = wrong + bad + others * bool(wrong)
-    return Found([f"strand: {why}" for why in reasons], needs, rests + [f"strand {other}" for other in others])
+    return Found([f"strand: {why}" for why in reasons], needs,
+                 [OFF] * without + rests + [f"strand {other}" for other in others])

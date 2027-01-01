@@ -324,7 +324,7 @@ class JudgedCase(unittest.TestCase):
                             native_logs=self.log(run / f"s{n}", end)))
         (run / "state.json").write_text(json.dumps(dict(
             source=source or self.source, sessions=ran, faults=[], inflight=None,
-            runs=[dict(session="s1", seed=61, plan="tp-1", record=dict(
+            runs=[dict(set="corla-human", session="s1", seed=61, plan="tp-1", record=dict(
                 instance=7, startedAtMs=int(ran[0]["started_at"] + 90) * 1000))])), encoding="utf-8")
         return run
 
@@ -358,9 +358,13 @@ class JudgedCase(unittest.TestCase):
     def log(self, folder, end=None, up=True):
         """The Server.log that a run kept of a session, and its hash as the runner writes it down."""
         folder.mkdir(parents=True, exist_ok=True)
-        played = _whole()[1].get(folder.name, []) if "-sets-" in folder.parent.name else []
-        (folder / "Server.log").write_text("\n".join([*[UP] * up, *played, end or ENDED, ""]), encoding="utf-8")
+        (folder / "Server.log").write_text("\n".join([*[UP] * up, *self.played(folder), end or ENDED, ""]),
+                                           encoding="utf-8")
         return {"Server.log": sha(folder / "Server.log")}
+
+    def played(self, session):
+        """The lines of the runs that were played in this session's folder."""
+        return _whole()[1].get(session.name, []) if "-sets-" in session.parent.name else []
 
     def stim(self, folder, lines=None, ends=(ENDED, ENDED), kept=None, **more):
         """A stimulus run, with its two boots."""
@@ -371,7 +375,7 @@ class JudgedCase(unittest.TestCase):
             self.realm.world(at + timedelta(minutes=10 * n + 1), end)
             session = ("before-restart", "after-restart")[n]
             logs[session] = self.log(run / session, kept)
-        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS,
+        said = dict(kind="dojo-brc-stim", format=1, ok=True, source=self.source, rows=ROWS, merges=[],
                     preflight=self.preflight, out=str(run), stopped=True, native_logs=logs,
                     gates=[dict(name="G8", verdict="pass", detail="")],
                     stimuli=[dict(name=name, token=name, observation=dict(lines=of))
@@ -435,7 +439,10 @@ class JudgedCase(unittest.TestCase):
                 self.report["attempts"] = sets.attempts(layout, sets.BRC, self.runs / SETS, self.source)
             except Exception:  # noqa: BLE001 - a source that is damaged on purpose
                 self.report["attempts"] = []
-        run = self.play(SETS, self.report, self.state)
+        return self.ask(self.play(SETS, self.report, self.state), change)
+
+    def ask(self, run, change=lambda: None):
+        """What the command says of the report in this folder, with the lines that are signed."""
         covered, signed = self.data / "covered.txt", self.data / "approvals.txt"
         covered.write_text(self.guard or "", encoding="utf-8")
         lines = [f"release {self.build} {sha(run / 'report.json')}"]
