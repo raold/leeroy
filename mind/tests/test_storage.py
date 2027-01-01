@@ -1,11 +1,13 @@
+import asyncio
 import dataclasses
 import json
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
 
-from conftest import make_mem, unit
+from conftest import make_mem, run, unit
 from leeroy_mind.protocol import Boss, Chat, Death, Member
 from leeroy_mind.storage import db as db_module
 from leeroy_mind.storage.db import (
@@ -367,7 +369,10 @@ def test_snapshot_failure_leaves_no_partial(tmp_path, store, monkeypatch):
         def __init__(self, c):
             self._c = c
 
-        def backup(self, out):
+        def execute(self, *a):
+            return self._c.execute(*a)
+
+        def backup(self, out, **kw):
             raise sqlite3.OperationalError("boom")
 
         def close(self):
@@ -378,6 +383,122 @@ def test_snapshot_failure_leaves_no_partial(tmp_path, store, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         snapshot(store.conn, tmp_path / "s", "x", now=1_788_000_000)
     assert list((tmp_path / "s").iterdir()) == []
+
+
+class CopySource:
+    """The copy's own connection to the database, with `each` run after every step of the copy; `opened` keeps every
+    connection opened meanwhile."""
+
+    def __init__(self, conn, each):
+        self._conn, self._each = conn, each
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def backup(self, out, *, progress=lambda *a: None, **kw):
+        def step(*a):
+            self._each()
+            progress(*a)
+        self._conn.backup(out, progress=step, **kw)
+
+
+def watch_copy(monkeypatch, each=lambda: None, pages=1):
+    """The next snapshots copy `pages` pages a step and call `each` after each; the connections they open."""
+    real, opened = sqlite3.connect, []
+
+    def connect(*a, **kw):
+        conn = real(*a, **kw)
+        opened.append(conn)
+        return CopySource(conn, each) if kw.get("uri") else conn
+    monkeypatch.setattr(db_module, "SNAPSHOT_PAGES", pages, raising=False)
+    monkeypatch.setattr("leeroy_mind.storage.db.sqlite3.connect", connect)
+    return opened
+
+
+def closed(conn) -> bool:
+    try:
+        conn.total_changes
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+async def stopped_copy(store, dir, monkeypatch, **kw):
+    """A snapshot cancelled after its third step: (the connections it had opened, the steps it took)."""
+    loop, steps = asyncio.get_running_loop(), []
+
+    def each():
+        steps.append(1)
+        if len(steps) == 3:
+            loop.call_soon_threadsafe(task.cancel)
+        if len(steps) >= 3:
+            time.sleep(0.02)  # the loop gets to it while most of the copy is still to come
+    opened = watch_copy(monkeypatch, each)
+    task = asyncio.create_task(db_module.snapshot_off_loop(store.conn, dir, "night", **kw))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return opened, len(steps)
+
+
+def test_a_cancelled_snapshot_is_none_and_costs_no_older_one(tmp_path, store, monkeypatch):
+    d = tmp_path / "snaps"
+    whole = snapshot(store.conn, d, "night", now=1_788_000_000)
+    pages = store.conn.execute("PRAGMA page_count").fetchone()[0]
+    opened, steps = run(stopped_copy(store, d, monkeypatch, keep=1, now=1_788_000_100))
+    assert steps < pages / 2  # it ended where it was, not at the end of the copy
+    assert list(d.iterdir()) == [whole]
+    assert len(opened) == 2 and all(closed(c) for c in opened)
+
+
+@pytest.mark.parametrize("where", ["copy", "rename"])
+def test_a_failed_snapshot_is_none_and_costs_no_older_one(tmp_path, store, monkeypatch, where):
+    d = tmp_path / "snaps"
+    whole = snapshot(store.conn, d, "night", now=1_788_000_000)
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+    opened = watch_copy(monkeypatch, full if where == "copy" else lambda: None, pages=50)
+    if where == "rename":
+        monkeypatch.setattr("leeroy_mind.storage.db.os.replace", full)
+    with pytest.raises(OSError) as failed:  # held: its traceback would keep an unclosed connection alive
+        snapshot(store.conn, d, "night", keep=1, now=1_788_000_100)
+    assert failed.value.errno == 28
+    assert list(d.iterdir()) == [whole]
+    assert len(opened) == 2 and all(closed(c) for c in opened)
+
+
+def test_writes_during_a_snapshot_neither_restart_it_nor_get_into_it(tmp_path, store, monkeypatch):
+    """The copy goes in steps, and a write between two of them starts it over unless it holds one read transaction."""
+    store.set_meta("before", "1")
+    pages = store.conn.execute("PRAGMA page_count").fetchone()[0]
+    other = sqlite3.connect(tmp_path / "mind.db", timeout=5)
+    steps = []
+
+    def write():
+        steps.append(1)
+        assert len(steps) <= pages + 2, "the copy started over"
+        other.execute("INSERT OR REPLACE INTO meta VALUES ('during', ?)", (str(len(steps)),))
+        if len(steps) == 2:
+            other.execute("CREATE TABLE migrated (x)")
+            other.execute("PRAGMA user_version = 9999")
+        other.commit()
+    opened = watch_copy(monkeypatch, write)
+    try:
+        path = snapshot(store.conn, tmp_path / "snaps", "x", now=1_788_000_000)
+        assert len(steps) > 2 and all(closed(c) for c in opened)
+        other.execute("PRAGMA busy_timeout = 0")
+        assert other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0  # nobody reads any more
+    finally:
+        other.close()
+    monkeypatch.undo()
+    copy = sqlite3.connect(path)
+    try:
+        assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert copy.execute("PRAGMA user_version").fetchone()[0] == latest_version()
+        assert dict(copy.execute("SELECT key, value FROM meta WHERE key IN ('before', 'during')")) == {"before": "1"}
+        assert not copy.execute("SELECT 1 FROM sqlite_master WHERE name = 'migrated'").fetchall()
+    finally:
+        copy.close()
 
 
 def test_keyed_upsert_cleans_the_lookup_key(store):
