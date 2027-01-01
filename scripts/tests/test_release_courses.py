@@ -31,6 +31,8 @@ def _played():
 
 
 class CourseTest(JudgedCase):
+    AFTER = 24  # some courses last until the evening
+
     def setUp(self):
         super().setUp()
         self.now, self.up, self.tries = (DAY + timedelta(hours=12)).timestamp(), False, 0
@@ -133,8 +135,8 @@ class CourseTest(JudgedCase):
         covered, approvals = self.data / "covered.txt", self.data / "approvals.txt"
         covered.write_text("watched from 2026-12-20 00:00:00 to 2026-12-25 00:00:00: claude-brc\n", encoding="utf-8")
         report = sha(out / "report.json")
-        approvals.write_text("\n".join([f"release {self.build} {report}", f"guard {covered} {sha(covered)}", *signed]),
-                             encoding="utf-8")
+        approvals.write_text("\n".join([f"release {self.build} {report}", f"guard {covered} {sha(covered)}",
+                                        *(line() for line in self.beside.values()), *signed]), encoding="utf-8")
         return self.command(["report", "--repo", str(self.repo), "--run", str(out), "--sha", report, "--strand",
                              str(self.runs), "--build", self.build, "--dungeon", "brc", "--approvals", str(approvals)])
 

@@ -165,11 +165,11 @@ class ReportTest(JudgedCase):
                 self.refused(f"state.json: it was judged with {kept and OLDER}, and the report names {STIM}")
 
     def test_lines_of_other_runs_that_the_judge_was_shown_are_named(self):
-        """Without them the second judgment gives another verdict, as if somebody had changed one (M16)."""
+        """Else the second judgment gives another verdict, as if somebody had changed one (M16)."""
         shown = "20261220_170000-brc-control-eeeeeeee"
         self.report["shown_by"] = [dict(folder=shown, counters={}, nothing=[], differs=[], logs={},
                                         worldserver_sha256="4" * 64)]
-        self.refused(f"shown_by: .*{shown}")
+        self.refused(f"judge, again: .*{shown}")
 
     def test_a_judge_that_can_t_judge_the_folder_again_refuses(self):
         for change, words in ((lambda: (self.sql / "blackrock-caverns.sql").unlink(), "judge, again: "),
@@ -890,7 +890,7 @@ class WorldTest(JudgedCase):
         self.setUp()
         self.play(SETS, None, self.state)
         logs = {n: self.log(self.runs / SETS / f"s{n}") for n in (1, 2)}
-        third = dict(name="s3", started_at=(at + timedelta(hours=3)).timestamp(), booted=False, native_logs={})
+        third = dict(name="s3", started_at=(at + timedelta(hours=2)).timestamp(), booted=False, native_logs={})
         self.state["sessions"] = [*(dict(s, native_logs=logs[n]) for n, s in enumerate(ran, 1)), third]
         self.goes_on()
 
@@ -899,7 +899,7 @@ class WorldTest(JudgedCase):
         run = self.play(SETS, None, self.state)
         shutil.copytree(run / "s1", run / "s3", ignore=shutil.ignore_patterns("Server.log"))
         ran = json.loads((run / "state.json").read_text(encoding="utf-8"))["sessions"]
-        at = (began(SETS) + timedelta(hours=3)).timestamp()
+        at = (began(SETS) + timedelta(hours=2)).timestamp()
         self.state["sessions"] = [*ran, dict(dict(name="s3", started_at=at, native_logs={}), **more)]
         self.report["boots"] += "booted" not in more  # as the judge counts them
 
@@ -907,7 +907,7 @@ class WorldTest(JudgedCase):
         """Its runner was stopped before it wrote that down. What isn't there is no "no" (PM, 2026-12-31)."""
         line = f"crash {SETS}/s3 none the runner was stopped while the start was held"
         for of in ({}, dict(booted=None)):
-            for world in (None, "15:01"):
+            for world in (None, "14:01"):
                 with self.subTest(of=of, world=world):
                     self.setUp()
                     self.third(**of)
@@ -1295,11 +1295,14 @@ class OtherRunTest(JudgedCase):
         self.goes_on()
 
 
+KILLED = "worldserver-20261220_184100.out"
+
+
 class DamagedTest(JudgedCase):
     """A file that is there and can't be read whole refuses with its name, whoever would have read it. Three times a
     caller had gone on without one (PM, 2026-12-31). So no list here says which files there are: a yes says what it
     rests on, and each of those is damaged."""
-    OTHERS = "20261220_080000-brc-stim-dddddddd"
+    OTHERS = "20261220_070000-brc-stim-dddddddd"
     CUTS = dict(cut=lambda data: data[:len(data) // 2], empty=lambda data: b"")
     GONE = dict(CUTS, gone=lambda data: None)
     WRONG = dict(CUTS, twice=lambda data: data.replace(b"{", b'{"by": 1, "by": 2, ', 1), null=lambda data: b"null",
@@ -1362,7 +1365,7 @@ class DamagedTest(JudgedCase):
         rests = [path for path in self.rests_on() if path.suffix == ".json"]
         there = sorted(path for folder in self.runs.glob("*-brc-*") for path in folder.glob("*.json"))
         self.assertEqual(rests, there)
-        self.assertEqual(len(there), 25)
+        self.assertEqual(len(there), 33)  # those of the sets and stimuli, the rounds and the three readings
         for path in there:
             folder, name = path.parent.name, path.name
             for how, damage in self.WRONG.items():
@@ -1388,12 +1391,13 @@ class DamagedTest(JudgedCase):
         names = {path.name for path in rests}
         self.assertLessEqual({"Server.log", "boot-Server.log", "boot-Errors.log", "blackrock-caverns.sql",
                               "blackrock-caverns-creatures.sql", "covered.txt", "approvals.txt",
-                              "worldserver-20261220_120100.out"}, names)
+                              "worldserver-20261220_120100.out", "restart.txt", KILLED}, names)
         for path in rests:
             for how, damage in self.GONE.items():
                 with self.subTest(folder=path.parent.name, name=path.name, how=how):
                     code, said = self.damaged(path, damage)
-                    self.assertEqual(code, 1, said)
+                    # The world that the restart test killed left its output cut, wherever that was.
+                    self.assertEqual(code, 0 if (path.name, how) == (KILLED, "cut") else 1, said)
 
     def test_a_record_that_only_the_judge_s_own_code_reads_refuses(self):
         """A later judge may read one that nothing here knows of yet."""

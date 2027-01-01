@@ -13,7 +13,8 @@ from typing import NamedTuple
 
 from .approvals import Files, Need, Needs
 
-UP = re.compile(rb"WORLD: World Initialized In \d+ Minutes \d+ Seconds")
+UP = re.compile(rb"WORLD: World Initialized In (\d+) Minutes (\d+) Seconds")
+BROKE = re.compile(rb"^>> (?:ABORTED|ASSERTION FAILED|FATAL ERROR)", re.M)  # the core's own word for why it ends
 HALTING = re.compile(rb"^Halting process\.\.\.\s*$", re.M)
 CLOSED = re.compile(rb"^All connections on DatabasePool '\w+_auth' closed\.\s*$", re.M)
 STAMP = "%Y%m%d_%H%M%S"
@@ -33,10 +34,18 @@ class World(NamedTuple):
     began: str = ""  # as the output's name says it
     last: float = 0.0  # when its output was last written
     realm: str = ""  # whose
+    load: int = 0  # the seconds until it was up
+    broke: bool = False  # by itself
 
     @property
     def span(self) -> tuple[datetime, datetime]:
         return datetime.strptime(self.began, STAMP), datetime.fromtimestamp(int(self.last))
+
+    @property
+    def stood(self) -> timedelta:
+        """For how long it was up, by the last write of its output."""
+        start, end = self.span
+        return end - start - timedelta(seconds=self.load)
 
     def __str__(self) -> str:
         return f"{self.realm}'s {self.file}, {self.span[0]} to {self.span[1]}"
@@ -44,9 +53,14 @@ class World(NamedTuple):
 
 def _read(files: Files, path: Path, name: str, **more) -> World:
     data = files.read(path)
-    halting = HALTING.search(data)
-    return World(name, files.sha(path), bool(UP.search(data)),
-                 bool(halting and CLOSED.search(data, halting.end())), **more)
+    halting, up = HALTING.search(data), UP.search(data)
+    return World(name, files.sha(path), bool(up), bool(halting and CLOSED.search(data, halting.end())),
+                 load=60 * int(up[1]) + int(up[2]) if up else 0, broke=bool(BROKE.search(data)), **more)
+
+
+def stamp(started_at: float) -> str:
+    """When a session started, as the folders and the outputs are named."""
+    return datetime.fromtimestamp(int(started_at)).strftime(STAMP)
 
 
 def logs(report: dict) -> Path:
@@ -57,11 +71,16 @@ def logs(report: dict) -> Path:
     return folder
 
 
-def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
-    """Every world that began in the run's time, whoever started it: from the run's own folder, or one of its sessions,
-    to the next run's folder. Sets that go on after a break run on beside later folders."""
+def times(run: Path, sessions=()) -> list[tuple[str, str]]:
+    """The run's time: from its own folder, or one of its sessions, to the next run's folder. Sets that go on after a
+    break run on beside later folders."""
     later = sorted(path.name[:15] for path in run.parent.iterdir() if path.name != run.name and FOLDER.match(path.name))
-    spans = [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
+    return [(start, next((name for name in later if name > start), "9")) for start in (run.name[:15], *sessions)]
+
+
+def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
+    """Every world that began in the run's time, whoever started it."""
+    spans = times(run, sessions)
     outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
     if strange := [path.name for path, name in outputs.items() if name is None]:
         raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")

@@ -5,7 +5,8 @@ The judge's own code judges the folder again, and says what the machine's guard 
 which runs the build had. It is never this checkout's copy (`judge`).
 
 What this can't know: sets of the same build in the data folder of another realm, a run whose folder was gone before the
-sets were judged, and a crash in the build's rounds, tries, diagnosis or control runs."""
+sets were judged, and a crash in a run of the build that no signed line names. The rounds and readings are in
+beside.py."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -26,6 +27,11 @@ SAME = ("kind", "format", "sql", "overlay", "mode", "rows", "partial", "stopped_
 # The records of a run that say whose build it was, and those beside them. A later judgment adds a report.<time>.json.
 OF_A_BUILD = ("report.json", "state.json", "progress.json")
 RECORDS = (*OF_A_BUILD, "guard-void.json", "guard-notes.json", "cleared.json")
+# And those of the runs that showed the judge a counter: the report of each kind, and a person's rulings, a list.
+OF_SHOWN = ("control-report.json", "rounds-report.json")
+RULINGS = "rulings.json"
+RESUMED = ("after every `--resume` comes `realm sets --judge <run>`, with a `--shown-by <folder>` for each run that "
+           "showed it a counter, from the judge's checkout")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError)
 # Runs in the judge's own code: argv is its dojo/, the repository, the sets' folder and the table's key.
 ASK = r'''
@@ -50,7 +56,14 @@ def again():  # from the folders alone: the state keeps a copy of the stimuli's 
     fresh = {name: value for name, value in copy.deepcopy(state).items() if name != "judged_with"}
     if held := sets._take_voids(run, fresh):
         raise ValueError(f"the guard held {', '.join(str(one['plan']) for one in held)}, and the state doesn't say so")
-    said = sets.judge(layout, table, run, fresh, ids.load_ids(paths, layers=layers), dict(void_error=None))
+    now, named, shown = dict(void_error=None), [], report.get("shown_by", [])
+    # The runs that showed the judge that a counter counts. It adds the sets' own stimuli by itself.
+    if others := [of["folder"] for of in shown if of["folder"] != report["stimuli_report"]]:
+        lines, now["shown_by"] = table.shown_by([run.parent / name for name in others], source)
+        named = [lines]
+    said = sets.judge(layout, table, run, fresh, ids.load_ids(paths, layers=layers), now, *named)
+    if json.loads(json.dumps(said.get("shown_by", []))) != shown:
+        raise ValueError("the runs in shown_by don't show what the report says")
     return dict(gates=[[gate["name"], gate["verdict"]] for gate in said["gates"]],
                 **{name: said[name] for name in ("crashed", "manual", "boots", "stimuli_report")})
 def rows(folder):
@@ -58,7 +71,7 @@ def rows(folder):
     return basis.digest(of["rows"]) == of["source"]["rows_sha256"]
 folders = [run, *sorted(run.parent.glob(f"*-{key}-stim-*"))]
 answer(voids={folder.name: ask(sets.voids, folder) for folder in folders}, unplayed=ask(unplayed), again=ask(again),
-       rows=ask(rows, run),
+       rows=ask(rows, run), shown=ask(lambda: sets.shown_text(report) if report.get("shown_by") else []),
        stimuli_rows=ask(rows, run.parent / str(report["stimuli_report"])),
        merges=ask(basis.merges, source["revisions"]["source"], source["judge"]),
        attempts=ask(sets.attempts, layout, table, run, source),
@@ -92,17 +105,25 @@ def _of_another(build: str, records: dict[str, dict]) -> bool:
     return bool(named) and None not in named and build not in named
 
 
-def _kept(files: Files, run: Path, key: str, build: str) -> tuple[dict[str, Kept], list[str], list[str]]:
+def _named(report: dict) -> list[str]:
+    """The folders in `shown_by` that a person named. The judge lists the sets' own stimuli there too, and those are
+    asked as the run that the passes rest on (PM, 2026-12-31)."""
+    return [of["folder"] for of in report.get("shown_by") or [] if of["folder"] != report.get("stimuli_report")]
+
+
+def _kept(files: Files, run: Path, key: str, build: str,
+          shown: set[Path]) -> tuple[dict[str, Kept], list[str], list[str]]:
     """The records in every folder that this check and the judge's own code look into, by the folder's name; why any of
     them refuses; and what a yes says. They are read here and nowhere else, before that code is asked, so nobody after
     this can take a damaged record for a missing one. It is let go only if the others beside it say that the run is
     another build's, and a yes names it."""
     found, bad, rests = {}, [], []
-    for folder in sorted({run, *run.parent.glob(f"*-{key}-stim-*"), *run.parent.glob(f"*-{key}-sets-*")}):
+    for folder in sorted({run, *run.parent.glob(f"*-{key}-stim-*"), *run.parent.glob(f"*-{key}-sets-*"), *shown}):
         records, damaged = {}, {}
-        for path in (*(folder / name for name in RECORDS), *sorted(folder.glob("report.*.json"))):
+        names = [*RECORDS, *(*OF_SHOWN, RULINGS) * (folder in shown)]
+        for path in (*(folder / name for name in names), *sorted(folder.glob("report.*.json"))):
             try:
-                if (record := files.record(path)) is not None:
+                if (record := files.record(path, list if path.name == RULINGS else dict)) is not None:
                     records[path.name] = record
             except Refused as error:
                 damaged[path.name] = error.reasons
@@ -183,7 +204,7 @@ def _plain(report: dict, run: Path) -> list[str]:
             if not isinstance(report.get(name), kind) or not report[name]]
     if not {"stopped", "preflight", "sessions"} & set(report):
         bad.append("stopped, preflight, sessions: missing, as after a `realm sets --judge` that could not take them "
-                   "over; only `--resume` writes how the run ended")
+                   f"over; only `--resume` writes how the run ended, and {RESUMED}")
     if "world_ended" in report:  # the judge writes it only if a world ended
         ends = report["world_ended"] if isinstance(report["world_ended"], list) else []
         bad += ["world_ended: there, and it names none"] * (not ends)
@@ -249,9 +270,6 @@ def _said(report: dict, run: Path, said: dict, kept: dict[str, Kept]) -> list[st
     asked = [*((name, found) for name, found in said["voids"].items() if not kept[name].another),
              *((name, found) for name, found in said.items() if name != "voids")]
     bad = [f"judge, {name}: {found['error']}" for name, found in asked if "error" in found]
-    if shown := report.get("shown_by"):
-        bad.append(f"shown_by: the report rests on lines of {', '.join(of['folder'] for of in shown)} too, and nothing "
-                   "here asks for those")
     if "said" in said["again"]:
         bad += _judged_again(report, said["again"]["said"])
     if said["rows"].get("said") is False:
@@ -300,6 +318,13 @@ def _signable(report: dict, said: dict) -> Found:
         "what shows the rows that this stimulus run ran on", proves=lambda path, data: None) for folder in unknown}, [])
 
 
+def _played(record: dict) -> datetime | None:
+    """When a run was being played: at its start, or at the end of a try of dungeon-clear's lab, which names no start.
+    What the lab writes of a group that never came or went away names neither."""
+    at = record.get("endedAt") if "batchId" in record else record["startedAtMs"]
+    return None if at is None else datetime.fromtimestamp(at / 1000)
+
+
 def _sessions(state: dict) -> list[Session]:
     """The run's sessions. One whose runner was stopped before it wrote down that its world came up had one if a run
     was begun in it, and else nobody knows (PM, 2026-12-31)."""
@@ -313,8 +338,8 @@ def _sessions(state: dict) -> list[Session]:
             for session in state["sessions"]}
     return [Session(str(session["name"]), datetime.fromtimestamp(int(session["started_at"])),
                     booted[session["name"]], dict(session.get("native_logs") or {}),
-                    min((datetime.fromtimestamp(record["startedAtMs"] / 1000) for record in runs[session["name"]]
-                         if record), default=None), len(runs[session["name"]]))
+                    min(filter(None, (_played(record) for record in runs[session["name"]] if record)), default=None),
+                    len(runs[session["name"]]))
             for session in state["sessions"]]
 
 
@@ -338,10 +363,10 @@ def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool) -> 
     return worlds.kept(files, run, named | {name: files.sha(run / name) for name in there if name not in named})
 
 
-def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session],
-                 decides: bool) -> tuple[list[worlds.World], list[str], Needs]:
+def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], decides: bool,
+                 shown: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
     """The worlds that these sets were played in, what stands against all the worlds of their time, and what those
-    need."""
+    need. A pass rests on a run that decides and on one that was shown to the judge."""
     starts = [f"{session.start:{worlds.STAMP}}" for session in sessions]
     found, own, bad, unseen = worlds.of(files, run, realm, starts), [], [], {}
     for session, until in zip(sessions, [*starts[1:], "9"]):
@@ -350,7 +375,7 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session],
         if session.booted is None:
             unseen[name] = Need(f"nobody knows whether {session.name} of {run.name} had a world, since its runner was "
                                 "stopped before it wrote that down", reason="what became of it")
-        elif session.booted and not mine and decides:
+        elif session.booted and not mine and (decides or shown):
             bad.append(why)
         elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
             unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
@@ -441,6 +466,34 @@ def _earlier_reports(files: Files, kept: Kept) -> list[str]:
     return found
 
 
+def worlds_under(files: Files, folder: Path, report: dict | None, state: dict | None,
+                 realm: Path) -> tuple[list[str], Needs]:
+    """What stands against the worlds of a run that is evidence without being one of the sets, and what those need."""
+    if state is None:
+        return [f"{folder.name}: no state.json, so nobody knows which worlds it had"], {}
+    try:
+        _, against, needs = _sets_worlds(files, folder, _realm(report, realm), _sessions(state), decides=False,
+                                         shown=True)
+    except UNREAD as error:
+        return [f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})"], {}
+    return against, needs
+
+
+def _shown(files: Files, shown: list[Kept], realm: Path, said: dict) -> Found:
+    """The runs that showed the judge that a counter counts. They are evidence, so a yes names each of their records and
+    what each gave, and how their worlds ended is asked as well (PM, 2026-12-31)."""
+    found = Found([], {}, [_text(line) for line in said["shown"].get("said") or []])
+    for folder, records, another in shown:
+        found.rests.extend(f"shown_by {folder.name}/{name} {files.sha(folder / name)}" for name in records)
+        if another:
+            continue  # it gives nothing, and the judge says so
+        report = next((records[name] for name in OF_SHOWN if name in records), None)
+        against, needs = worlds_under(files, folder, report, records.get("state.json"), realm)
+        found.bad.extend(against)
+        found.needs.update(needs)
+    return found
+
+
 def _other_runs(files: Files, run: Path, kept: dict[str, Kept], key: str, build: str, realm: Path) -> Found:
     """Every other run of these sets on the build's source commit, before and after this one: one that didn't pass needs
     a line that names its failed bars and says why it was no measurement, and none of them may hide a crash."""
@@ -486,10 +539,13 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if report.get("kind") != f"dojo-{dungeon}-sets" or not re.fullmatch(
                 rf"\d{{8}}_\d{{6}}-{re.escape(dungeon)}-sets-\w+", run.name):
             raise Refused([f"dungeon: {dungeon} was asked for, and {run.name} is of the kind {report.get('kind')}"])
-        kept, damaged, rests = _kept(files, run, dungeon, build)
+        shown = {run.parent / name for name in _named(report)}
+        kept, damaged, rests = _kept(files, run, dungeon, build, shown)
         found.rests.extend(rests)
         judge, wrong = commits(repo, report, build)
         found.bad.extend(wrong)
+        if not shown and any(gate.get("verdict") == "no data" for gate in report.get("gates") or []):
+            found.bad.append(f"shown_by: missing; {RESUMED}")
         if damaged:
             raise Refused(damaged)  # nothing that rests on them can be asked
         if (state := kept[run.name].records.get("state.json")) is None or state.get("source") != report.get("source"):
@@ -527,7 +583,9 @@ def _look(files: Files, repo: Path, run: Path, report: dict, kept: dict[str, Kep
           for end in report.get("world_ended", [])),
         *(f"held {void.get('set')} {void.get('seed')} {void['plan']}: {_text(void.get('void'))}"
           for void in report["voids"]), *_earlier_reports(files, kept[run.name])])
-    for part in (_signable(report, said), named, stimuli, _other_runs(files, run, kept, dungeon, build, realm)):
+    shown = _shown(files, [kept[Path(name).name] for name in _named(report)], realm, said)
+    for part in (_signable(report, said), named, stimuli, shown, _other_runs(
+            files, run, kept, dungeon, build, realm)):
         found.bad.extend(part.bad)
         found.needs.update(part.needs)
         found.rests.extend(part.rests)

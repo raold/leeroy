@@ -2,14 +2,22 @@
 one."""
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
+from test_ac_release import BASH
 import release_records as records
-from release_records import FULL, JudgedCase, PROBE, ROOT, SETS, SMALL, STIM, sha
+from release_records import FULL, JudgedCase, PROBE, ROOT, SETS, SMALL, STIM, git, init, sha
 
 release = records.command()
 
@@ -22,7 +30,7 @@ class NumberTest(unittest.TestCase):
             return [f"{n:04d}-A-patch.patch" for n in numbers]
         if live is None:
             live = [number for number in series if number not in missing]
-        return release.check_numbers("mod-playerbots", files(series), files(missing), files(live))
+        return records.part("numbers").check_numbers("mod-playerbots", files(series), files(missing), files(live))
 
     def test_later_numbers_go_in_with_or_without_a_gap(self):
         self.assertEqual(self.check((90, 91, 92, 94, 118), (92, 94, 118)), [])
@@ -48,16 +56,129 @@ class NumberTest(unittest.TestCase):
                 self.assertRegex(" ".join(self.check(series, missing, live)), named)
 
 
-class CommandTest(JudgedCase):
-    def test_the_release_s_self_test_runs_every_file_of_these(self):
-        """CI calls ac-release.sh alone."""
-        tests = ROOT / "scripts" / "tests"
-        text = (tests / "ac-release.sh").read_text(encoding="utf-8")
-        files = [tests / "test_ac_release.py", tests / "test_ac_release_native.py", *tests.glob("test_release_*.py")]
-        self.assertEqual(len(files), 7)
-        for path in files:
-            self.assertRegex(text, rf'(?m)^(?:exec )?"\$python" "\$scripts/tests/{path.name}"$')
+class JournalTest(unittest.TestCase):
+    """The same rule on a real plan: the journal of ac-release-patches.py, the build's series and the one that live had
+    before the import."""
+    MODULES = ("mod-playerbots", "mod-dungeon-clear", "mod-individual-progression")
 
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="leeroy-native-journal-")
+        self.addCleanup(temporary.cleanup)
+        self.repo, self.path = Path(temporary.name) / "repo", Path(temporary.name) / "modules.json"
+        init(self.repo)
+        self.live = self.commit(*(f"{module}/000{n}-x.patch" for module in self.MODULES for n in (1, 2)),
+                                "mod-ollama-chat/0001-x.patch")
+        self.build = self.commit("mod-playerbots/0004-x.patch", "mod-dungeon-clear/0003-x.patch")
+        self.missing = {"mod-playerbots": ["0004-x.patch"], "mod-dungeon-clear": ["0003-x.patch"],
+                        "mod-individual-progression": [], "mod-ollama-chat": []}
+
+    def commit(self, *patches):
+        for name in patches:
+            path = self.repo / "patches" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "patches")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def run_it(self, text=None, build=None, live=None):
+        """The exit code and what the command said."""
+        said = dict(version=1, modules=[dict(name=name, patches=[dict(name=patch) for patch in patches])
+                                        for name, patches in self.missing.items()])
+        self.path.write_text(json.dumps(said) if text is None else text, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = release.main(["numbers", "--repo", str(self.repo), "--journal", str(self.path),
+                                     "--build", build or self.build, "--live", live or self.live])
+            except SystemExit:
+                self.fail("the command has no such check")
+            except Exception as error:  # noqa: BLE001 - a stack trace is no reason
+                self.fail(f"the command stopped: {error!r}")
+        return code, out.getvalue()
+
+    def refused(self, words, *args, **kw):
+        code, said = self.run_it(*args, **kw)
+        self.assertEqual(code, 1, said)
+        self.assertRegex(said, f"REFUSED: .*{words}")
+
+    def test_later_numbers_go_in_and_are_named(self):
+        code, said = self.run_it()
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, "mod-playerbots: 1 patch goes in: 0004-x.patch")
+        self.assertRegex(said, "mod-individual-progression: nothing goes in")
+
+    def test_a_number_below_an_installed_one_refuses(self):
+        self.missing["mod-dungeon-clear"] = ["0001-x.patch", "0003-x.patch"]
+        self.refused("0001-x.patch would go in below 0002-x.patch")
+
+    def test_a_patch_that_only_live_has_refuses(self):
+        live = self.commit("mod-dungeon-clear/0009-x.patch")
+        self.refused("mod-dungeon-clear: live has 0009-x.patch", live=live)
+
+    def test_a_module_that_the_import_doesn_t_bring_gets_nothing(self):
+        self.missing["mod-ollama-chat"] = ["0002-x.patch"]
+        self.refused("mod-ollama-chat: 0002-x.patch")
+
+    def test_a_module_without_a_plan_or_a_series_refuses(self):
+        for module in self.MODULES:
+            with self.subTest(module=module):
+                kept = self.missing.pop(module)
+                self.refused(f"{module}: not in the journal")
+                self.missing[module] = kept
+        for side in ("build", "live"):
+            with self.subTest(side=side):
+                self.refused("no series in eeeeeeee", **{side: "e" * 40})
+
+    def test_a_damaged_journal_refuses_in_words(self):
+        whole = dict(version=1, modules=[dict(name=name, patches=[]) for name in self.missing])
+        for text in ("{", "[]", "null", "{}", json.dumps(dict(whole, version=2)),
+                     json.dumps(dict(whole, modules=["x"])),
+                     json.dumps(dict(whole, modules=whole["modules"] + [dict(name="mod-playerbots", patches=[])])),
+                     json.dumps(dict(whole, modules=[dict(name=name) for name in self.missing])),
+                     json.dumps(dict(whole, modules=[dict(name=name, patches=[{}]) for name in self.missing]))):
+            with self.subTest(text=text[:90]):
+                self.refused("journal", text)
+
+
+class SelfTest(unittest.TestCase):
+    """CI calls tests/ac-release.sh, which runs these files, and the patches' tests by themselves."""
+    TESTS = ROOT / "scripts" / "tests"
+
+    def setUp(self):
+        self.files = {path.name for pattern in ("test_ac_release*.py", "test_release_*.py")
+                      for path in self.TESTS.glob(pattern)} - {"test_ac_release_patches.py"}
+
+    def ran(self, jobs, fails=""):
+        """How the script ended, the files that it ran and all it said, with a stub that only names each file."""
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "python"
+            stub.write_text('#!/bin/sh\necho "ran ${1##*/}"\ncase "$1" in */' + (fails or "none")
+                            + ') echo "why it failed"; exit 1;; esac\n', encoding="utf-8", newline="\n")
+            stub.chmod(0o755)
+            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix()], capture_output=True, text=True,
+                                  env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
+                                       "AC_RELEASE_TEST_JOBS": str(jobs)})
+        return done.returncode, sorted(re.findall(r"(?m)^ran (\S+)$", done.stdout)), done.stdout
+
+    def test_it_runs_every_file_once(self):
+        self.assertLessEqual({"test_release_sets.py", "test_ac_release_import.py"}, self.files)
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self.ran(jobs)[:2], (0, sorted(self.files)))
+        self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n",
+                      (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+    def test_a_file_that_fails_fails_it_and_stops_no_other(self):
+        for jobs in (1, 4):
+            for name in ("test_ac_release.py", "test_release_shown.py", "test_ac_release_judged.py"):
+                with self.subTest(jobs=jobs, name=name):
+                    code, ran, said = self.ran(jobs, fails=name)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(ran, sorted(self.files))
+                    self.assertIn("why it failed", said)
+
+
+class CommandTest(JudgedCase):
     def test_a_yes_prints_everything_it_rests_on(self):
         """With the hash of each report, so that a person can look at what decided (I6)."""
         self.hold(SETS, "tp-1")

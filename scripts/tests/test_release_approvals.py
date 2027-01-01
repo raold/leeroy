@@ -213,6 +213,23 @@ class FileTest(ApprovalCase):
                     said = repr(error)
                 self.assertRegex(str(said), rf"^{path.parent.name}/report.json: it can't be read whole \(.*{why}")
 
+    def test_a_file_that_is_a_list_is_read_as_one_alone(self):
+        """A person's rulings are."""
+        path = self.root / "rulings.json"
+        path.write_text('[{"plan": "tp-1"}]', encoding="utf-8")
+        for kind, text, said in ((list, None, [dict(plan="tp-1")]), (dict, None, None), (list, "{}", None),
+                                 (list, "null", None), (list, '[{"plan": 1, "plan": 2}]', None), (list, "[", None)):
+            with self.subTest(kind=kind, text=text):
+                if text:
+                    path.write_text(text, encoding="utf-8")
+                try:
+                    found = self.approvals.Files().record(path, kind)
+                except self.approvals.Refused as error:
+                    found = self.assertIn("rulings.json: it can't be read whole", error.reasons[0])
+                except TypeError as error:
+                    found = repr(error)
+                self.assertEqual(found, said)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,8 +51,9 @@ DOJO_ABSENT = ["patches/mod-playerbots/dojo**"]
 SUITES = {
     "leeroy-tests": (["modules/mod-leeroy/**"], []),
     "mind": ([*MIND, "modules/mod-leeroy/tests/*.cpp", "patches/mod-playerbots/*.patch", "scripts/ac-mind.py",
-              "scripts/ac-soap.py", "scripts/ac-console-schedule.ps1", "picker/leeroy_picker/**",
-              "picker/tests/fixtures/**", "picker/tests/standin.py"],  # both packages in one chain
+              "scripts/ac-soap.py", "scripts/ac-console-schedule.ps1",
+              "scripts/release_checks/*.py",  # what a release asks the mind's own code
+              "picker/leeroy_picker/**", "picker/tests/fixtures/**", "picker/tests/standin.py"],  # both in one chain
              ["scripts/*", "dojo/README.md"]),  # the console guide's links
     "console-e2e": (MIND, ["scripts/*"]),
     "voice": (["voice/**"], []),

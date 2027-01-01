@@ -5,11 +5,22 @@ scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 AC_RELEASE_TEST_BASH="${BASH:-bash}"
 if command -v cygpath >/dev/null 2>&1; then AC_RELEASE_TEST_BASH=$(cygpath -w "$AC_RELEASE_TEST_BASH"); fi
 export AC_RELEASE_TEST_BASH
-python="${AC_RELEASE_TEST_PYTHON:-python3}"
-"$python" "$scripts/tests/test_ac_release.py"
-"$python" "$scripts/tests/test_release_approvals.py"
-"$python" "$scripts/tests/test_release_strand.py"
-"$python" "$scripts/tests/test_release_strand_traces.py"
-"$python" "$scripts/tests/test_release_sets.py"
-"$python" "$scripts/tests/test_release_courses.py"
-exec "$python" "$scripts/tests/test_ac_release_native.py"
+export python="${AC_RELEASE_TEST_PYTHON:-python3}" tests="$scripts/tests"
+# One file for each core in CI, whose job may take ten minutes; elsewhere one at a time. The longest first.
+jobs=${AC_RELEASE_TEST_JOBS:-${CI:+$(nproc)}}
+files=(
+  test_release_sets.py test_ac_release.py test_release_approvals.py test_release_shown.py
+  test_release_strand.py test_release_strand_traces.py test_release_courses.py test_release_beside.py
+  test_release_gate.py test_release_machine.py test_release_steps.py test_release_rows.py
+  test_release_running.py test_release_boot.py test_ac_release_native.py test_ac_release_import.py
+  test_ac_release_edits.py test_ac_release_config.py test_ac_release_judged.py
+  test_ac_release_stopped.py
+)
+one() {  # what a file says in one piece, whatever runs beside it
+  local said code=0
+  said=$("$python" "$tests/$1" 2>&1) || code=$?
+  printf '== %s: exit %s\n%s\n' "$1" "$code" "$said"
+  return "$code"
+}
+export -f one
+printf '%s\n' "${files[@]}" | xargs -P "${jobs:-1}" -I '{}' bash -c 'one {}'
