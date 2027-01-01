@@ -137,8 +137,8 @@ is refused in words and nothing is unloaded.
 
 ## Operator notes
 
-Native `mod-ollama-chat` is outside the mind's pause. A native bot event can still
-load a model. When residency is observed while paused, **Retry Free GPU** unloads
+Native `mod-ollama-chat` is outside the mind's pause. When it uses this machine's Ollama, a
+native bot event can still load a model. When residency is observed while paused, **Retry Free GPU** unloads
 it again. Other external GPU applications and the voice service's own models are
 also outside this Ollama control. The stored pause ends on Resume, login or an
 owner Discord post; starting the mind alone does not clear it.

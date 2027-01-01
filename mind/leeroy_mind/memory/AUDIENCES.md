@@ -16,9 +16,8 @@ conversation by **who is in it**, never by where it was said.
 - **Memories.** `memory.privacy.derive_scope` gives a memory resting only on officers' lines the
   scope `private` with `scope_with = OFFICERS` (-1, no guid); `recall.scope_ok` lets it into the
   officers' turns of either medium and nowhere else. Officers' and pair evidence together, or a
-  closed channel's, give `private` with nobody (R10). Every officer line counts as officers' evidence,
-  his own included, and a member who is not an officer never holds a memory that rests on one. The
-  night's provenance walk (`forget._node`, `mood`) gives an officers' root the same scope as the writer.
+  closed channel's, give `private` with nobody (R10). His own officer lines count as officers'
+  evidence too, and a member who is not an officer never reads officer chat. The night's provenance walk (`forget._node`, `mood`) gives an officers' root the same scope as the writer.
   A private memory crosses media with its partner; a `bond:` moment reaches a DM to her partner as well
   as a whisper. A DM turn is its member's own: a pair memory never reaches another member's DM.
 - **Lines.** `recall.whisper_ok` is the knowing rule: a private line reaches a private turn

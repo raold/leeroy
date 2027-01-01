@@ -35,7 +35,7 @@ unavailable. DM channels stay `dm:<guid>` in both stores.
 
 Every mutation needs the console key and its own Origin, enabled console control,
 and an available running mind. The mind checks control again. No control means
-read-only; no bridge or logged-in game session is required. The new `learn` op
+read-only; no bridge or logged-in game session is required. The `learn` op
 supports:
 
 - `freeze`: `{frozen: true|false}` for the global switch.
@@ -77,18 +77,13 @@ button, and the checkbox that also restores reward weights. The cycle honors
 `learn:control:veto:*` when deciding promotions. Arms show "promoted by the weekly
 cycle" in the contexts where they were promoted, and lessons show "promoted".
 
-Validation uses scratch databases, the fake mind/bridge/model browser rehearsal,
-keyboard actions, 390 px layouts and both themes. No live service or model is
-needed to exercise the Lab.
-
-The **Turing** panel reads `turing_night` and `turing_judgement` (`turing/README.md`)
-read-only for the last 14 days: per channel family a trend chart (solid: the style
-classifier's AUC; dotted: the blind judge's balanced accuracy, never its raw accuracy, which an
-always-AI judge would score high; dashed: 0.50, chance for both), the latest AUC with its
-approximate interval, the judge's balanced accuracy and both sides of it, the style tells in
-words ("contractions with an apostrophe (i'm, don't): him N%, members N%"), the tells
-the judge caught by code with up to three of its short phrases (kept only from windows
-on public channels), and the nights. The chart is a clone of the page's own empty
+The **Turing** panel reads the last 14 days read-only ([what it measures](../turing/README.md)). First
+the forced-choice judge: the valid nights pooled, the baseline and the change from it, and each night's
+status; a night that does not count shows n/a with its reason. Then per channel family a trend chart (solid:
+the style classifier's AUC; dotted: the retired judge's balanced accuracy; dashed: 0.50, chance for
+both), the latest AUC with its approximate interval, the style tells in words ("contractions with an
+apostrophe (i'm, don't): him N%, members N%"), and what the retired judge caught, with up to three short
+phrases kept only from windows on public channels. The chart is a clone of the page's own empty
 `<svg>`, so scripts carry no namespace URL. Without the tables, or before the first
 night, it says **Not set up yet**.
 

@@ -11,15 +11,14 @@ it cannot edit a persona, adjudicate a contradiction or send a line.
   tokens, with dropped parts and missing sources. This is a guild-context view of
   stored observations, without a query embedding, private reply partner, current
   game observer or live bank request. It is not a copy of a particular live prompt.
-- **Talk quality:** the latest readable task-12 JSON audit in the data directory's
+- **Talk quality:** the latest readable JSON report of `eval talk` in the data directory's
   `scratch/`, four detector rates and their denominators, up to eight compatible
   runs, and rank by distinct flagged-line count (highest first, then rate and guid).
   Fake and judged modes are labelled. These are candidate flags, not accuracy
   measurements. Older-than-seven-day reports are marked stale. No report excerpts,
   private messages, file paths or embedding model names reach the page.
-- **Guards:** task 20 does not persist verdict history. The panel says counts are
-  unavailable; successful-send allowance receipts cannot reconstruct rewrite,
-  react or drop decisions. No fabricated counters or new telemetry migration.
+- **Guards:** the panel gives no counts. A sent line keeps its guard verdict, but a dropped line or a
+  reaction leaves none, so the page has no full count to show and says so.
 
 Wall/table badges contain counts only. The claim badge counts **potential** open
 conflicts: live rows of the same kind and normalized subject with opposite
