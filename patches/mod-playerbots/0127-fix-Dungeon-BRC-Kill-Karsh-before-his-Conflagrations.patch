@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Fri, 1 Jan 2027 10:46:00 -0500
+Date: Fri, 1 Jan 2027 10:51:24 -0500
 Subject: [PATCH] fix(Dungeon/BRC): Kill Karsh before his Conflagrations
 
 Two Conflagrations walk round Karsh's forge and join his fight, each with
@@ -25,11 +25,11 @@ It has a switch, Playerbots.BrcKarshFirst, on by default.
  src/Ai/Dungeon/BRC/BRCRules.h      | 25 +++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCStrategy.cpp | 28 +++++++++++++++++++++++++++-
  src/Ai/Dungeon/BRC/BRCStrategy.h   | 10 ++++++++++
- src/Ai/Dungeon/BRC/BRCTriggers.cpp | 25 +++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 27 +++++++++++++++++++++++++++
  src/Ai/Dungeon/BRC/BRCTriggers.h   |  8 ++++++++
  src/PlayerbotAIConfig.cpp          |  1 +
  src/PlayerbotAIConfig.h            |  1 +
- 8 files changed, 102 insertions(+), 1 deletion(-)
+ 8 files changed, 104 insertions(+), 1 deletion(-)
 
 diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
 index 065e41ec..874de831 100644
@@ -163,7 +163,7 @@ index fb0a19d9..88a2d214 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
-index 01f8fd23..a923268f 100644
+index 01f8fd23..65e1ab0c 100644
 --- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 +++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
 @@ -21,6 +21,7 @@
@@ -174,7 +174,7 @@ index 01f8fd23..a923268f 100644
  #include "Spell.h"
  #include "SpellAuraEffects.h"
  #include "SpellInfo.h"
-@@ -413,6 +414,30 @@ bool BrcHoldsBeamCasts(Player* bot)
+@@ -413,6 +414,32 @@ bool BrcHoldsBeamCasts(Player* bot)
             BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT) != nullptr;
  }
  
@@ -185,8 +185,10 @@ index 01f8fd23..a923268f 100644
 +    return player && player->IsAlive() && PlayerbotAI::IsTank(player);
 +}
 +
-+bool BrcAskedFor(PlayerbotAI* /*botAI*/, Unit* /*mob*/)
++bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob)
 +{
++    (void)botAI;
++    (void)mob;
 +    return false;
 +}
 +
