@@ -11,13 +11,14 @@ import re
 
 from . import worlds
 from .approvals import Files, Found, Need, Refused
+from .dungeons import BEFORE_ANY_BOSS
 
 CASES = ("R1", "R2", "R3", "R4")
 KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
-       "twice, the way to Rom'ogg, and whether a world was held: that time isn't taken off its 15 minutes")
+       "twice, {way}, and whether a world was held: that time isn't taken off its 15 minutes")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -93,11 +94,15 @@ def first(runs: Path, dungeon: str, last: str) -> str:
                default="9")
 
 
+def _why(dungeon: str) -> str:
+    return WHY.format(way=BEFORE_ANY_BOSS.get(dungeon, "the way to the first boss"))
+
+
 def _none(dungeon: str, before: str) -> Found:
     whose = f"{before}'" if before.endswith("s") else f"{before}'s"
     none = (f"a folder <date>_<time>-{dungeon}-restart beside {whose}, made after them and before its first world "
             "started")
-    return Found([], {("restart",): Need(WHY, file=FILE, proves=lambda path, data: none)}, [])
+    return Found([], {("restart",): Need(_why(dungeon), file=FILE, proves=lambda path, data: none)}, [])
 
 
 def check(files: Files, run: Path, report: dict, dungeon: str) -> Found:
@@ -133,7 +138,7 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
         if (newest / FILE).is_file():
             found.rests.extend(f"restart test: {line.strip()}" for line in files.read(newest / FILE).decode(
                 "utf-8", "replace").splitlines() if line.strip())
-        found.needs["restart",] = Need(WHY, file=FILE, proves=partial(
+        found.needs["restart",] = Need(_why(dungeon), file=FILE, proves=partial(
             _lacks, files, source, realm, newest, before))
         found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
                                                               reason="what became of it") for path in older})

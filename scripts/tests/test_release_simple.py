@@ -170,9 +170,9 @@ class YesTest(SimpleCase):
                 self.simple = lines
                 self.refused("simple: no signed line.* write: simple .*live-rest")
 
-    def test_it_is_for_blackrock_alone(self):
-        self.dungeon = "tott"
-        self.refused("dungeon")
+    def test_another_dungeon_can_t_go_live_by_its_stimuli(self):
+        self.dungeon = "tott"  # test_release_dungeons.py has the rule for that one
+        self.refused(f"kind: {STIM} is of the kind dojo-brc-stim, and tott was asked for")
 
     def test_a_group_at_level_80_is_no_longer_named_once_one_was_played(self):
         self.full(SETS, ("A", 17, good.run()), ("B", 27, good.run(level=80)))

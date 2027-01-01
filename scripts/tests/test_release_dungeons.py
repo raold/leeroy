@@ -12,9 +12,10 @@ import unittest
 import release_records as records
 from release_records import FULL, PROBE, ROWS, SMALL, sha
 import test_stonecore_judge as stonecore_runs  # the dojo's own whole runs of the Stonecore
-import test_tjs_judge as tjs_runs  # and of the Temple of the Jade Serpent
+import test_tjs_judge as tjs_runs  # of the Temple of the Jade Serpent
+import test_tott_judge as tott_runs  # and of the Throne of the Tides
 from instance_lines import pulls_of
-from leeroy_dojo.realm import ids, sets, stonecore, tjs
+from leeroy_dojo.realm import ids, sets, stonecore, tjs, tott, tott_stim
 
 REASON = "the owner takes the simpler rule"
 SETTINGS = dict(restManaPct=65, restHealthPct=0, smartRest=False, pauseGraceS=60)
@@ -68,6 +69,9 @@ class DungeonCase(records.JudgedCase):
     def run_of(self, **kw):
         return self.made.set_run(**kw)
 
+    def clean(self):
+        return self.made.clean()
+
     def played(self, session):
         return self.lines.get(session.parent.name, [])
 
@@ -79,11 +83,13 @@ class DungeonCase(records.JudgedCase):
         return sorted(of, key=lambda line: order.get(line.split()[0], 1))
 
     def stim(self, folder, lines=None, **more):
-        stimuli = self.made.clean() if lines is None else lines
-        pulls = {name: dict(pulls=of, shows=[]) for name, of in pulls_of(self.key).items()} if self.key == "tjs" else {}
+        stimuli = self.clean() if lines is None else lines
+        pulls = {name: dict(pulls=of, shows=[]) for name, of in pulls_of(self.key).items()} if self.PULLS else {}
+        stimuli = {**stimuli, **{name: [] for name in pulls if name not in stimuli}}
         cases = [dict(name=name, token=name, observation=dict(lines=of)) for name, of in stimuli.items()]
         told = {name: [*of, *pulls.get(name, {}).get("pulls", ())] for name, of in stimuli.items()}
-        gates = [dict(name=gate.name, verdict=gate.verdict, detail="") for gate in self.table.stim_gates(told)]
+        gates = [dict(name=gate.name, verdict=gate.verdict, detail="") for gate in self.table.stim_gates(told)
+                 if gate.name in self.STIM_GATES]
         return super().stim(folder, **dict(dict(kind=f"dojo-{self.key}-stim", stimuli=cases, instances=pulls,
                                                 gates=gates), **more))
 
@@ -111,6 +117,7 @@ class DungeonCase(records.JudgedCase):
         its = self.restarted(18)
         its.parent.rename(self.runs / (folder or f"20261220_180000-{self.key}-restart"))
         proof = self.runs / (folder or f"20261220_180000-{self.key}-restart") / "restart.txt"
+        proof.write_text(proof.read_text(encoding="utf-8").replace("Corla", "the second boss"), encoding="utf-8")
         self.beside["restart"] = lambda: f"restart {proof.parent} {sha(proof)}"
         return proof
 
@@ -275,9 +282,13 @@ class Cases:
         self.assertTrue(self.goes_on().startswith(f"THE NORMAL TESTS FAILED, {folder}. 1 check failed: G6"))
 
     def test_only_its_own_restart_test_is_one(self):
-        name = f"20261220_180000-{self.key}-restart"
-        (self.runs / name).rename(self.runs / "20261220_180000-brc-restart")
-        self.refused(f"restart: no signed line .*a folder <date>_<time>-{self.key}-restart")
+        """One of another dungeon killed a world too, and that one needs its line like any."""
+        other = self.runs / "20261220_180000-brc-restart"
+        (self.runs / f"20261220_180000-{self.key}-restart").rename(other)
+        self.beside["restart"] = lambda: f"restart {other} {sha(other / 'restart.txt')}"
+        said = self.refused(f"a line lacks a folder <date>_<time>-{self.key}-restart beside the stimuli's")
+        self.assertRegex(said, "crash: no signed line for worldserver-20261220_184100.out .*a world of "
+                               "20261220_180000-brc-restart")
 
     def test_what_the_restart_test_leaves_open_names_no_boss_of_blackrock(self):
         self.beside = {}
@@ -379,15 +390,16 @@ class Cases:
 
 
 class JadeSerpentTest(Cases, DungeonCase):
+    PULLS = True
     key, made, rules = "tjs", tjs_runs, tjs
     NOT_ASKED = ("G2", "G3", "G4", "G5", "G6", "G7", "G10", "G12", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8")
     STIM_GATES = tjs.STIM_GATES
     files = {"temple-of-the-jade-serpent.sql":
-             f"INSERT INTO `instance_template` (`map`, `script`) VALUES ({tjs.MAP}, '{tjs.INSTANCE_SCRIPT}');\n",
+             _inserts("creature_template", "entry", 56400, tjs.LOAD_COUNTS["entries"]),
              "temple-of-the-jade-serpent-creatures.sql":
-             _inserts("creature_template", "entry", 56400, tjs.LOAD_COUNTS["entries"])
-             + _inserts("creature", "guid", 4960001, tjs.LOAD_COUNTS["guids"]),
-             "jade-serpent-960.sql": "-- the map\n",
+             _inserts("creature", "guid", 4960001, tjs.LOAD_COUNTS["guids"]),
+             "jade-serpent-960.sql":
+             f"INSERT INTO `instance_template` (`map`, `script`) VALUES ({tjs.MAP}, '{tjs.INSTANCE_SCRIPT}');\n",
              "jade-serpent-spells.sql": _inserts("spell_dbc", "ID", 106000, tjs.LOAD_COUNTS["spells"])}
 
     def ended(self, boss):
@@ -395,6 +407,7 @@ class JadeSerpentTest(Cases, DungeonCase):
 
 
 class StonecoreTest(Cases, DungeonCase):
+    PULLS = False
     key, made, rules = "sc", stonecore_runs, stonecore
     NOT_ASKED = ("G2", "G3", "G4", "G5", "G6", "G7", "G10", "C1", "C2", "C3", "C4", "C5", "C6", "C8", "C9", "C10", "W")
     STIM_GATES = stonecore.STIM_GATES
@@ -407,6 +420,33 @@ class StonecoreTest(Cases, DungeonCase):
 
     def ended(self, boss):
         return stonecore_runs.ended(boss)
+
+
+class ThroneTest(Cases, DungeonCase):
+    PULLS = True
+    key, made, rules = "tott", tott_runs, tott
+    NOT_ASKED = ("G2", "G3", "G4", "G5", "G6", "G7", "G10", "G12", "C1", "C2", "C3", "C4", "C5", "C6", "C7")
+    STIM_GATES = tott_stim.GATES
+    files = {"throne-of-the-tides.sql":
+             f"INSERT INTO `instance_template` (`map`, `script`) VALUES ({tott.MAP}, 'instance_throne');\n",
+             "throne-of-the-tides-creatures.sql":
+             _inserts("creature_template", "entry", 40580, tott.LOAD_COUNTS["entries"])
+             + _inserts("creature", "guid", 1643001, tott.LOAD_COUNTS["guids"])
+             + _inserts("spell_dbc", "ID", 75680, tott.LOAD_COUNTS["spells"])}
+
+    def run_of(self, **kw):
+        return self.made.run(**kw)
+
+    def clean(self):
+        return self.made.STIMULI
+
+    def in_instance(self, run, number):
+        """Its encounter and fight lines name no instance: the first line and the mech line say whose they are."""
+        *lines, mech = sorted(run.lines, key=lambda line: line.startswith("dojo_tott_mech"))
+        return [f"dojo_tott_open instance={number}", *lines, re.sub("instance=[0-9]+", f"instance={number}", mech)]
+
+    def ended(self, boss):
+        return dict(skip=tott.BOSSES[tott.BOSSES.index(boss):])
 
 
 if __name__ == "__main__":
