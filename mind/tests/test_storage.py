@@ -1,9 +1,11 @@
 import asyncio
 import dataclasses
 import json
+import logging
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -465,6 +467,24 @@ def test_a_failed_snapshot_is_none_and_costs_no_older_one(tmp_path, store, monke
     assert failed.value.errno == 28
     assert list(d.iterdir()) == [whole]
     assert len(opened) == 2 and all(closed(c) for c in opened)
+
+
+@pytest.mark.parametrize("pages", [40, 1_000_000])
+def test_a_snapshot_logs_how_long_it_took_and_its_last_step(tmp_path, store, monkeypatch, caplog, pages):
+    """The last step cannot be stopped: how long it takes is how long a shutdown may have to wait."""
+    clock, steps = [100.0], []
+
+    def each():  # step 1 takes a second, step 2 two, and so on
+        steps.append(1)
+        clock[0] += len(steps)
+    watch_copy(monkeypatch, each, pages=pages)
+    monkeypatch.setattr(db_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        path = snapshot(store.conn, tmp_path / "snaps", "x", now=1_788_000_000)
+    n = len(steps)
+    assert n == 1 if pages == 1_000_000 else n > 2
+    assert [r.getMessage() for r in caplog.records] == [
+        f"snapshot_made: bytes={path.stat().st_size} seconds={n * (n + 1) / 2} last_step={float(n)}"]
 
 
 def test_writes_during_a_snapshot_neither_restart_it_nor_get_into_it(tmp_path, store, monkeypatch):

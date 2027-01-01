@@ -1,5 +1,6 @@
 import asyncio
 import importlib
+import logging
 import os
 import re
 import sqlite3
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Callable
 
 import sqlite_vec
+
+from leeroy_mind.logs import log
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _MIGRATION_RE = re.compile(r"^(\d{4})_.*\.sql$")
@@ -177,7 +180,10 @@ async def snapshot_off_loop(conn: sqlite3.Connection, dir: Path, label: str, kee
     step and is passed on once the thread is over: whoever cancelled may checkpoint or close the
     database next, and a checkpoint waits for a copy that still reads."""
     stop = threading.Event()
-    work = asyncio.ensure_future(asyncio.to_thread(_copy, _main_file(conn), dir, label, keep, now, stop, begun))
+    # Not a task (as to_thread would need here): a closing loop cancels every task, and this one
+    # would then count as done while its thread still copies.
+    work = asyncio.get_running_loop().run_in_executor(
+        None, _copy, _main_file(conn), dir, label, keep, now, stop, begun)
     try:
         await asyncio.wait({work})
     except asyncio.CancelledError:
@@ -185,7 +191,9 @@ async def snapshot_off_loop(conn: sqlite3.Connection, dir: Path, label: str, kee
         while not work.done():
             with suppress(asyncio.CancelledError):  # told again: the first is passed on below
                 await asyncio.wait({work})
-        work.exception()  # seen: the stop, or a failure the next copy meets again
+        error = work.exception()
+        if error is not None and not isinstance(error, SnapshotStopped):  # the caller only hears of the stop
+            log("snapshot_failed_while_stopped", level=logging.WARNING, label=label, code=error_code(error))
         raise
     return work.result()
 
@@ -196,9 +204,14 @@ def _main_file(conn: sqlite3.Connection) -> Path:
 
 def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
           stop: threading.Event | None = None, begun: Callable[[], None] | None = None) -> Path:
-    def step(*_) -> None:
+    began = last_step = time.monotonic()
+
+    def step(status: int, *_) -> None:
+        nonlocal last_step
         if stop is not None and stop.is_set():
             raise SnapshotStopped(label)
+        if status != sqlite3.SQLITE_DONE:
+            last_step = time.monotonic()  # the next one's beginning
 
     dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.fromtimestamp(time.time() if now is None else now).strftime("%Y%m%d-%H%M%S")
@@ -222,12 +235,17 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
             if begun is not None:
                 begun()
             src.backup(out, pages=SNAPSHOT_PAGES, progress=step)
+            ended = time.monotonic()
         os.replace(tmp, dest)
     except BaseException:
         for left in (tmp, Path(f"{tmp}-journal")):
             with suppress(OSError):  # never in the way of why it failed
                 left.unlink(missing_ok=True)
         raise
+    # The last step writes the whole copy out and cannot be stopped: a shutdown may wait for it.
+    # Without the label, which can be what somebody typed in the console.
+    log("snapshot_made", bytes=dest.stat().st_size, seconds=round(ended - began, 1),
+        last_step=round(ended - last_step, 1))
     _prune(dir, keep, label)
     return dest
 
