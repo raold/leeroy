@@ -67,8 +67,10 @@ A clean stop of the mind (its own shutdown: this console's Stop, `ac-server.sh s
 `ac-mind.py stop`, a release, or Ctrl+C) unloads the live chat model as its last step,
 and no other model. It keeps it when voice, a Discord exchange, your WoW session, an
 offline raid or a requested photo held the GPU as the stop began; Ollama then drops it
-by itself ten minutes later. mind.log has one line, `mind_model_unloaded` or
-`mind_model_kept` with the reason. When the mind's control endpoint is off or does not
+by itself ten minutes later. A stop while the model is still loading waits for that load
+first, until 45 seconds after the stop began. mind.log has one line, `mind_model_unloaded` or
+`mind_model_kept` with the reason; `still_loading` means that the load outlasted the wait, so
+the model may be on the card afterwards. When the mind's control endpoint is off or does not
 answer, or the shutdown takes over 60 seconds, the process is ended by force: nothing is
 unloaded then, and the model stays loaded until something unloads it.
 

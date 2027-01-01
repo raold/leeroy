@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import replace
@@ -1039,6 +1040,7 @@ class Loading:
     def __init__(self, h, monkeypatch):
         self.h, self.listed = h, [h.EMB]
         self.started, self.go, self.fails = threading.Event(), threading.Event(), False
+        self.ps_takes = 0.0
         self.sent = capture_urlopen(monkeypatch, answer=self._answer)
         self.admin = HttpOllamaAdmin("http://localhost:11434")
         self.admin.gpu_gate = PauseGate()
@@ -1046,6 +1048,7 @@ class Loading:
 
     def _answer(self, path, body):
         if path.endswith("/api/ps"):
+            time.sleep(self.ps_takes if self.go.is_set() else 0)
             return json.dumps({"models": [{"name": n} for n in self.listed]}).encode()
         if body["keep_alive"] == 0:
             self.listed.remove(body["model"])
@@ -1106,6 +1109,20 @@ def test_a_clean_stop_waits_for_a_load_under_way_and_then_unloads(h, loading, ca
     assert leave_after(loading, caplog, land=0.6) >= 0.5
     assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"]
     assert loading.listed == [h.EMB] and loading.asked()[-2:] == ["ps", h.LIVE]
+
+
+def test_a_load_that_lands_late_still_leaves_time_for_the_unload(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LOAD_UNTIL_S", 1.0)
+    loading.ps_takes = 0.7
+    assert leave_after(loading, caplog, land=0.5) > 1.0
+    assert left(caplog) == [f"mind_model_unloaded: model={h.LIVE}"]
+
+
+def test_an_ollama_that_hangs_after_the_load_is_a_timeout_and_no_longer_loading(h, loading, caplog, monkeypatch):
+    monkeypatch.setattr(gpu, "LEAVE_S", 0.3)
+    loading.ps_takes = 0.9
+    leave_after(loading, caplog, land=0.1)
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=timeout"]
 
 
 def test_a_load_that_outlasts_the_wait_is_named_and_not_called_not_loaded(h, loading, caplog, monkeypatch):
