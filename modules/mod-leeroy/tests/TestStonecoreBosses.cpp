@@ -308,6 +308,24 @@ LEEROY_TEST(StonecoreSource_SummonedBossesLeaveByUnsummon)
     CHECK(!Has(base, "DespawnOrUnsummon"));
 }
 
+// Both come in from outside their room, and their home comes along before anybody can attack them. A creature's home
+// says whose room it belongs to: with Corborus's still in his tunnel, 48 yards outside, dungeon-clear takes no fight in
+// his room for one in a boss's room.
+LEEROY_TEST(StonecoreSource_SummonedBossesAreAtHomeWhereTheyFight)
+{
+    std::string const corborus = Code(Block(ReadStonecore("Corborus.cpp"), "while (uint32 eventId"));
+    std::string const facing = "caseEVENT_CORBORUS_FACE_PLAYERS:";
+    std::string const moved = "me->SetHomePosition(CorborusRespawnPos);";
+    CHECK(Before(corborus, facing, moved));
+    CHECK(Before(corborus, moved, "me->RemoveUnitFlag(UNIT_FLAG_NOT_SELECTABLE);"));
+    CHECK(Before(corborus, moved, "me->SetImmuneToPC(false);"));
+    CHECK(Before(corborus, moved, "break;caseEVENT_DAMPENING_WAVE:"));
+
+    std::string const slabhide = Code(Block(ReadStonecore("Slabhide.cpp"), "void MovementInform("));
+    CHECK(Before(slabhide, "casePOINT_SLABHIDE_INTRO_LAND:", "me->SetHomePosition(SlabhideIntroLandPos);"));
+    CHECK(Before(slabhide, "me->SetHomePosition(SlabhideIntroLandPos);", "me->SetReactState(REACT_AGGRESSIVE);"));
+}
+
 // The script names The Stonecore's rows give its creatures, triggers, spells and instance: our sources register each
 // of them, and nothing else.
 LEEROY_TEST(StonecoreScripts_RegisterEveryNameTheRowsUse)
