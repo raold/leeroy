@@ -2,7 +2,12 @@
 world in world.json beside them. As the real ones they write a note before they ask MySQL."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import subprocess
+import sys
+from unittest import mock
 
 COMMON = '''import json, sys
 from pathlib import Path
@@ -47,10 +52,10 @@ if back:
     if note:
         leave(1, f"refusing: unsettled pending note: {way_on}")
     users = [user for user, needs in world["needs"].items() if slug in needs and user in world["in"]]
-    shared = len(world["shared"])
+    shared, changed = min(len(world["shared"]), copied), world["changed"] if copied else 0
     print(f"{slug}: would delete rows {{creature: 1 [7]}}")
     print(f"  kept: {world['kept'] or 'none'}")
-    print(f"  files: delete {copied - shared - world['changed']}, keep {shared + world['changed']} (shared or changed)")
+    print(f"  files: delete {copied - shared - changed}, keep {shared + changed} (shared or changed)")
     if users:
         print(f"  REFUSED with --go: {', '.join(users)} needs it; roll that back first")
     if go:
@@ -181,6 +186,19 @@ leave()
 '''
 MAP, CREATURES = "made-up-temple", "made-up-temple-creatures"
 SQL = {MAP: "the way in\n", CREATURES: "its creatures\n", "spells": "its spells\n", "exit": "its exit\n"}
+
+
+def run(argv, **_):
+    """One of them without a process of its own, which takes longer to start than to answer."""
+    script, out, err, code = argv[2], io.StringIO(), io.StringIO(), 0
+    with open(script, encoding="utf-8") as file:
+        source = file.read()
+    with (mock.patch.object(sys, "argv", argv[2:]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+        try:
+            exec(compile(source, script, "exec"), dict(__file__=script, __name__="__main__"))
+        except SystemExit as ended:
+            code = ended.code
+    return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
 
 
 def install(folder, files=0) -> dict:

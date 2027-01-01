@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -32,13 +33,13 @@ class PartsTest(unittest.TestCase):
         self.named = release_parts.named(self.folder, self.EVERY)
         self.played = {part["file"]: hashlib.sha256(self.world["sql"][Path(part["file"]).stem].encode()).hexdigest()
                        for part in self.named}
-        self.known = None
+        self.known, self.run_ = None, release_parts.run
 
     def ask(self, what: str) -> str:
         """What it refused with; what the installers were asked is in `asked`, and what it answered in `answer`."""
         self.world["asked"], self.answer = [], None
         (file := self.folder / "world.json").write_text(json.dumps(self.world), encoding="utf-8")
-        parts = self.made.Parts(self.named, self.played, self.folder / "sql")
+        parts = self.made.Parts(self.named, self.played, self.folder / "sql", self.run_)
         args = dict(take_out=[lambda: self.asking], check=[self.known]).get(what, [])
         out, why = io.StringIO(), []
         try:
@@ -135,6 +136,14 @@ class CheckTest(PartsTest):
 
 
 class PutTest(PartsTest):
+    def test_each_installer_is_a_program_of_its_own(self):
+        self.run_ = subprocess.run
+        self.assertEqual(self.ask("put"), "")
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in()
+        self.world["fails"] = "scale"
+        self.assertRegex(self.ask("put"), "spells.sql: --revise-scale 0.22 --go: mysql.exe failed: a deadlock")
+
     def test_every_part_goes_in_after_the_ones_that_it_needs_and_leaves_nothing(self):
         self.assertEqual(self.ask("put"), "")
         self.assertEqual(self.went(), ALL)
