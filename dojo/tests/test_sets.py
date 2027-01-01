@@ -6459,10 +6459,13 @@ class TjsTableTest(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "hits"):
             sets.Sets(**{f.name: getattr(sets.BRC, f.name) for f in dataclasses.fields(sets.Sets) if f.name != "hits"})
 
-    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows(self):
+    def test_tjs_asks_the_dojo_world_for_its_map_layer_s_rows_and_one_that_only_its_new_file_has(self):
+        """The mark that lets each sun put its own Sunfire Rays on a target: the older rows have the same ids."""
         self.assertEqual(tjs.INSTANCE_SCRIPT, "instance_temple_of_the_jade_serpent")
-        self.assertEqual(sets.TJS.world_rows, (("map_dbc", (("ID", 960),)),
-                                               ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT)))))
+        self.assertEqual(sets.TJS.world_rows,
+                         (("map_dbc", (("ID", 960),)),
+                          ("instance_template", (("map", 960), ("script", tjs.INSTANCE_SCRIPT))),
+                          ("spell_custom_attr", (("spell_id", 107223), ("attributes", 0x00400000)))))
 
     def test_a_table_s_sets_match_its_xp(self):
         """Three sets (A, B, S5) with xp_lines, or two (A, B) without: nothing else is a table."""
@@ -6532,11 +6535,13 @@ class StonecoreTableTest(unittest.TestCase):
 
     def test_it_asks_the_dojo_world_for_the_rows_no_id_tells_from_older_ones(self):
         """Review of #735, M2. The rows of 2026-12-24 have the same ids, but not the mark on eight spells of which each
-        caster puts its own on a target. One of the eight stands for its file, and the map's two rows for the other."""
+        caster puts its own on a target. One of the eight stands for its file, and the map's two rows for the other. The
+        first rows of 12-31 have the marks but not the three object displays: Corborus's door stands for those."""
         self.assertEqual(sets.TABLES["sc"].world_rows,
                          (("map_dbc", (("ID", 725),)),
                           ("instance_template", (("map", 725), ("script", "instance_stonecore"))),
-                          ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000)))))
+                          ("spell_custom_attr", (("spell_id", 78859), ("attributes", 0x00400000))),
+                          ("gameobjectdisplayinfo_dbc", (("ID", 10265),))))
 
     def test_its_items_are_the_loot_its_judge_reads(self):
         loot = [i for found in stonecore.LOOT.values() for i in found]
@@ -6681,14 +6686,17 @@ class WorldRowsTest(unittest.TestCase):
     layout = SqlTest.layout
 
     def test_each_check_selects_exactly_one_row_of_the_dojo_world(self):
-        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)]})
+        fake = FakeClient({"FROM `map_dbc`": [(1,)], "FROM `instance_template`": [(0,)],
+                           "FROM `spell_custom_attr`": [(1,)]})
         with patch.object(sets.mysql, "Client", return_value=fake):
             self.assertEqual(sets.missing_world_rows(self.layout, sets.TJS.world_rows),
                              ["instance_template map=960 script=instance_temple_of_the_jade_serpent"])
         self.assertEqual(fake.asked, [
             ("SELECT COUNT(*) FROM `map_dbc` WHERE `ID` = 960", "dojo_world"),
             ("SELECT COUNT(*) FROM `instance_template` WHERE `map` = 960 AND "
-             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world")])
+             "`script` = 'instance_temple_of_the_jade_serpent'", "dojo_world"),
+            ("SELECT COUNT(*) FROM `spell_custom_attr` WHERE `spell_id` = 107223 AND `attributes` = 4194304",
+             "dojo_world")])
 
     def test_a_value_that_is_not_a_plain_name_or_number_is_refused(self):
         for value in ("x'; DROP", "a b", 1.5, True):

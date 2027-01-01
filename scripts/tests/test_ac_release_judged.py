@@ -118,10 +118,8 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         self.write(self.root / "mind/new.py", "the owner's own file\n")
         self.edited = self.git("status", "--porcelain")
         core = self.git_at(self.core, "rev-parse", "HEAD")
-        self.report = dict(source=dict(revisions=dict(core=core), judge="j" * 40),
-                           sql={f"{slug}.sql": hashlib.sha256(text.encode()).hexdigest()
-                                for slug, text in self.world["sql"].items()})
-        self.write(self.root.parent / "runs/sets/report.json", json.dumps(self.report))
+        self.judged_as = dict(core=core, judge="j" * 40, sql={
+            f"{slug}.sql": hashlib.sha256(text.encode()).hexdigest() for slug, text in self.world["sql"].items()})
         self.stand_in()
 
     def stand_in(self):
@@ -132,7 +130,8 @@ class ReleaseCase(test_ac_release_config.ConfigTest):
         args = types.SimpleNamespace(run=self.root.parent / "runs/sets", sha="", strand="", approvals="",
                                      build=self.build, dungeon="brc", settings=self.settings)
         self.release = self.judged.Release(self.machine, self.out, args, self.machine.wait)
-        self.yes = types.SimpleNamespace(used={}, rests=["sets: passed"], judged_rest=False)
+        self.yes = types.SimpleNamespace(used={}, rests=["sets: passed"], judged_rest=False, strand_off=False,
+                                         **self.judged_as)
         self.found, self.shut = [], []
         self.patch(self.judged.native, "check_report", lambda *_: self.yes)
         self.looks = []
@@ -231,6 +230,39 @@ class GoTest(ReleaseCase):
         self.assertIn("the gate is shut now, and `go` would refuse: machine: worldserver.exe runs, another world than "
                       "live's; client: wow.exe runs", self.run_("check"))
         self.untouched(restarted=False)
+
+
+class StrandTest(ReleaseCase):
+    """A build that brings Strand's tactics."""
+    KEYS = test_ac_release_config.StrandTest.KEYS
+
+    def test_its_tactics_go_live_on_or_off_and_neither_later_look_nor_way_back_minds(self):
+        for off, value in ((False, b"1"), (True, b"0")):
+            with self.subTest(off=off):
+                self.setUp()
+                self.yes.strand_off = off
+                self.run_()
+                self.assertIn(b"\nPlayerbots.SotaTactics = " + value, self.bytes()["playerbots.conf"])
+                self.assertIn("Playerbots.SotaTactics", self.release.judged().keys)
+                self.run_("after")
+                self.run_("back")
+                self.untouched(restarted=True)
+                self.doCleanups()
+
+
+class StrandLaterTest(ReleaseCase):
+    """A build after that one, whose Strand's test has passed."""
+    KEYS = test_ac_release_config.StrandLaterTest.KEYS
+
+    def test_what_the_release_before_left_switched_off_goes_on_and_comes_back_as_it_was(self):
+        self.put(self.bots, "Playerbots.Old = 7\r\nPlayerbots.SotaTactics = 0\r\n"
+                            f"{test_ac_release_config.ITEMS}1,2,3\r\n")
+        self.before = self.bytes()
+        self.run_()
+        self.assertIn(b"\nPlayerbots.SotaTactics = 1\r\n", self.bytes()["playerbots.conf"])
+        self.run_("after")
+        self.run_("back")
+        self.untouched(restarted=True)
 
 
 class RehearsalTest(ReleaseCase):
@@ -340,7 +372,8 @@ class BackTest(ReleaseCase):
         bots = {"finding bots-inside R1 to R4 passed": "bots"}
         differs = "stop: the signed lines allow something else than at the start"
         for then, words in ((refuses, "stop: the guard held an attempt of the sets"),
-                            (another(judged_rest=True), differs), (another(used=bots), differs)):
+                            (another(judged_rest=True), differs), (another(used=bots), differs),
+                            (another(strand_off=True), differs), (another(sql={"other.sql": "1"}), differs)):
             with self.subTest(words=words):
                 self.setUp()
                 asked = []
