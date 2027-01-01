@@ -1204,7 +1204,7 @@ def test_a_lease_that_still_stands_is_not_waited_for(h, loading, caplog):
         loading.go.set()
     with caplog.at_level(logging.INFO, logger="leeroy_mind"):
         run(go())
-    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=offline_raid"]
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=offline_raid,still_loading"]
 
 
 @pytest.mark.parametrize("when", ["loaded", "loading"])
@@ -1319,6 +1319,37 @@ def test_a_photo_that_ends_with_no_other_lease_leaves_no_pin(h, loading):
             pass
         await loading.arb.settled()
     run(go())
+    assert loading.keeps == {h.LIVE: "10m"}
+
+
+def test_a_photo_stopped_while_it_makes_way_leaves_the_model_ten_minutes(h, loading, caplog):
+    """A priority photo reserves its lease while background work ends: the server's lease is not the last then."""
+    begun = asyncio.Event()
+
+    async def preempt():
+        begun.set()
+        await asyncio.sleep(9)
+    loading.arb.live_admission = BorrowGate(h.clock)
+    loading.arb.borrow_busy = lambda: True
+
+    async def go():
+        loading.go.set()
+        await loading.arb.acquire_live("server")
+        loading.arb._preempt = preempt
+
+        async def photo():
+            async with loading.arb.borrow("selfie_request:1", priority=True):
+                pytest.fail("the background work has not ended")
+        task = asyncio.create_task(photo())
+        await begun.wait()
+        held = loading.arb.holders
+        await loading.arb.release_live("server")
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await loading.arb.leave(held)
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert left(caplog) == [f"mind_model_kept: model={h.LIVE} reason=selfie_request"]
     assert loading.keeps == {h.LIVE: "10m"}
 
 

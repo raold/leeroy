@@ -258,6 +258,7 @@ class GpuArbiter:
                          if norm(m) != norm(self._embedding)}
         # The live model and earlier ones a reload retired: each may still hold the pin of a hand-over.
         self._pinned = {norm(self._live)}
+        self._asked: str | None = None  # what the last hand-over loaded: the settings may name another since
         self._preempt_timeout = preempt_timeout
         self._holders: set[str] = set()
         self._preempt: Callable[[], Awaitable[None]] | None = None
@@ -408,6 +409,7 @@ class GpuArbiter:
             if self.paused or not (self._holders or force):
                 self._prune_managed(remaining)
                 return False
+            self._asked = target
             await self.admin.preload(target, -1,
                                      options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
             if revision == self._revision:
@@ -521,11 +523,16 @@ class GpuArbiter:
                 # Fence new background passes while the existing worker joins. Do not
                 # close chat admission or reload anything if cleanup is still running
                 # when preempt times out. Cancellation must not leak this reservation.
+                # Another lease that ends meanwhile is not the last: its let-go follows here.
+                shared = bool(self._holders)
                 self._holders.add(holder)
                 try:
                     await self._run_preempt()
                 finally:
-                    self._holders.discard(holder)
+                    if shared:
+                        await self.release_live(holder)
+                    else:
+                        self._holders.discard(holder)
             if self.borrow_busy is not None and self.borrow_busy():
                 raise LiveLeaseHeld(frozenset({'image_work'}))
             if gate.blocked:
@@ -575,7 +582,8 @@ class GpuArbiter:
                     self.needs_live_reload = True
                     gate.fail()
                 self._borrow = None
-                self._holders.discard(holder)
+                # The reload above pinned the live model. If this was the last lease, its let-go follows.
+                await self.release_live(holder)
                 room.done.set()
                 if cancelled:
                     raise asyncio.CancelledError()
@@ -618,17 +626,26 @@ class GpuArbiter:
             if (self.paused or self._holders or self.run_hold is not None or
                     self.live_admission is not None and self.live_admission.blocked):
                 return
-            await self._unpin(self.admin)
+            await self._unpin(self.admin, await self._ours(self.admin))
 
-    async def _unpin(self, admin) -> None:
-        """The let-go's requests: a live model Ollama lists stays RELEASED_KEEP_ALIVE longer, and so does
-        one a reload retired. One that is still loading is not listed, so its let-go stays due (leave)."""
-        listed = [n for n in await admin.loaded_models() if norm(n) in self._pinned]
-        for name in listed:
+    async def _ours(self, admin) -> list[str]:
+        """The live model and any a reload retired, as far as Ollama lists them."""
+        return [n for n in await admin.loaded_models() if norm(n) in self._pinned]
+
+    async def _unpin(self, admin, ours: list[str]) -> None:
+        """The let-go's requests: these models stay RELEASED_KEEP_ALIVE longer. One that is still
+        loading is not among them, so the let-go stays due (leave)."""
+        for name in ours:
             await admin.preload(name, RELEASED_KEEP_ALIVE,
                                 options={"num_ctx": LIVE_PRESET.options["num_ctx"]})
-        if listed:
+        if ours and self._landing is None:
             self._let_go_due = False
+
+    @property
+    def _landing(self):
+        """The pause gate while it has a load whose caller is gone, else None."""
+        gate = getattr(self.admin, "gpu_gate", None)
+        return gate if gate is not None and gate.lingering else None
 
     def _let_go_done(self, task: asyncio.Task) -> None:
         self._letting_go.discard(task)
@@ -758,55 +775,63 @@ class GpuArbiter:
         and Ollama lists a model only from then on. So a load under way is waited for, to its end: the
         process does not end before that request's thread in any case. One that takes until LOAD_UNTIL_S
         after the stop began (`began`, in the loop's time; None: now) gets a line of its own then. That
-        goes for another holder's model too, if its let-go found nothing to unpin yet: it is made up for
-        here. Where that fails, the line names the holder and the failure."""
-        live, reason, others = self._live, None, []
-        models = [live]
+        goes for another holder's model too, if its let-go has not found it yet: it is made up for here.
+
+        A line names the model Ollama lists, or, where it lists none or does not answer, the one the
+        last hand-over loaded (none yet: the settings'). With another holder the reason is that holder,
+        then what went wrong."""
+        live, gone, reason = self._live, [], ""
+        models = [self._asked or live]
+        others = self._others(held)
         now = asyncio.get_running_loop().time
         try:
             async with asyncio.timeout(LEAVE_S) as limit:
                 await self.settled()  # a let-go behind the unload would load the model again
                 async with self._lock:
-                    others = sorted({h.partition(":")[0] for h in held | self._holders} - {OWN_HOLDER})
+                    others = self._others(held)
+                    stands = bool(others and self._holders)
                     if self.run_hold is not None:
                         reason = "gpu_run"
                     elif self.paused:
                         reason = "gpu_paused"
-                    elif others and (self._holders or not self._let_go_due):
-                        reason = ",".join(others)
                     elif norm(live) == norm(self._embedding):
-                        reason = "embedding"
+                        reason = ",".join([*others, "embedding"])
+                    elif stands and self._landing is not None:
+                        reason = ",".join([*others, "still_loading"])
                     else:
-                        gate = getattr(self.admin, "gpu_gate", None)
-                        if gate is not None and gate.lingering:
+                        if (gate := self._landing) is not None:
                             limit.reschedule(None)
                             try:
                                 async with asyncio.timeout_at((now() if began is None else began) + LOAD_UNTIL_S):
                                     await gate.landed()
                             except TimeoutError:
-                                log("mind_model_kept", model=live, reason=",".join([*others, "still_loading"]))
+                                log("mind_model_kept", model=models[0], reason=",".join([*others, "still_loading"]))
                                 await gate.landed()
                             limit.reschedule(now() + LEAVE_S)
                         brief = getattr(self.admin, "brief", None)
                         admin = self.admin if brief is None else brief(LEAVE_SOCKET_S)
-                        if others:
-                            await self._unpin(admin)
-                            reason = ",".join(others)
-                        else:
-                            listed = [n for n in await admin.loaded_models() if norm(n) in self._pinned]
-                            models = [live if norm(n) == norm(live) else n for n in listed] or models
-                            for name in listed:
+                        ours = await self._ours(admin)
+                        models = [live if norm(n) == norm(live) else n for n in ours] or models
+                        reason = ",".join(others if ours else [*others, "not_loaded"])
+                        if not others:
+                            for name, model in zip(ours, models):
                                 await admin.unload(name)
-                            reason = None if listed else "not_loaded"
+                                gone.append(model)
+                        elif self._let_go_due and not stands:
+                            await self._unpin(admin, ours)
         except TimeoutError:
             reason = ",".join([*others, "timeout"])
         except Exception:
             reason = ",".join([*others, "ollama_failed"])
-        for name in models:
-            if reason is None:
-                log("mind_model_unloaded", model=name)
+        for model in models:
+            if model in gone:
+                log("mind_model_unloaded", model=model)
             else:
-                log("mind_model_kept", model=name, reason=reason)
+                log("mind_model_kept", model=model, reason=reason)
+
+    def _others(self, held: frozenset[str]) -> list[str]:
+        """Who but the mind itself held a lease then (`held`) or holds one now: codes, never an id."""
+        return sorted({h.partition(":")[0] for h in held | self._holders} - {OWN_HOLDER})
 
     async def foreign_models(self, expected: str | None) -> list[str]:
         """The loaded models other than `expected` and the embedding model, as Ollama lists

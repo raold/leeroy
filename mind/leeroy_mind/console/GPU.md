@@ -64,18 +64,26 @@ Start cannot race it. The fallback accepts only loopback URLs and refuses HTTP
 redirects. `--no-control` prevents both pause and resume.
 
 A clean stop of the mind (its own shutdown: this console's Stop, `ac-server.sh stop`,
-`ac-mind.py stop`, a release, or Ctrl+C) unloads the live chat model as its last step,
-and no other model but an earlier live one that a settings reload left loaded. It keeps it when voice, a Discord exchange, your WoW session, an
-offline raid or a requested photo held the GPU as the stop began; Ollama then drops it
-by itself ten minutes later. A stop while the model is still loading waits for that load
-first, and then unloads the model or starts those ten minutes. mind.log has one line,
-`mind_model_unloaded` or `mind_model_kept` with the reason. A load that is still under way
-45 seconds after the stop began gets the line `mind_model_kept` with `still_loading` first,
-and a second one once it has ended. A last line such as `voice_gpu,ollama_failed` names a
-holder and a failure: the model was kept for it, but may stay longer than ten minutes. When
-the mind's control endpoint is off or does not answer, or the shutdown takes over 60 seconds,
-the process is ended by force: a model that is loaded then stays until something unloads
-it, and Ollama drops a load still under way when its connection closes.
+`ac-mind.py stop`, a release, or Ctrl+C) unloads the live chat model as its last step, and
+no other model but an earlier live one that a settings reload left loaded. It keeps it
+when voice, a Discord exchange, your WoW session, an offline raid or a requested photo
+held the GPU as the stop began; Ollama then drops it by itself ten minutes later. A stop
+while the model is still loading waits for that load first, and then unloads the model or
+starts those ten minutes. mind.log has one line for each such model, `mind_model_unloaded`
+or `mind_model_kept` with the reason, under the name Ollama lists. Where Ollama lists none
+(`not_loaded`) or does not answer, it is the model the mind loaded last. A load that is
+still under way 45 seconds after the stop began gets the line `mind_model_kept` with
+`still_loading` first, and a second one once it has ended. A last line such as
+`voice_gpu,ollama_failed` names a holder and a failure: the model was kept for it, but may
+stay longer than ten minutes. When the mind's control endpoint is off or does not answer,
+or the shutdown takes over 60 seconds, the process is ended by force: a model that is
+loaded then stays until something unloads it, and Ollama drops a load still under way when
+its connection closes.
+
+The ten minutes after your last lease go to an earlier live model too, if it is still loaded.
+If that model is now the night's model, a short login during the night costs the night two
+reloads: the request asks for the live chat's context size (4096), the night uses 8192, and
+Ollama reloads a model for that.
 
 Ops Switches and Tonight show the pause time. Health reports a note while paused
 and, after 24 hours, when the last night finished; a deliberate pause is never a
