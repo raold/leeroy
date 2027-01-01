@@ -302,6 +302,48 @@ def test_server_off_keeps_existing_failure_log_names(rig, monkeypatch, caplog, f
     assert not any(r.message.startswith('discord_delivery_failed') for r in caplog.records)
 
 
+def bank_post(rig, monkeypatch, case):
+    """The opener of a bank seed through the real pipeline and the bank's own receipt."""
+    from leeroy_mind.decisions import bank, ledger
+    app, world, key = rig.engine.server_app, rig.world, 'restock:week'
+    monkeypatch.setattr(world, 'is_officer', lambda guid: guid == 101)
+    if case == 'bank_officer_changed':
+        # The game has been down since the mind started: Discord goes by the saved roster, the bank does not
+        saved = dict(world.members)
+        world.members, world._cast_seen, world._discord_roster = {}, False, lambda: saved
+    else:
+        monkeypatch.setattr(bank, 'officer', lambda app: 101)
+    if case == 'bank_request_stale':        # flasks for a raid tomorrow, and there is none
+        ident = ledger.propose(rig.store, kind='bank', subject='bank:102:1', positions=[], now=rig.clock.now(),
+                               value={'guid':102,'item':46377,'tab':0,'count':20,'kind':'raid_flasks','officer':101})
+        key = f'bank:{ident}'
+    else:
+        rig.store.set_meta('decisions:'+key, {'restock_already_posted':'{"message":5}'}.get(case, 'not-json'))
+    seed = SimpleNamespace(kind=key.partition(':')[0].replace('bank','bank_request'), key=key)
+    m = meta(on_discord_record=lambda line, message, now: bank.record_post(app, seed, 101, message, now))
+    return rig.engine._deliver_discord(turn(channel='discord:bank-requests'), m, rig.engine.personas.get(101),
+                                       'invented line', [])
+
+
+@pytest.mark.parametrize('code', ['bank_officer_changed','bank_request_stale','restock_already_posted'])
+def test_a_post_the_bank_refuses_is_an_ordinary_refusal(rig, monkeypatch, caplog, code):
+    with caplog.at_level('INFO'):
+        assert bank_post(rig, monkeypatch, code) == 'discord_'+code
+    assert [r.levelname for r in caplog.records if r.message ==
+            f'discord_line_refused: guid=101 channel=discord:bank-requests code={code}'] == ['INFO']
+    assert not [r.message for r in caplog.records if r.levelname in ('WARNING','ERROR') or r.exc_info]
+    assert not rig.store.conn.execute('SELECT id FROM discord_message').fetchall()
+
+
+def test_a_fault_in_the_bank_s_receipt_stays_an_error(rig, monkeypatch, caplog):
+    """A note that cannot be read raises a ValueError as well."""
+    assert bank_post(rig, monkeypatch, 'unreadable') == 'record_error'
+    [fault] = [r for r in caplog.records if r.levelname == 'ERROR']
+    assert fault.message == 'say_record_failed: guid=101 channel=discord:bank-requests'
+    assert issubclass(fault.exc_info[0], ValueError)
+    assert not rig.store.conn.execute('SELECT id FROM discord_message').fetchall()
+
+
 @pytest.mark.parametrize('raw', ['not-json','[]','{"messages":-1}','{"dms":true}'])
 def test_bad_server_counter_blocks_server_posts_but_keeps_d1_and_reactions(rig, monkeypatch, caplog, raw):
     key = 'server:day:'+rig.clock.local().date().isoformat()

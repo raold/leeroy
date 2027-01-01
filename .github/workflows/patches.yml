@@ -1,15 +1,20 @@
 name: patches
 
-# Applies patches/mod-playerbots (then the dojo's patches/dojo/mod-playerbots on top), patches/mod-ollama-chat and
-# patches/mod-dungeon-clear and patches/mod-individual-progression to the newest upstream. Nightly, so an upstream change that breaks a local patch shows up
-# as an issue here before ac-update.sh runs into the same conflict.
+# Applies patches/mod-playerbots (then the dojo's patches/dojo/mod-playerbots on top), patches/mod-ollama-chat,
+# patches/mod-dungeon-clear and patches/mod-individual-progression, and runs their checks on the result.
+# Each module's job runs twice, side by side:
+# - upstream: on the newest upstream, so an upstream change that breaks a local patch shows up before ac-update.sh runs
+#   into the same conflict; at night as an issue.
+# - live: on the live install's own base, which is what a release applies the patches to. Its checks run whatever upstream
+#   does, and only the change itself can turn it red. The base is read where it is pinned already (verify.yml,
+#   mod-ollama-chat's build.yml); a pin that is missing or there twice fails the job.
 
 on:
   push:
     branches: [main]
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml', '.github/workflows/verify.yml', '.github/workflows/build.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
   pull_request:
-    paths: ['patches/**', '.github/workflows/patches.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
+    paths: ['patches/**', '.github/workflows/patches.yml', '.github/workflows/verify.yml', '.github/workflows/build.yml', 'scripts/tests/test_pvp_brackets.py', 'scripts/tests/test_rank_switch.py', 'modules/mod-leeroy/data/sql/db-world/leeroy_level90_brackets.sql']
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -20,6 +25,10 @@ permissions:
 
 jobs:
   mod-playerbots:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, live]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,6 +38,12 @@ jobs:
 
       - name: Clone upstream mod-playerbots
         run: git clone --filter=blob:none --branch master https://github.com/mod-playerbots/mod-playerbots.git playerbots
+
+      - name: Go to the live install's base
+        if: matrix.base == 'live'
+        run: |
+          base=$(sed -nE 's/^ *VERIFY_UPSTREAM_PLAYERBOTS_REF: ([0-9a-f]{40})$/\1/p' leeroy/.github/workflows/verify.yml)
+          git -C playerbots checkout --detach "$base"
 
       - name: Apply the local patches
         working-directory: playerbots
@@ -66,7 +81,7 @@ jobs:
           ctest --test-dir dojo-patch-tests --output-on-failure
 
       - name: Open or update the drift issue
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && matrix.base == 'upstream'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -85,6 +100,10 @@ jobs:
           fi
 
   mod-ollama-chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, live]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -95,6 +114,12 @@ jobs:
       - name: Clone upstream mod-ollama-chat
         run: git clone --filter=blob:none --branch main https://github.com/DustinHendrickson/mod-ollama-chat.git ollama
 
+      - name: Go to the live install's base
+        if: matrix.base == 'live'
+        run: |
+          base=$(sed -nE 's/^ *OLLAMA_SHA: ([0-9a-f]{40})$/\1/p' leeroy/.github/workflows/build.yml)
+          git -C ollama checkout --detach "$base"
+
       - name: Apply the local patches
         working-directory: ollama
         run: |
@@ -104,7 +129,7 @@ jobs:
           git log --oneline -n "$(find ../leeroy/patches/mod-ollama-chat -name '*.patch' | wc -l)"
 
       - name: Open or update the drift issue
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && matrix.base == 'upstream'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -123,6 +148,10 @@ jobs:
           fi
 
   mod-dungeon-clear:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, live]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -132,6 +161,12 @@ jobs:
 
       - name: Clone upstream mod-dungeon-clear
         run: git clone --filter=blob:none --branch master https://github.com/jrad7/mod-dungeon-clear.git dungeon-clear
+
+      - name: Go to the live install's base
+        if: matrix.base == 'live'
+        run: |
+          base=$(sed -nE 's/^ *VERIFY_UPSTREAM_DUNGEON_CLEAR_REF: ([0-9a-f]{40})$/\1/p' leeroy/.github/workflows/verify.yml)
+          git -C dungeon-clear checkout --detach "$base"
 
       - name: Apply the local patches
         working-directory: dungeon-clear
@@ -149,7 +184,7 @@ jobs:
           python3 tools/check_msvc_portability.py
 
       - name: Open or update the drift issue
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && matrix.base == 'upstream'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -168,6 +203,10 @@ jobs:
           fi
 
   mod-individual-progression:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: [upstream, live]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -177,6 +216,12 @@ jobs:
 
       - name: Clone upstream mod-individual-progression
         run: git clone --filter=blob:none https://github.com/ZhengPeiRu21/mod-individual-progression.git individual-progression
+
+      - name: Go to the live install's base
+        if: matrix.base == 'live'
+        run: |
+          base=$(sed -nE 's/^ *VERIFY_UPSTREAM_INDIVIDUAL_PROGRESSION_REF: ([0-9a-f]{40})$/\1/p' leeroy/.github/workflows/verify.yml)
+          git -C individual-progression checkout --detach "$base"
 
       - name: Apply the local patches
         working-directory: individual-progression
@@ -193,7 +238,7 @@ jobs:
         run: python3 leeroy/scripts/tests/test_rank_switch.py individual-progression
 
       - name: Open or update the drift issue
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && matrix.base == 'upstream'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
