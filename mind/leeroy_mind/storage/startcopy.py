@@ -72,15 +72,12 @@ class StartCopy:
 
     async def _copy(self, conn: sqlite3.Connection, begun) -> str | None:
         """Make the copy: None, or the code of what failed."""
-        began = time.monotonic()
         try:
-            path = await snapshot_off_loop(conn, self.root / "snapshots", LABEL, begun=begun)
+            await snapshot_off_loop(conn, self.root / "snapshots", LABEL, begun=begun)
         except Exception as e:
             self._error = e
             log("start_copy_failed", level=logging.ERROR, code=error_code(e))
             return error_code(e)
-        log("start_copy_made", file=path.name, bytes=path.stat().st_size,
-            seconds=round(time.monotonic() - began, 1))
         return None
 
     def attach(self, app) -> None:

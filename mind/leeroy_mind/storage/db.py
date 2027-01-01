@@ -251,8 +251,9 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
 
 
 def _prune(dir: Path, keep: int, label: str) -> None:
-    """The label's own snapshots (a same-second twin is mind-<label>-<n>-<stamp>.db) beyond the
-    newest `keep`."""
+    """Delete the label's own snapshots (a same-second twin is mind-<label>-<n>-<stamp>.db) beyond
+    the newest `keep`. One that cannot go, such as one open in another program, is logged and
+    left to the next prune: the new snapshot is whole either way."""
     own = re.compile(rf"^mind-{re.escape(label)}(?:-\d+)?-(\d{{8}}-\d{{6}})\.db$")
     snaps = []
     for p in dir.glob(f"mind-{label}-*.db"):
@@ -261,7 +262,11 @@ def _prune(dir: Path, keep: int, label: str) -> None:
             snaps.append((m.group(1), p.name, p))
     snaps.sort()
     for _, _, p in snaps[:max(0, len(snaps) - keep)]:
-        p.unlink(missing_ok=True)
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as e:
+            log("snapshot_not_pruned", level=logging.WARNING, code=error_code(e))
+            continue
         # what a later reader of the snapshot left beside it goes with it
         for suffix in ("-wal", "-shm", "-journal"):
             try:
