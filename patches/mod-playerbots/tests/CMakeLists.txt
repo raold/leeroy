@@ -298,6 +298,19 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, U
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
 extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
 add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+# Patch 0127: Karsh before his two Conflagrations: the rule, the strategy's list, and the picks of a melee bot and a
+# caster with it.
+extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcKarshEngagedBoss)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnLivingTank(Unit* mob)" BrcOnLivingTank)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshFirst(Player* bot)" BrcKarshFirst)
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::SpareConflagrations(GuidSet& exclusions)"
+    BrcSpareConflagrations)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp"
+    "class GeneralFindTargetSmartStrategy : public FindTargetStrategy" BrcMeleePick)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp"
+    "class CasterFindTargetSmartStrategy : public FindTargetStrategy" BrcCasterPick)
+add_executable(brc_karsh_first_test BrcKarshFirst.cpp)
+target_include_directories(brc_karsh_first_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0114: Beauty's spread, the choice of a spot without game objects and then its wiring.
 add_executable(brc_beauty_spread_test BrcBeautySpread.cpp)
@@ -1059,6 +1072,10 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSpareKneelingZealots = SwitchOption(\"Playerbots.BrcSpareKneelingZealots\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# ... and patch 0127's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcKarshFirst = SwitchOption(\"Playerbots.BrcKarshFirst\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcKarshFirst = 1\n")
 # Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
     "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
@@ -1149,6 +1166,7 @@ add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
 add_test(NAME brc_karsh_wiring_test COMMAND brc_karsh_wiring_test)
 add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
+add_test(NAME brc_karsh_first_test COMMAND brc_karsh_first_test)
 add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)
 add_test(NAME brc_beauty_wiring_test COMMAND brc_beauty_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)

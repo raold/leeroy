@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 09:28:20 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Kill Karsh before his Conflagrations
+
+Two Conflagrations walk round Karsh's forge and join his fight, each with
+about a third of his health. The damage dealers turned to them: in 16 fights
+recorded at item level 245 they were on one in 428 of 513 readings while one
+lived, and Karsh lost about 0.7% of his health a second instead of 2.2%. The
+fights took 69 to 110s with both, 56 and 61s with one and 43s with none. Of
+16 deaths 13 came from his Heat Waves, which grow with the length of the
+fight, and none from a Conflagration.
+
+- On normal the two are no target for damage dealers while his armour is hot
+  and a living tank has him and them.
+- One that turns to anybody else is a target in that moment.
+- What can't be read leaves the pick as it was.
+- The rule begins only after 3s without a break, as long as a taunt lasts, so
+  nobody goes back and forth between them.
+- Playerbots.BrcKarshFirst, on by default, switches it off.
+---
+ conf/playerbots.conf.dist          |  5 +++++
+ src/Ai/Dungeon/BRC/BRCRules.h      | 15 +++++++++++++++
+ src/Ai/Dungeon/BRC/BRCStrategy.cpp | 24 +++++++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCStrategy.h   | 10 ++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 19 +++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |  5 +++++
+ src/PlayerbotAIConfig.cpp          |  1 +
+ src/PlayerbotAIConfig.h            |  1 +
+ 8 files changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 065e41ec..874de831 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -550,6 +550,11 @@ Playerbots.BrcSkullcrackerQuickestWay = 1
+ # that is on one turns to its own role's target. 0 lets them. Default: 1.
+ Playerbots.BrcSpareKneelingZealots = 1
+ 
++# Blackrock Caverns, Karsh Steelbender, on normal: the damage dealers stay on him while his armour is hot and the tank has
++# him, and kill his two Conflagrations afterwards. One that attacks somebody else than the tank is a target at once. 0
++# lets them pick freely, which is mostly the two first. Default: 1.
++Playerbots.BrcKarshFirst = 1
++
+ # Blackrock Caverns, The Skullcracker: a bot that can no longer get out of the blast uses what its class has late in the
+ # cast (Blink, Ice Block, Divine Shield, Deterrence, ...), on the healer first if it can. Never an immunity on a tank.
+ # 0 turns this off. Default: 1.
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index 3b1db3f8..fa770996 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -56,6 +56,21 @@ enum class LavaStep
+     Hold
+ };
+ 
++// Patch 0127: Karsh before his two Conflagrations, on normal, while his armour is hot and a living tank has him. Any
++// other reading, an unreadable one too, leaves the damage dealers their own pick.
++inline bool KarshFirst(int /*stacks*/, bool /*onLivingTank*/, bool /*heroic*/) { return false; }
++
++// A taunt holds a creature for 3 s: one that has been on a tank for longer is there by threat.
++constexpr std::uint32_t KARSH_FIRST_HOLD_MS = 3000;
++
++// Whether something has been so without a break for a while. One reading that it isn't ends it at once, so what changes
++// from second to second never counts.
++class Steady
++{
++public:
++    bool Read(bool /*good*/, std::uint32_t /*now*/, std::uint32_t /*holdMs*/) { return false; }
++};
++
+ // Where a bot must take itself: nowhere, to a free spot, or nowhere free. The Skullcracker's escape adds NoPath, its
+ // search found no checked way out, and Unsearched, it was never searched in this cast; in both the old step-out runs.
+ enum class MovePlan
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.cpp b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+index b903adbc..f5022262 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.cpp
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.cpp
+@@ -11,6 +11,7 @@
+ #include "BRCMultipliers.h"
+ #include "BRCTriggers.h"
+ #include "Playerbots.h"
++#include "Timer.h"
+ 
+ void CataDungeonBrcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+ {
+@@ -50,7 +51,7 @@ void CataDungeonBrcStrategy::InitMultipliers(std::vector<Multiplier*>& multiplie
+ // Never a target: Obsidius' shadows (they absorb everything and turn on whoever hits them), Runty, and Beauty's other
+ // pups while they are not fighting, since on normal each can be pulled alone. Patch 0112: nor Corla's kneeling zealots,
+ // which take 1% of any damage; one that evolves has another entry, so it is a target from that update on.
+-void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType /*type*/)
++void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type)
+ {
+     Player* bot = botAI->GetBot();
+     if (bot->GetMapId() != BRC_MAP_ID)
+@@ -68,4 +69,25 @@ void CataDungeonBrcStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetV
+             if (creature->IsAlive() && (always || !creature->IsInCombat()))
+                 exclusions.insert(creature->GetGUID());
+     }
++    if (type == TargetValueExclusionType::DpsTarget || type == TargetValueExclusionType::DebuffTarget)
++        SpareConflagrations(exclusions);
++}
++
++// Patch 0127: Karsh's Heat Waves are what kills, and they grow as the fight goes on, so his two Conflagrations wait
++// while he can be hurt and his tank has him and them. One that turns to somebody else is a target in that moment.
++void CataDungeonBrcStrategy::SpareConflagrations(GuidSet& exclusions)
++{
++    Player* bot = botAI->GetBot();
++    if (!BrcKarshFirst(bot))
++    {
++        conflagrations.clear();
++        return;
++    }
++    std::list<Creature*> found;
++    bot->GetCreatureListWithEntryInGrid(found, NPC_CONFLAGRATION, 100.0f);
++    uint32 const now = getMSTime();
++    for (Creature* one : found)
++        if (conflagrations[one->GetGUID()].Read(one->IsAlive() && BrcOnLivingTank(one), now,
++                                                BrcRules::KARSH_FIRST_HOLD_MS))
++            exclusions.insert(one->GetGUID());
+ }
+diff --git a/src/Ai/Dungeon/BRC/BRCStrategy.h b/src/Ai/Dungeon/BRC/BRCStrategy.h
+index fb0a19d9..88a2d214 100644
+--- a/src/Ai/Dungeon/BRC/BRCStrategy.h
++++ b/src/Ai/Dungeon/BRC/BRCStrategy.h
+@@ -7,6 +7,10 @@
+ #ifndef PLAYERBOTS_BRCSTRATEGY_H
+ #define PLAYERBOTS_BRCSTRATEGY_H
+ 
++#include <map>
++
++#include "BRCRules.h"
++#include "ObjectGuid.h"
+ #include "Strategy.h"
+ 
+ class CataDungeonBrcStrategy : public Strategy
+@@ -18,6 +22,12 @@ public:
+     void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
+     bool HasTargetExclusions() const override { return true; }
+     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
++
++private:
++    void SpareConflagrations(GuidSet& exclusions);
++
++    // Patch 0127: each of Karsh's Conflagrations, and since when it can wait.
++    std::map<ObjectGuid, BrcRules::Steady> conflagrations;
+ };
+ 
+ #endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 01f8fd23..7d1476ed 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -413,6 +413,25 @@ bool BrcHoldsBeamCasts(Player* bot)
+            BrcEngagedBoss(bot, NPC_CORLA_HERALD_OF_TWILIGHT) != nullptr;
+ }
+ 
++bool BrcOnLivingTank(Unit* mob)
++{
++    Unit* victim = mob->GetVictim();
++    Player* player = victim ? victim->ToPlayer() : nullptr;
++    return player && player->IsAlive() && PlayerbotAI::IsTank(player);
++}
++
++bool BrcKarshFirst(Player* bot)
++{
++    if (!sPlayerbotAIConfig.BrcKarshFirst || PlayerbotAI::IsTank(bot))
++        return false;
++    Creature* karsh = BrcEngagedBoss(bot, NPC_KARSH_STEELBENDER);
++    if (!karsh)
++        return false;
++    Aura* armor = karsh->GetAura(SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
++    return BrcRules::KarshFirst(armor ? armor->GetStackAmount() : 0, BrcOnLivingTank(karsh),
++                                karsh->GetMap()->IsHeroic());
++}
++
+ bool BrcHoldsKarsh(Player* bot)
+ {
+     Creature* karsh = KarshTankedBy(bot);
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index a565c94e..3a70cc09 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -35,6 +35,7 @@ enum BlackrockCavernsIds : uint32
+     SPELL_EVOLUTION                     = 75697,
+ 
+     NPC_KARSH_STEELBENDER               = 39698,
++    NPC_CONFLAGRATION                   = 39994,
+     SPELL_SUPERHEATED_QUICKSILVER_ARMOR = 75846,
+ 
+     NPC_BEAUTY                          = 39700,
+@@ -155,6 +156,10 @@ bool BrcWaitsOutEvolution(Player* bot);
+ void BrcCutBeamCasts(Unit* fed);
+ // Corla, patch 0105: a damage dealer called as relief walks to its spot before it casts again.
+ bool BrcHoldsBeamCasts(Player* bot);
++// A tank that lives has this creature on it.
++bool BrcOnLivingTank(Unit* mob);
++// Patch 0127. Karsh: this bot, no tank, leaves his two Conflagrations for later now.
++bool BrcKarshFirst(Player* bot);
+ // Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd, the first free spot of each.
+ bool BrcKarshTankMove(Player* bot, Position& to);
+ // Karsh: the bot is the tank he fights, and has somewhere free to take him or is already where it should be.
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index 72e83bb7..b0834258 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -344,6 +344,7 @@ bool PlayerbotAIConfig::Initialize()
+     BrcSkullcrackerKeepRunning = SwitchOption("Playerbots.BrcSkullcrackerKeepRunning", true);
+     BrcSkullcrackerQuickestWay = SwitchOption("Playerbots.BrcSkullcrackerQuickestWay", true);
+     BrcSpareKneelingZealots = SwitchOption("Playerbots.BrcSpareKneelingZealots", true);
++    BrcKarshFirst = SwitchOption("Playerbots.BrcKarshFirst", true);
+     BrcSkullcrackerDefenses = SwitchOption("Playerbots.BrcSkullcrackerDefenses", true);
+     BrcBeamPath = SwitchOption("Playerbots.BrcBeamPath", true);
+     RaidVehicleSupport = SwitchOption("Playerbots.RaidVehicleSupport", false);
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index a9643071..7824022f 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -118,6 +118,7 @@ public:
+     bool BrcSkullcrackerKeepRunning;
+     bool BrcSkullcrackerQuickestWay;
+     bool BrcSpareKneelingZealots;
++    bool BrcKarshFirst;
+     bool BrcSkullcrackerDefenses;
+     bool BrcBeamPath;
+     bool RaidVehicleSupport;
