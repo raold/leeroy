@@ -472,7 +472,7 @@ def test_a_failed_snapshot_is_none_and_costs_no_older_one(tmp_path, store, monke
 @pytest.mark.parametrize("pages", [40, 1_000_000])
 def test_a_snapshot_logs_how_long_it_took_and_its_last_step(tmp_path, store, monkeypatch, caplog, pages):
     """The last step cannot be stopped: how long it takes is how long a shutdown may have to wait."""
-    clock, steps = [0.0], []
+    clock, steps = [100.0], []
 
     def each():  # step 1 takes a second, step 2 two, and so on
         steps.append(1)
