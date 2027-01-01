@@ -145,7 +145,7 @@ the way out of the lava stays as it was. Heroic has the rule as well.
 
 The plan is asked for with each of the bot's movements, so an answer holds for half a second (`BRCKarshWay.h`), for that
 tank in that instance only. If somebody walks up to the way, the next answer gives no new order; one that is under way
-is walked to its end. Once the tank hasn't had him for 5 s the fight is over and nothing of it is left.
+is walked to its end. Once the tank hasn't had him for 5 s the fight is over, and the next one starts from nothing.
 
 To the server his lava is plain floor. The forge's model has magma, but 1.5 yd below it, and the core counts a point as
 in it only from 0.1 yd above the surface down. So no part of the way had to be exempt from the check on lava.
