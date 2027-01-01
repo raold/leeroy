@@ -294,7 +294,8 @@ def test_midrender_interrupt_joins_worker_before_any_handback(h,cause,work_timeo
         preloads=[i for i,c in enumerate(admin.calls) if c[0]=='preload']
         assert preloads and admin.calls.index(('stop',)) < min(preloads)
         if cause=='models':
-            assert admin.calls[-1] == ('preload','new-live',-1)
+            await arb.settled()  # no other lease: the let-go follows the reload
+            assert admin.calls[-2:] == [('preload','new-live',-1), ('preload','new-live','10m')]
     run(go())
 
 
@@ -480,7 +481,8 @@ def test_cancelled_unload_is_joined_before_reloading_live(h):
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert admin.calls[-1]==('preload',h.LIVE,-1)
+        await arb.settled()  # no other lease: the let-go follows the reload
+        assert admin.calls[-2:]==[('preload',h.LIVE,-1),('preload',h.LIVE,'10m')]
         assert not arb.live_admission.blocked
     run(go())
 

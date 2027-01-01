@@ -44,6 +44,7 @@ class PatchTests(unittest.TestCase):
             self.git(repo, "config", "user.email", "module@example.invalid")
             self.git(repo, "config", "core.autocrlf", "false")
             self.git(repo, "config", "commit.gpgsign", "false")
+            self.git(repo, "config", "maintenance.auto", "false")
             self.write(repo / "engine.cpp", "base\n")
             if name == "mod-playerbots":
                 self.write(repo / release.PIN_FILE, PIN)
@@ -516,6 +517,15 @@ class PatchTests(unittest.TestCase):
         for action in (release.apply, release.rollback):
             with self.assertRaisesRegex(release.Refused, "repository_identity_changed"):
                 action(self.journal)
+
+    def test_a_commit_here_starts_no_maintenance_of_git_s_own(self):
+        """On Linux it runs on after the commit, and its lock file can vanish while a test copies the folder."""
+        trace = self.root / "trace.txt"
+        with patch.dict(os.environ, GIT_TRACE=str(trace)):
+            self.git(self.repos["mod-playerbots"], "commit", "-q", "--allow-empty", "-m", "Traced")
+        said = trace.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("commit", said)
+        self.assertNotIn("maintenance", said)
 
     def test_replaced_git_directory_is_not_treated_as_owned_repository(self):
         self.series_for("mod-playerbots", ("one\n",))

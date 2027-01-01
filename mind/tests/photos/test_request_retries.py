@@ -94,3 +94,68 @@ def test_followup_and_failure_notice_end_after_two_retries(tmp_path, monkeypatch
         finally:
             await app.stop()
     run(scenario())
+
+
+def faults(caplog):
+    return [r.message for r in caplog.records if r.levelname in ('WARNING', 'ERROR') or r.exc_info]
+
+
+@pytest.mark.parametrize('cause', ['photo_words', 'photo_stale'])
+def test_a_followup_that_lost_its_photo_is_an_ordinary_refusal(tmp_path, monkeypatch, caplog, cause):
+    """Her words are asked for once more without the photo, and the follow-up is the photo: it waits."""
+    async def scenario():
+        app = make_app(tmp_path)
+        try:
+            request, photo = queued(app)
+            await initial_words(app, request)
+            ready(app, photo)
+            before, script, offer = replies(app, request.message), app.llm._script, app.photos.requests.offer
+            def stale(*args):
+                made = offer(*args)
+                made.valid = lambda: False
+                return made
+            if cause == 'photo_words':
+                app.llm._script = lambda *a: 'my pajamas survived'
+            else:
+                monkeypatch.setattr(app.photos.requests, 'offer', stale)
+            await app.clock.advance(61, 61)
+            caplog.clear()
+            with caplog.at_level('INFO'):
+                await tick(app)
+            assert f'photo_answer_without: guid=101 reason={cause}' in [r.message for r in caplog.records]
+            assert [r.levelname for r in caplog.records if r.message ==
+                    'discord_line_refused: guid=101 channel=dm:101 code=request_photo_missing'] == ['INFO']
+            assert not faults(caplog)
+            assert replies(app, request.message) == before
+            assert records.get(app.store, request.message).ended is None
+            app.llm._script = script
+            monkeypatch.undo()
+            await app.clock.advance(61, 61)
+            await tick(app)
+            sent = records.get(app.store, request.message)
+            assert sent.followup_message == sent.fresh_message is not None
+        finally:
+            await app.stop()
+    run(scenario())
+
+
+def test_a_photo_receipt_that_does_not_fit_stays_an_error(tmp_path, monkeypatch, caplog):
+    """Her turn checks that the notice is still owed just before it is stored, so this is never ordinary."""
+    async def scenario():
+        app = make_app(tmp_path)
+        try:
+            request, _ = queued(app)
+            await initial_words(app, request)
+            records.fail(app.store, request.message, 'worker_gone', now=app.clock.now())
+            before = replies(app, request.message)
+            monkeypatch.setattr(records, 'mark_delivery', lambda *args: False)
+            await app.clock.advance(61, 61)
+            caplog.clear()
+            await tick(app)
+            [fault] = [r for r in caplog.records if r.levelname == 'ERROR']
+            assert fault.message == 'say_record_failed: guid=101 channel=dm:101'
+            assert issubclass(fault.exc_info[0], records.RequestError)
+            assert replies(app, request.message) == before
+        finally:
+            await app.stop()
+    run(scenario())
