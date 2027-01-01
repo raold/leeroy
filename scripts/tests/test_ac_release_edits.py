@@ -391,7 +391,7 @@ for folder in [arg.partition("=")[2] for arg in sys.argv if arg.startswith("cach
     kept.parent.mkdir(parents=True)
     kept.write_text(json.dumps(failed))
 print("INTERNALERROR> her private words" if b"halted" in text else "2 passed in 0.1s")
-sys.exit(2 if b"halted" in text else bool(failed))
+sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
 """
     COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
                  "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
@@ -551,7 +551,8 @@ sys.exit(2 if b"halted" in text else bool(failed))
                 said = self.check(rc=1)
                 self.assertNotIn("private", said)
                 self.assertIn("tests of mind fail", said)
-        self.rehearse({self.TALK: self.THEIRS, "mind/leeroy_mind/__init__.py": b"raise ValueError('her private words')\n"})
+        self.rehearse({self.TALK: self.THEIRS,
+                       "mind/leeroy_mind/__init__.py": b"raise ValueError('her private words')\n"})
         said = self.check(rc=1)
         self.assertIn("leeroy_mind is not from the merged tree: ValueError", said)
         self.assertNotIn("private", said)
@@ -600,8 +601,11 @@ sys.exit(2 if b"halted" in text else bool(failed))
 
     def test_a_run_that_was_cut_short_is_no_known_failure(self):
         self.write(self.root, {self.TALK: self.MINE})
-        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\nhalted\n")})
-        self.refused_check("tests of mind fail", "--known", "tests/test_talk.py::test_it[broken - so]")
+        for how, words in ((b"halted", "no count, exit 2"), (b"stopped", "2 passed")):
+            with self.subTest(how):
+                self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % how)})
+                self.refused_check(f"tests of mind fail on the merged tree: {words}",
+                                   "--known", "tests/test_talk.py::test_it[broken - so]")
 
     def test_a_temporary_folder_in_the_checkout_refuses_at_once(self):
         """The mind's own tests refuse to write into a checkout, and would say so only after minutes."""
@@ -705,12 +709,14 @@ sys.exit(2 if b"halted" in text else bool(failed))
         self.merged({self.TALK: self.MINE.replace(b"\n", b"\r\n")}, {self.TALK: self.THEIRS})
         self.assertEqual((self.root / self.TALK).read_bytes(), self.BOTH.replace(b"\n", b"\r\n"))
 
-    def test_the_same_text_with_other_line_ends_is_written_too(self):
-        """Git sees no edit there, so only the bytes say that it isn't home yet."""
+    def test_the_same_text_with_other_line_ends_is_the_release_s_file(self):
+        """Git would call the owner's line ends an edit there. Only a rollback brings them back."""
         mine = self.MINE.replace(b"\n", b"\r\n")
-        self.merged({self.TALK: mine}, {self.TALK: self.MINE})
-        self.assertEqual((self.root / self.TALK).read_bytes(), mine)
+        _, after = self.merged({self.TALK: mine, self.FAR: b"mine\n"}, {self.TALK: self.MINE})
+        self.assertEqual(after[0], {f" M {self.FAR}"})
+        self.assertEqual((self.root / self.TALK).read_bytes(), self.MINE)
         self.assertEqual(self.script.changed(self.root, self.out), [])
+        self.assertEqual(self.script.state(self.out), "home")
 
     def test_an_edit_that_the_release_brings_itself_is_none_any_more(self):
         edits = {self.TALK: self.MINE, "mind/new.py": b"new\n", self.BOOTH: None}
@@ -722,7 +728,7 @@ sys.exit(2 if b"halted" in text else bool(failed))
     # the way back
 
     EDITS = {TALK: MINE.replace(b"\n", b"\r\n"), FAR: MINE, BOOTH: b"mine alone\r\nmixed\n", "mind/new.py": b"new\n",
-             "mind/alone.bin": bytes(range(256)), "README.md": MINE}
+             "mind/alone.bin": bytes(range(256)), "README.md": MINE.replace(b"\n", b"\r\n")}
     RELEASED = {TALK: THEIRS, FAR: THEIRS, "README.md": MINE, "mind/new.py": b"new\n", "mind/brought.py": b"brought\n"}
 
     def dying(self, after):

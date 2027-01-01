@@ -34,6 +34,7 @@ spec.loader.exec_module(release)
 Refused, tell, _git = release.Refused, release.tell, release._git
 
 RECORD, MERGE = "edits.json", "merge.json"
+COUNTS = re.compile(r"\d+ [a-z]+(?:, \d+ [a-z]+)* in [\d.]+s(?: \([\d:]+\))?")  # pytest's last line
 SUITES = ("mind", "selfie", "voice", "picker")  # the folders with tests and an environment of their own
 CONFLICTS = ("DD", "AU", "UD", "UA", "DU", "AA", "UU")
 
@@ -133,10 +134,11 @@ def _blob(repo: Path, commit: str, path: str) -> bytes | None:
 
 
 def _merged(base: bytes | None, theirs: bytes | None, mine: bytes | None) -> bytes | None:
-    """The owner's file on the release's. ValueError says why there is no sure answer."""
+    """The owner's file on the release's, and the release's own if it brings the same text. ValueError says why there is
+    no sure answer."""
     plain = mine and mine.replace(b"\r\n", b"\n")
     if plain == theirs:
-        return mine
+        return theirs
     for text, why in ((mine, "the owner deleted it, and the release changed it"), (theirs, "the release deletes it"),
                       (base, "both added it, each otherwise")):
         if text is None:
@@ -180,25 +182,30 @@ def _python(root: Path, top: str) -> Path:
 
 def _prove(root: Path, tree: Path, top: str, tests: list[str], known: list[str]) -> dict:
     """What these tests say on the merged tree. The environment's own package is the live checkout's, so the first
-    question is which one they would read. `known` are failures that a person has read."""
+    question is which one they would read. `known` are failures that a person has read. What a test says can hold a
+    prompt or a persona, so only names and counts get out of here; the names are from pytest's own list of failures."""
     python, package = _python(root, top), f"leeroy_{top}"
     if not python.exists():
         raise Refused([f"{python} is missing, so the tests of {top} can't run"])
     asked = subprocess.run([python, "-c", f"import {package}; print({package}.__file__)"], cwd=tree / top,
                            capture_output=True, text=True)
     if asked.returncode or not Path(asked.stdout.strip()).resolve().is_relative_to(tree.resolve()):
-        where = asked.stdout.strip() or (asked.stderr.strip().splitlines() or ["nowhere"])[-1]
+        where = asked.stdout.strip() or (asked.stderr.strip().splitlines() or ["nowhere"])[-1].partition(":")[0]
         raise Refused([f"{package} is not from the merged tree: {where}"])
     print(f"  {len(tests)} test files of {top} on the merged tree: {' '.join(tests)}", flush=True)
-    done = subprocess.run([python, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests], cwd=tree / top,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    lines = done.stdout.decode("utf-8", "replace").strip().splitlines() or ["no word"]
-    bad = [line for line in lines if line.startswith(("FAILED ", "ERROR "))]
-    of = {line: [test for test in known if f"{line} - ".startswith(f"FAILED {test} - ")] for line in bad}
-    left, met = [line for line in bad if not of[line]], [test for line in bad for test in of[line]]
-    if left or done.returncode and not (done.returncode == 1 and met):
-        raise Refused([*left, f"the tests of {top} fail on the merged tree: {lines[-1]}"])
-    return dict(files=tests, said=lines[-1], known=met)
+    cache = tree.parent / f"cache-{top}"
+    done = subprocess.run([python, "-B", "-m", "pytest", "-q", "--color=no", "--maxfail=0", "-o", f"cache_dir={cache}",
+                           *tests], cwd=tree / top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env={key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"})
+    last = (done.stdout.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+    said = last if COUNTS.fullmatch(last) else None
+    kept = cache / "v/cache/lastfailed"
+    failed = list(json.loads(kept.read_text(encoding="utf-8"))) if kept.is_file() else []
+    left, met = [test for test in failed if test not in known], [test for test in failed if test in known]
+    if left or not said or done.returncode and not (done.returncode == 1 and met):
+        raise Refused([*(f"{test} fails" for test in left),
+                       f"the tests of {top} fail on the merged tree: {said or f'no count, exit {done.returncode}'}"])
+    return dict(files=tests, said=said, known=met)
 
 
 def _count(before: bytes | None, after: bytes | None) -> str:
@@ -234,9 +241,10 @@ def check(root: Path, onto: Path, out: Path, known: list[str] = []) -> None:
         except ValueError as error:
             bad.append(f"{path}: {error}")
             continue
-        same = (merged and merged.replace(b"\r\n", b"\n")) == theirs
-        row = dict(path=path, state="" if same else " M", was=status[path], owner=_sha(file), sha=None, index=None)
-        if merged is not None:
+        same = merged == theirs  # no edit any more: the file is the release's, and nobody writes it
+        row = dict(path=path, state="" if same else " M", was=status[path], sha=None, index=None,
+                   owner=None if mine is None else hashlib.sha256(mine).hexdigest())  # of what was merged, not of now
+        if merged is not None and not same:
             row.update(copy=f"{len(plan['files']):04d}", sha=hashlib.sha256(merged).hexdigest(),
                        mode=stat.S_IMODE(file.stat().st_mode))
         plan["files"].append(row)
@@ -319,7 +327,7 @@ def _undone(root: Path, status: dict[str, str], folder: Path) -> tuple[str, list
         raise Refused([f"the checkout doesn't hold the release that {folder} was merged onto"])
     first, files = {row["path"]: row for row in record["files"]}, {row["path"]: row for row in onto["files"]}
     bad = [f"{path} was edited since it was merged, and {folder} lacks that" for path, row in files.items()
-           if _sha(root / path) != row["sha"] or status.get(path, "") != row["state"]]
+           if status.get(path, "") != row["state"] or row["state"] and _sha(root / path) != row["sha"]]
     bad += [f"{path} was edited since the release, which changed it too"
             for path in _released(root, record["head"], "HEAD") if path in status and path not in files]
     if bad:
@@ -397,7 +405,9 @@ def _onto(root: Path, record: dict) -> dict[str, dict]:
 
 
 def _wanted(root: Path, record: dict) -> dict[str, dict]:
-    return {row["path"]: row for row in record["files"]} | _onto(root, record)
+    """What comes home. An edit that the release brings itself doesn't: git would call other line ends an edit."""
+    rows = {row["path"]: row for row in record["files"]} | _onto(root, record)
+    return {path: row for path, row in rows.items() if row["state"]}
 
 
 def _others(root: Path, record: dict, status: dict[str, str]) -> list[str]:
@@ -412,7 +422,7 @@ def _others(root: Path, record: dict, status: dict[str, str]) -> list[str]:
 def back(root: Path, out: Path) -> None:
     record = _read(out)
     rows, met = _wanted(root, record), _onto(root, record)
-    wanted = {path: row["state"] for path, row in rows.items() if row["state"]}
+    wanted = {path: row["state"] for path, row in rows.items()}
     tell(f"write the owner's {len(wanted)} edited files back into {root}", f"none needed: the copies stay in {out}, "
          f"and stash {(record['stash'] or 'none')[:9]} too")
     status = _status(root)
@@ -439,7 +449,7 @@ def back(root: Path, out: Path) -> None:
         raise Refused(bad)
     _keep(out, dict(record, home=True))
     print(f"back: {len(wanted)} edited files, each identical to its copy"
-          + (f", {len(met)} of them as agreed for this commit" if met else ""))
+          + (f"; {len(met)} files differ from what was set aside, as agreed for this commit" if met else ""))
 
 
 def main(argv: list[str]) -> int:
