@@ -267,6 +267,14 @@ class FullRunTest(SimpleCase):
         self.full(late, ("A", 19, good.run(**LOST)))
         self.refused(f"lost_run: no signed line for {late} tp-19-1")
 
+    def test_one_that_was_still_going_on_then_does_not_count_either(self):
+        begun = "20261220_173000-brc-sets-99999999"
+        self.full(SETS, ("A", 17, good.run()))
+        self.full(begun, ("A", 18, good.run()), minutes=25)
+        self.refused("full runs: 2 cleared")
+        self.full(begun, ("A", 18, good.run(duration=1500)), minutes=25)
+        self.goes_on()
+
     def test_a_short_try_is_no_full_run(self):
         self.full(ROUNDS, ("obsidius-rows", 82, good.run(**LOST)), ("full-rows", 59, good.run()))
         said = self.goes_on()
@@ -277,6 +285,8 @@ class FullRunTest(SimpleCase):
     def test_a_fault_is_named_and_one_that_lost_needs_a_line(self):
         fault = dict(set="A", seed=19, session="s1", plan="tp-19-9", why="cut off before its launch")
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[fault])
+        self.assertIn(f"  no run {SETS} A 19 tp-19-9: cut off before its launch\n", self.goes_on())
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, result="success")])
         self.assertIn(f"  no run {SETS} A 19 tp-19-9: cut off before its launch\n", self.goes_on())
         self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), faults=[dict(fault, why="gear", result="wiped")])
         self.refused(f"lost_run: no signed line for {SETS} tp-19-9 .*gear; its result: wiped")
@@ -311,6 +321,11 @@ class EvidenceTest(SimpleCase):
     def test_every_counted_run_has_to_lie_in_the_guard_s_watch(self):
         self.guard = records.WATCHED  # from ten o'clock, and the rounds were played at eight
         self.refused("a line lacks the guard's watch over claude-brc's worldserver-20261220_080100.out")
+
+    def test_so_has_every_world_of_the_stimuli(self):
+        self.guard = ("watched from 2026-12-20 07:00:00 to 2026-12-20 09:50:00: claude-brc\n"
+                      "watched from 2026-12-20 11:50:00 to 2026-12-20 18:00:00: claude-brc\n")
+        self.refused("a line lacks the guard's watch over claude-brc's worldserver-20261220_100100.out")
 
     def test_a_world_that_crashed_in_any_run_of_the_build_needs_its_line(self):
         """Also one of a control run, of a reading or of the rounds, which no other line names."""
