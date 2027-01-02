@@ -317,6 +317,24 @@ class BackTest(RowsCase):
         self.assertNotIn("changes that table", said)
         self.untouched(restarted=True)
 
+    def test_it_waits_until_the_machine_is_free(self):
+        self.run_()
+        self.shut, self.looks[:] = ["the owner is in the game"], []
+        self.run_("back", refuses="^gate: the owner is in the game$")
+        self.assertEqual(self.looks, [dict(mind_down=False)])
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_it_waits_for_a_script_that_an_earlier_run_left(self):
+        self.run_()
+        self.release.notes.keep("script", ["ac-server.sh stop", 4711, self.machine.now()])
+        self.machine.scripts = {4711: self.machine.now()}
+        self.run_("back", refuses=r"ac-server.sh stop \(pid 4711\), which an earlier run began, still runs: ")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.machine.scripts = {}
+        self.run_("back")
+        self.untouched(restarted=True)
+
     def test_a_way_back_that_was_cut_goes_on_with_the_same_command(self):
         self.run_()
         self.change(online=True)
