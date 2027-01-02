@@ -975,6 +975,9 @@ python scripts/ac-release-judged.py after --settings <file> --out <folder>      
 
 `--help` on each lists its arguments. Every end prints how each step stands and, if
 something is wrong, what runs now and the command that takes the release back.
+`go` ends with the hash of the server that it left running, in `worldserver.sha256`
+in its folder: a later release that needs the same build asks for it. `after` adds it
+if it is missing.
 
 ### CI
 
