@@ -283,6 +283,26 @@ class ProveTest(ProofCase):
         self.before = self.files()
         self.assertFalse(self.prove("the way back leaves another record: patches/install/world.json$").exists())
 
+    def test_a_record_that_the_way_back_deletes_is_no_proof(self):
+        """It may say what another dungeon has in, and no dump shows that either."""
+        self.put("patches/install/other-ledger.json", "{}")
+        self.removes('Path(__file__).with_name("other-ledger.json")')
+        self.assertFalse(self.prove("the way back deletes a record that was there before: "
+                                    "patches/install/other-ledger.json$").exists())
+
+    def test_a_map_file_that_the_way_back_deletes_is_no_proof(self):
+        self.removes('LIVE / "dbc/Map.dbc"')
+        self.assertFalse(self.prove("the way back leaves other map files: dbc/Map.dbc: gone").exists())
+
+    def removes(self, path):
+        script = self.installers / "package.py"
+        text = script.read_text(encoding="utf-8").replace(
+            'world["in"].remove(slug)\n',
+            f'world["in"].remove(slug)\n                ({path}).unlink(missing_ok=True)\n')
+        self.assertIn(path, text)
+        script.write_text(text, encoding="utf-8")
+        self.before = self.files()
+
     def test_a_dump_that_isn_t_whole_or_a_proof_that_is_there_refuses(self):
         self.put(self.dump / "acore_characters.sql", "INSERT")
         self.before = self.files()

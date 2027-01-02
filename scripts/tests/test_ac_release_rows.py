@@ -8,6 +8,9 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
+import time
 import types
 import unittest
 
@@ -24,6 +27,30 @@ SET = "pre-sc_20261231_070000"  # the dumps' folder
 STAYS = "the spells 106104 and 106105, which patch S shows"
 WORLD = '''cp "$AC_ROOT/world.sql" "$out/acore_world.sql"
 [[ -z ${CUT'''
+
+
+# An installer that takes its time, and a release that is killed meanwhile: both are programs of their own.
+SLOW = '''import os, runpy, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+(here / "began.txt").write_text("it did")
+until = time.monotonic() + 60
+while not (here / "goes-on.txt").exists() and time.monotonic() < until:
+    time.sleep(0.02)
+sys.argv[0] = str(here / "scale.py")
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+KILLED = '''import json, subprocess, sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from test_ac_release_import import load
+rows = load("ac-release-rows")
+release = object.__new__(rows.Release)
+release.installers, release.out = subprocess.run, Path(sys.argv[3])
+release.notes = types.SimpleNamespace(holds=lambda name: False)
+release.machine = types.SimpleNamespace(data=Path(sys.argv[2]), rows=dict(parts=json.loads(sys.argv[4])))
+release._rows().parts[0].said("--revise-scale", "0.22", "--go")
+'''
 
 
 class RowsMachine(MadeUpMachine):
@@ -802,6 +829,55 @@ class CutTest(RowsCase):
         self.more = [("creature", ["the server's own"])]
         self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
         self.assertTrue(all(self.machine.servers().values()))
+
+    def test_an_installer_that_outlives_the_release_holds_every_other_command(self):
+        """The release is killed, and not what it had started. That may write only after the way back is through."""
+        ran = self.release.installers
+        self.release.installers = lambda argv, **how: self.raises() if "--go" in argv else ran(argv, **how)
+        with self.assertRaises(PowerCut):
+            self.run_()
+        (slow := self.installers / "slow.py").write_text(SLOW, encoding="utf-8")
+        parts = [dict(self.parts[0], installer=str(slow)), *self.parts[1:]]
+        killed = subprocess.Popen([sys.executable, "-B", "-c", KILLED, str(Path(__file__).parent),
+                                   str(self.machine.data), str(self.out), json.dumps(parts)])
+        self.addCleanup((self.installers / "goes-on.txt").write_text, "now")
+        until = time.monotonic() + 50
+        while not (self.installers / "began.txt").exists():
+            self.assertLess(time.monotonic(), until, "it never began")
+            time.sleep(0.02)
+        killed.kill()
+        killed.wait()
+        before, done = self.now_in(), self.done()
+        for command, out in (("back", self.out), ("tables", self.out), ("go", self.out.with_name("release-next"))):
+            with self.subTest(command=command):
+                self.release = self.a_release(out)
+                self.run_(command, refuses="^an installer that an earlier run started still runs")
+                self.assertEqual((self.now_in(), self.done()), (before, done))
+        self.assertFalse(self.release.notes.path.exists())
+        (self.installers / "goes-on.txt").write_text("now", encoding="utf-8")
+        self.release = self.a_release(self.out)
+        while True:
+            try:
+                said = self.run_("back")
+                break
+            except AssertionError:
+                self.assertIn("still runs", self.why)
+                self.assertLess(time.monotonic(), until, "it never ended")
+                time.sleep(0.05)
+        self.assertIn("spells.sql: goes", said)  # it did write after its release was gone
+        self.untouched(restarted=True)
+
+    def test_whether_one_still_runs_needs_an_answer(self):
+        self.assertTrue(hasattr(self.rows, "parts"), "nobody asks for it")
+        self.cut()
+        self.patch(self.rows.parts, "still_runs", self.unanswered)
+        for command in ("back", "tables"):
+            self.run_(command, refuses="whether an installer of an earlier run still runs can't be said [(]OSError[)]")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+
+    @staticmethod
+    def unanswered(_):
+        raise OSError("the disk is gone")
 
     def test_tables_that_are_back_by_half_are_told_as_well_once_a_server_has_run(self):
         """`tables` refuses then, so it would be a dead end."""
