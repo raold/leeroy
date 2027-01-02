@@ -41,8 +41,8 @@ in raw counts. Co-reviewers share the same incident, so totals across reviewers
 are not additive. This describes observed outcomes, not causal fault or a ranking.
 
 Each evidenced miss can propose a short rule and the check that would catch it.
-Until the shared `AGENTS.md` lands, `rules` only prints the candidate block.
-Once it exists, run the following in a branch and review the diff:
+`rules` alone prints the candidate block. To put it into `AGENTS.md`, run the
+following in a branch and review the diff:
 
 ```powershell
 python scripts/review_quality.py rules --ledger scripts/review-quality/outcomes.json --apply-to AGENTS.md

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Release merged main commits onto the installed release branch. Never fetches.
-# Usage: ac-release.sh [--native] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...
+# Usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...
+# --build builds although no commit and no module patch is missing: a judged release's native folders
+# are on the branch before this runs. Without it such a run ends early and changes nothing.
 # AC_ROOT/LEEROY_MIND_DATA select the installation; AC_RELEASE_PYTHON and
 # AC_RELEASE_MYSQL select executables (also used by the isolated self-test).
 # Bash reads scripts incrementally. A release may replace this very file: run an
@@ -30,6 +32,7 @@ export GIT_OPTIONAL_LOCKS=0
 native=0 dry=0 failed=0 changed=0 lock_owned=0 build_lock_owned=0 build_attempted=0 allow_scripts=0
 snapshot_ready=0 binary_ready=0 completed=0 services_touched=0
 voice_changes=0 modules_applied=0 planned_changes=0 pending_patches=0 recovery_ready=0
+build_anyway=0 although=''
 allow=() commits=() resolved=()
 pre=unavailable branch=unavailable release_lock='' snapshot='' binary_backup=''
 python="${AC_RELEASE_PYTHON:-$AC_ROOT/mind/.venv/Scripts/python.exe}"
@@ -203,6 +206,7 @@ trap 'exit 2' INT TERM
 while (($#)); do
     case "$1" in
         --native) native=1; shift ;;
+        --build) build_anyway=1; shift ;;
         --allow-scripts) allow_scripts=1; shift ;;
         --dry-run) dry=1; shift ;;
         --allow-raid)
@@ -212,7 +216,8 @@ while (($#)); do
         *) commits+=("$1"); shift ;;
     esac
 done
-if ((${#commits[@]} == 0)); then bad 'usage: ac-release.sh [--native] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...'; exit 1; fi
+if ((${#commits[@]} == 0)); then bad 'usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...'; exit 1; fi
+if ((build_anyway && !native)); then bad '--build requires --native'; exit 1; fi
 cd "$AC_ROOT"
 # Serialize the state snapshot and every preflight, not merely the mutation phase.
 # Otherwise a delayed preflight could reset a release completed while it was waiting.
@@ -267,7 +272,8 @@ if ! "$python" "$git_helper" plan "$(native_path "$AC_ROOT")" "$main_tip" "$(nat
 fi
 read -r planned_changes pending_patches voice_changes < <("$python" "$git_helper" stats "$(native_path "$plan")")
 if ((planned_changes == 0 && pending_patches == 0)); then
-    ok 'all commits already applied; no release changes'; exit 0
+    if ((!build_anyway)); then ok 'all commits already applied; no release changes'; exit 0; fi
+    although=', although nothing is missing (--build)'
 fi
 if ((voice_changes)); then
     if data_op voice-stopped "$(native_path "$voice_data")"; then ok 'voice service stopped for voice changes';
@@ -286,7 +292,7 @@ stamp="$(date -u +%Y%m%d-%H%M%S)-$$"
 snapshot="$data/snapshots/pre-release-$stamp.db"
 binary_backup="$data/snapshots/pre-release-$stamp-binaries"
 printf 'Plan: stop services; snapshot %s; cherry-pick %s commit(s); ' "$snapshot" "$planned_changes"
-((native == 0)) || printf 'save old binaries; apply %s missing module patch(es); verify pin guard; build with AC_JOBS sized to free memory (4-16); ' "$pending_patches"
+((native == 0)) || printf 'save old binaries; apply %s missing module patch(es); verify pin guard; build with AC_JOBS sized to free memory (4-16)%s; ' "$pending_patches" "$although"
 printf 'migrate; start services; restart leeroy-console; health summary\n'
 if ((dry)); then ok 'dry-run complete; no release changes'; exit 0; fi
 

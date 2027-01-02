@@ -116,6 +116,12 @@ def test_every_listed_table_has_a_validation_rule_and_its_defaults_are_valid():
         assert valid_table(table, {}, b"") is True, table
 
 
+def test_a_retired_realm_key_is_no_switch_and_no_mistake():
+    assert ("realm", "gank_human") not in {r[:2] for r in S.SWITCHES}
+    assert valid_table("realm", {"enabled": True, "gank_human": "old"}, b"") is True
+    assert valid_table("realm", {"enabled": True, "gank_humans": True}, b"") is False
+
+
 def test_a_table_without_a_rule_is_unknown_not_invalid():
     assert valid_table("not_a_table", {"enabled": True}, b"") is None
 
