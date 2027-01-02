@@ -61,7 +61,7 @@ class _InFlight:
 
 
 def check_info(info: dict[str, Any], bounds: Bounds) -> None:
-    """Raises ValueError unless info is a usable worker description (see the README's hello_result)."""
+    """Raises ValueError unless info is a usable worker description (see hello_result in docs/protocol.md)."""
     if not isinstance(info, dict) or set(info) != set(INFO_KEYS):
         raise ValueError(f"worker info needs exactly {INFO_KEYS}")
     if not is_id(info["scenario"]):

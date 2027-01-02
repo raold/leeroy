@@ -1,50 +1,84 @@
 # The dojo
 
-An isolated environment for training leeroy's combat policies with deep
-reinforcement learning. It runs against its own AzerothCore worldserver,
-databases and fixture characters, never the live realm. The current worker is
-realtime; virtual-clock acceleration remains a future gate.
+An isolated place to test and train leeroy's bots. It runs its own AzerothCore worldserver, its own MySQL instance and
+its own made-up characters, and never touches the live realm. Three kinds of work happen here:
 
-This is the foundation increment: an isolated layout and its preflight check;
-the environment protocol with its lifecycle state machine and loopback
-transport, written once in pure C++ (`modules/mod-dojo/src/Lib`, no
-AzerothCore includes) and once in Python (`leeroy_dojo`); a deterministic fake
-worker; a checksummed episode recorder; `mod-dojo` registered as a native
-module that builds into an isolated core; a disposable training realm with two
-synthetic fixture actors in a training-only arena; exclusive control of those
-actors through a narrow executor that plays the part of a client (plan Task 6);
-and each actor's observation under visibility and a perceptual delay, with
-episodes that reset by tearing the arena and the actors down and building them
-again (plan Task 7); and the worker's loopback protocol endpoint, outcomes and
-rewards decided by the dojo, small controlled baseline policies, the native
-stock playerbots system baseline, recorded episodes that replay without a game
-client and the G1 evidence run (plan Task 8). The endpoint is the realtime
-diagnostic controller's of milestone M1: the world does not pause between
-steps, and nothing advertises a pauseable environment. The realm has no learner,
-and no learned policy drives a bot. The offline micro-sim (below, "Micro-sim:
-Death and Decay") trains small PPO policies with Torch, an optional install;
-the package itself depends on nothing outside the standard library.
+- **Gates.** A dungeon goes live only after its build has passed bars that were registered before any run
+  ([docs/gates.md](docs/gates.md)).
+- **Checks and A/B runs.** A raid mechanic, a battleground, one situation, or a switch on and off.
+- **Learning.** A protocol between the world and a program that decides, and a small simulation without a world. No
+  learned policy drives a bot yet.
 
-"The PM" in this file is whoever coordinates the dojo's work, not the owner: the
-PM registers a gate's bars before its runs and rules on a disputed reading, and a
-"PM ruling" is such a decision, with its date.
+"The PM" in these files is whoever coordinates the dojo's work, not the owner: the PM registers a gate's bars before its
+runs and rules on a disputed reading, and a "PM ruling" is such a decision, with its date.
 
-## Where the rest is
+## Commands
+
+`python -m leeroy_dojo realm --layout <layout.json> <command>`, from `dojo/`:
+
+| To | Use | Read |
+|---|---|---|
+| set a realm up and run it | `db-init`, `db-start`, `provision`, `schema-build`, `accounts`, `world-start`, `world-stop`, `ra` | [Training realm](#training-realm) |
+| play and judge a dungeon's gate | `brc-stim`, `tott-stim`, `tjs-stim`, `sc-stim`, then `sets` | [gates](docs/gates.md), [stimuli](docs/stimuli.md) and the dungeon's own file |
+| look at Blackrock Caverns closer | `brc-rounds`, `diag`, `brc-control`, `brc-live` | [Blackrock Caverns](docs/gate-blackrock-caverns.md) |
+| see one dungeon run from end to end | `full-run` | [One full run](docs/gates.md#one-full-run) |
+| check one situation | `lead-acceptance`, `beside`, `patrolrez` | [single checks](docs/scenarios.md) |
+| check a raid mechanic or a battleground | `raid-acceptance`, `offline-acceptance`, `vehicle-acceptance`, `sota-acceptance`, `yogg-acceptance`, `valithria-encounter`, `gate-campaign` | [raids](docs/raids.md) |
+| check the slimes' hall in Naxxramas | `poison-acceptance` | [the Living Poison hall](docs/living-poison.md) |
+| compare a switch on and off | `humanizer-ab`, `deathwhisper-ab` | [A/B runs](docs/ab-runs.md) |
+| check the level 90 foundation | `found` | [level 90](docs/level-90.md) |
+| run upstream's own bot tests | `pb-acceptance` | [integration tests](docs/integration-tests.md) |
+| check the arena, control, resets and the protocol | `acceptance`, `control-acceptance`, `reset-acceptance`, `g1` | [the protocol](docs/protocol.md) |
+
+Without a realm: `protocol-smoke`, `verify-episode` and `replay` ([the protocol](docs/protocol.md)), `scenario`
+([Scenarios and fixtures](#scenarios-and-fixtures)), `python -m leeroy_dojo.microsim`
+([the micro-sim](docs/micro-sim.md)), and `python -m leeroy_dojo.prefs`, in which the owner picks the more human of two
+replays ([preference tuning](leeroy_dojo/prefs/README.md)).
+
+## How to read a result
+
+Each run writes a folder of its own under `<data root>/runs/`, named by its time and kind, with a `report.json`. A
+command that judges exits with 0 only on a pass.
+
+| It says | It means |
+|---|---|
+| `pass` | every bar was met, and every reading it needs was there |
+| `fail` | a bar was broken; more runs don't undo it |
+| `no data` | a reading is missing or can't be read; it is never a pass |
+| a lost run | a run that ended without a clear; it counts against the bar |
+| a void run | the machine's guard held the world during it; it counts neither way and its seed runs again |
+| plumbing | the harness failed, not the bots; it is no pass either |
+
+A receipt holds for the build it was made on. Never edit, move or rename a run's folder. A bar is registered before its
+runs and not moved after them.
+
+## When it may run
+
+- A dojo world, its database or a build loads the machine enough to spoil a game on it: the live world's tick went from
+  100 to 700 ms beside one. So on a machine that somebody plays on, its operator decides when it may run. The
+  dungeons' runners, the A/B runs, `patrolrez` and Strand of the Ancients ask by themselves before each boot whether
+  anybody is on the live realm (`realm/presence.py`); the other commands don't.
+- One heavy job at a time: a build, a world run or a wide test run.
+- Never interrupt a build while it compiles ([Isolated build](#isolated-build)).
+
+## The files
 
 | File | What is in it |
 |---|---|
-| [`docs/gates.md`](docs/gates.md) | The dungeon gates. How a dungeon's sets are run and judged, who may judge them, and one full run. Each dungeon's own judge, observer and stimuli have a file of their own beside this one. |
-| [`docs/gate-blackrock-caverns.md`](docs/gate-blackrock-caverns.md) | The gate of Blackrock Caverns. Its judge, its observer, its stimuli, and the diagnosis, the rounds and the control runs that led to it. |
-| [`docs/gate-throne-of-the-tides.md`](docs/gate-throne-of-the-tides.md) | The gate of the Throne of the Tides. Its judge, its observer, its stimuli and the R8 capture, which is a diagnosis and no gate. |
-| [`docs/gate-jade-serpent.md`](docs/gate-jade-serpent.md) | The gate of the Temple of the Jade Serpent. Its judge, its observer and its stimuli. |
-| [`docs/gate-stonecore.md`](docs/gate-stonecore.md) | The gate of the Stonecore. Its stimuli. |
-| [`docs/scenarios.md`](docs/scenarios.md) | Single checks in a running world. Open-world leading, a dead bot raised beside its owner, a fall through the floor, and a death beside a patrolling boss. |
-| [`docs/raids.md`](docs/raids.md) | Raids and battlegrounds in a running world. The offline jobs with dungeon-clear, vehicles, Strand of the Ancients, Yogg-Saron, the Living Poison hall and Valithria. |
-| [`docs/ab-runs.md`](docs/ab-runs.md) | A/B runs. The humanizer, the skill profiles, and the readout of every spell hit with the Deathwhisper A/B. |
-| [`docs/level-90.md`](docs/level-90.md) | The level 90 foundation. Its checks in a running world. |
-| [`docs/integration-tests.md`](docs/integration-tests.md) | The playerbots integration tests. What they are, the build with the harness, and how to run them. |
-| [`docs/protocol.md`](docs/protocol.md) | From the native module to the worker. The native module, control and execution, observations and episodes, the endpoint, the protocol, the transport, and the fake worker. |
-| [`docs/micro-sim.md`](docs/micro-sim.md) | The micro-sim. Death and Decay without a world: the simulation, its training and its checks. |
+| [`docs/gates.md`](docs/gates.md) | How a dungeon's sets are run, resumed and judged, and one full run |
+| [`docs/stimuli.md`](docs/stimuli.md) | How the stimuli run, and when one counts |
+| [`docs/gate-blackrock-caverns.md`](docs/gate-blackrock-caverns.md) | Blackrock Caverns: bars, observer, stimuli, diagnosis, rounds, control runs, readings |
+| [`docs/gate-throne-of-the-tides.md`](docs/gate-throne-of-the-tides.md) | The Throne of the Tides: bars, observer, stimuli, and a capture that is no gate |
+| [`docs/gate-jade-serpent.md`](docs/gate-jade-serpent.md) | The Temple of the Jade Serpent: bars, observer, stimuli |
+| [`docs/gate-stonecore.md`](docs/gate-stonecore.md) | The Stonecore: bars and stimuli |
+| [`docs/scenarios.md`](docs/scenarios.md) | Open-world leading, a raise beside the owner, falls through the floor, a death beside a patrolling boss |
+| [`docs/raids.md`](docs/raids.md) | Single raid mechanics, offline raids, vehicles, Strand of the Ancients, Yogg-Saron, Valithria |
+| [`docs/living-poison.md`](docs/living-poison.md) | The Living Poison hall in Naxxramas |
+| [`docs/ab-runs.md`](docs/ab-runs.md) | The humanizer, the skill profiles, and Deathwhisper |
+| [`docs/level-90.md`](docs/level-90.md) | The level 90 foundation |
+| [`docs/integration-tests.md`](docs/integration-tests.md) | Upstream's test harness |
+| [`docs/protocol.md`](docs/protocol.md) | The native module, control, observations, episodes, the protocol |
+| [`docs/micro-sim.md`](docs/micro-sim.md) | The simulation of Death and Decay |
 
 ## Layout
 
@@ -150,9 +184,9 @@ same generator. It checks that the generated script loader registers exactly
 `mod_playerbots` and `mod_dojo` and that the variant reached the cache and the
 runtime sources, then writes `dojo-configure.json` in the build root.
 
-Both also run `scripts/dojo/patches.ps1` (below) and stop unless the isolated
-playerbots checkout carries exactly the dojo's playerbots patch series;
-`configure.ps1 -ApplyPatches` lets it apply a missing tail first.
+Both also run `scripts/dojo/patches.ps1` ([the playerbots hook](docs/protocol.md#the-playerbots-hook)) and stop unless
+the isolated playerbots checkout carries exactly the dojo's playerbots patch series; `configure.ps1 -ApplyPatches` lets
+it apply a missing tail first.
 
 `build.ps1` lowers its own priority to below normal (cmake, MSBuild and every
 compiler inherit it), builds with a true global compiler cap (`-m:N`,
@@ -195,160 +229,106 @@ command line or a log.
 | `db-init` | writes `<server root>/my.ini` (loopback, its own port and data folder, X plugin, named pipes, shared memory, binary log and performance schema off, a small buffer pool) and initializes a fresh data folder with the installed MySQL binaries; an `--init-file` sets the root password, creates the four dojo schemas and a user with `ALL` on exactly those (`_` escaped in the grants) and nothing else |
 | `db-start` / `db-stop` / `db-status` | runs `mysqld --defaults-file=<my.ini>` as a hidden below-normal-priority process (never a Windows service), shuts it down with `mysqladmin shutdown`, reports it |
 | `db-check` | the instance's identity and options, its schema set, its users, the restricted user's exact grants and four refusals (create a schema, read `mysql.user`, grant itself more, drop another schema's table) |
-| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it (below); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
+| `provision` | copies the dojo build's worldserver and the DLLs it loads into the instance's `bin/`, then writes `configs/` from the build's `.dist` files and `scripts/dojo/training-rules.json` and links `bin/configs` to it ([below](#where-the-module-configs-are-read)); `--scenario` pins a manifest's hash in `mod_dojo.conf` |
 | `schema-build` | runs the staged worldserver with `--dry-run`: the core's own auto-setup builds and updates the dojo schemas from the dojo core's SQL (`SourceDirectory`), the playerbots module's included, then loads the world once and exits |
 | `sql-load --file <path> [--schema world]` | loads one `.sql` file into one dojo schema (world by default) as the restricted dojo user, once the server on the dojo port has shown it is the dojo instance; a file that names a live `acore_` schema or another dojo schema, switches schema with `USE` at any statement's start (after a `;`, a comment, or inside an executable `/*! */` comment), uses a mysql client command (`connect`, `source`, a backslash command) or leaves a quote or comment unterminated is refused before MySQL sees it; names inside strings and comments are not read. For rows the core's SQL does not carry, such as an installer's `--sql-out` file or another module's data |
 | `accounts` | creates the RA admin (gm level 3, password kept in `secrets/ra.json`) and the fixture account (its password discarded) and points realm 1 at the dojo world port |
 | `world-start` / `world-stop` / `world-status` / `ra <command>` | starts the worldserver after the preflight passes (working directory the instance, `AC_*` overrides stripped from its environment but for the settings one start is given by name, `bin/configs` linked first; `world-status` shows those settings), drives it through RA on loopback, and stops it with `server shutdown` so players are saved |
-| `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after (see below) |
+| `acceptance --scenario <json>` | opens the training arena, verifies both actors, closes it and compares the fixture rows before and after ([below](#scenarios-and-fixtures)) |
 
-The training configs are each `.dist` with a reviewed set of differences:
-loopback `BindIP` and `Ra.IP`, `MapUpdate.Threads = 0`, no console, RA on,
-SOAP off and no raised process priority for the worldserver, and live's
-`Death.CorpseReclaimDelay.PvE = 0` (core #28716 holds a rez accept for the
-delay, which live never has; PvP keeps the stock delay; an instance provisioned
-before that rule fails the preflight until `provision --configs-only --only
-worldserver.conf` rewrites its config), and `AccountInstancesPerHour = 1000` (the core
-refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a sixth new non-raid instance in
-an hour, stock 5; only a GM is let through, `MapMgr::PlayerCannotEnter`; a fixture enters a
-fresh Blackrock Caverns instance for every stimulus and clear; raid maps never count; an
-instance provisioned before that rule fails the preflight until the same `provision
---configs-only --only worldserver.conf` rewrites its config); for playerbots,
-no random-bot population, accounts, guilds or arena teams, no queues and no
-cheats (`Playerbots.BotCheats = ""`, empty world-buff matrix). `Playerbots.CommandServerPort
-= 0` switches the bot command server off (the stock 8888 listens on every
-address, and worlds would share it; an instance provisioned before that rule
-fails the preflight until `provision --configs-only --only
-modules/playerbots.conf` rewrites its config), and `MaxCoreStuckTime = 0` keeps
-a suspended world from ending itself on resuming. Every world tick over 100 ms is
-written with its time to the instance's `logs/Ticks.log`, five lines each, and no
-longer to `Server.log`: the stock core writes one in 5 minutes at most, without a
-time (`RecordUpdateTimeDiffInterval = 1`, `Appender.Ticks`, `Logger.time.update`; an
-instance provisioned before that rule fails the preflight until `provision
---configs-only --only worldserver.conf` rewrites its config, with the world stopped.
-That file belongs to a gate's build, so never do it between a gate's stimuli and its
-last set). A session's copy in the run's folder holds its own ticks only, and an empty one
-says that none was slow. A world that was suspended writes its whole pause as one tick when
-it goes on. Gameplay keys
-keep their stock WotLK values; the rules file lists the ones that must, every
-other key must equal its `.dist` value and every `.dist` key must be present
-so no compiled-in default can differ unseen. The preflight enforces the rules
-before any start, and the armed worker checks the effective values again
-(rates, expansion, level cap, arena preparation, map threads, bot cheat mask,
-world buffs, random-bot settings) and refuses its scenario if any differs.
+The training configs are each `.dist` with a reviewed set of differences: loopback `BindIP` and `Ra.IP`,
+`MapUpdate.Threads = 0`, no console, RA on, SOAP off and no raised process priority for the worldserver, and live's
+`Death.CorpseReclaimDelay.PvE = 0` (the core holds a rez accept for the delay, which live never has; PvP keeps the stock
+delay), and `AccountInstancesPerHour = 1000` (the core refuses a non-GM, such as the SEC_PLAYER fixture or a bot, a
+sixth new non-raid instance in an hour, stock 5; only a GM is let through, `MapMgr::PlayerCannotEnter`; a fixture enters
+a fresh Blackrock Caverns instance for every stimulus and clear; raid maps never count); for playerbots, no random-bot
+population, accounts, guilds or arena teams, no queues and no cheats (`Playerbots.BotCheats = ""`, empty world-buff
+matrix). `Playerbots.CommandServerPort = 0` switches the bot command server off (the stock 8888 listens on every
+address, and worlds would share it), and `MaxCoreStuckTime = 0` keeps a suspended world from ending itself on resuming.
+Every world tick over 100 ms is written with its time to the instance's `logs/Ticks.log`, five lines each, and no longer
+to `Server.log`: the stock core writes one in 5 minutes at most, without a time (`RecordUpdateTimeDiffInterval = 1`,
+`Appender.Ticks`, `Logger.time.update`). A session's copy in the run's folder holds its own ticks only, and an empty one
+says that none was slow. A world that was suspended writes its whole pause as one tick when it goes on. Gameplay keys
+keep their stock WotLK values; the rules file lists the ones that must, every other key must equal its `.dist` value and
+every `.dist` key must be present so no compiled-in default can differ unseen. The preflight enforces the rules before
+any start, and the armed worker checks the effective values again (rates, expansion, level cap, arena preparation, map
+threads, bot cheat mask, world buffs, random-bot settings) and refuses its scenario if any differs.
 
-A layout may opt into one named overlay from the rules file's `overlays`
-section with `"rules_overlay": "<name>"`: a reviewed exception where each key
-has its own value and reason, held to that value instead of its stock or
-training one. `provision` writes it and the preflight checks it like any
-training value. An unknown name, a key without a value and a reason, a file
-the rules do not cover and an isolation key are all refused, and every overlay
-in the file is checked on each load whether a layout names it or not.
-`brc-foundation` (`MaxPlayerLevel = 90`) is the level 90 foundation's boot
-test, the first phase of the Blackrock Caverns gate. The armed worker still
-refuses a scenario at any cap but 80. A layout that switches overlays needs
-`provision --configs-only` before its next start.
-`like-live` and `dungeon-gate-lab` belong to the readings between a dungeon's
-sets and its release, never to a judged run: `realm sets` refuses both.
-`like-live` is `dungeon-gate` with mod-leeroy on for the synthetic guild and a
-named list of keys (`conf.LIVE_KEYS`) that no one types in: each entry says
-`"from": "live"`, `provision` reads the value from the live install's own config
-file at that moment, and the preflight reads it there again, so a realm fails
-once live has changed until it is provisioned again. A key that stands in live's
-file not at all or twice is refused. No other overlay may read live or set
-`MapUpdate.Threads`, and never an identity, a port or a secret comes from there.
-`dungeon-gate-lab` is `dungeon-gate` with the gear quality the plans ask for by
-name, for dungeon-clear's lab, which can't name one. The lab's scenarios are in
-`dojo/lab`; a world finds them by `DC_LAB_DIR`, never in the module's checkout,
-since a file added there makes it dirty and no run starts on a dirty checkout.
-`realm --layout <layout> brc-live <reading>` plays one of Blackrock Caverns'
-three (PM, 2026-12-30), and which seeds, which overlay and what each is read for
-is one table in `brc_live.py`: `corla-human` (seeds 61 to 65, `dungeon-gate-lab`),
-`like-live` (66 to 68) and `clash` (69 and 70, both `like-live`). They come after
-the sets: the runner refuses until a run of `realm sets` on the same build has
-played every seed of A and B. It runs from the sets' checkout and holds the world's
-rows from its first boot on, as they do. The report
-(`live-report.txt` and `.json` in `<data>/runs/<stamp>-brc-live-<reading>-<id>`)
-gives a reading's answer and never a gate's. Its first line names the bosses it was
-read at and those nobody met, its second the sets' runs on this build with their
-verdicts, and whether one ran on another binary or other rows, which the runner also
-prints before the first seed. A try without the
-person, with somebody hidden, in other gear, played by a second party or in an older
-try's instance says nothing, and neither does a run without a boss pull that can be
-read. A pull with a cut line, with more than 15 s without the healer's mana before
-the first death, or missing in the numbers is named and counts neither way. A try that
-was cut off with its group in the dungeon has spent its seed and is shown. At Corla
-a win with something missing in its lines waits for a person, and a loss with a
-Flame Caller in the fight counts neither way. A clash run without a line of proof
-for each of the four bots is empty, which is not the same as no clash, and a run
-of `like-live` needs the record that shows its group dressed and rested as asked:
-what a run without its proof shows is named beside the answer and is none. For
-`clash` the runner makes the lab's character mod-leeroy's owner, unless that is the
-live owner's number, and takes the four bots into the synthetic guild, and puts both
-back after each run; where the world went down first, the next world of the reading
-clears the guild. While `mod_leeroy.conf` names that character its original lies in
-the run's folder (`mod_leeroy.conf.original`), named in `state.json`. After a kill of
-the runner `--resume` puts it back before anything is checked, with no world running
-and only over exactly what the runner wrote; until then the preflight refuses every
-runner and names the folder. A file that somebody changed since is left as it is:
-the refusal names both, and `provision` makes it right.
-`brc-foundation-stim` is the same cap plus mod-leeroy on, for the foundation's
-in-world stimuli (`dojo found`, below) on the OfflineAcceptance build. An
-overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but
-never its bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and
-`Leeroy.GuildId` only as the fill markers `fixture-owner` and `fixture-guild`:
-`provision` reads them from the dojo's own schemas by fixture name (Dojomaster
-on DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them
-if either equals the live install's own value, read only from the live
-`mod_leeroy.conf`. On a collision, change the fixture. The native factory
-creates the fixture's human last (`DojoFixtureOrder.h`), so a fresh realm,
-whose characters number from 1 like the live install's, never gives him its
-first guid. A realm prepared before that keeps its fixtures' guids, since only
-missing names are created: one whose human holds the live `Leeroy.HumanGuid`
-is refused until its fixture is prepared again on fresh schemas. `provision`
-and the preflight both refuse mod-leeroy on with its bridge anywhere but
-`127.0.0.1:<ports.leeroy>`, and the preflight refuses a training
-`mod_leeroy.conf` that leaves mod-leeroy on for the live install's human or
-guild, overlay or not. Because the fill reads the synthetic guild's rows,
-`provision --configs-only` under this overlay needs the dojo's mysqld up and the
-guild prepared: on a fresh realm it stops at `mod_leeroy.conf` with "prepare the
-synthetic guild first", the other configs already written and `mod_leeroy.conf`
-as it was. `realm found` needs no such step, since it prepares the guild with
-mod-leeroy off and fills after. Under the overlay it takes
-mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on
-at the overlay's value with both ids filled.
-`dungeon-gate` is the Cataclysm dungeon gates' realm (Blackrock Caverns,
-brc-dojo-gate D1, D3 and 2c; Throne of the Tides): live's cap 90 and
-`Playerbots.AddClassAccountPoolSize = 20`, with mod-leeroy off, so one realm
-runs both dungeons' stimuli (`realm brc-stim`, `realm tott-stim`) and their
-sets' `.dc test plan` runs with no new provision between them. The pool is where
-`.dc test start` finds its party: one character per class, five distinct
-classes, from the driver's faction only (the dojo's Dojodriver, which
-dungeon-clear creates as a human warrior, so Alliance), one run at a time. A
-bot's faction is a coin flip when playerbots creates it, so 20 accounts leave
-every class at least two characters on that side with odds of about 0.9998 (2 in
-10,000 against). The accounts and their characters are created at the realm's
-first start under the overlay. It also writes G1's warnings where the sets
-runner reads them (PM ruling 2026-12-22, stricter than live): `Appender.Errors`
-keeps level 3 (warnings) as well as errors, and root (which maps, entities,
-spells and scripts fall to), `server`, `mmaps`, `module` and `spells.scripts`
-all reach it at warning level or more. `sql.sql` stays as live has it, errors
-only, so SQL warnings are invisible on both sides.
-`TempDir` stays inside the instance, because the core's updater writes its
-mysql option file there.
+An instance that was provisioned before one of these rules fails the preflight until `provision --configs-only` rewrites
+its configs, with the world stopped (`--only worldserver.conf` or `--only modules/playerbots.conf` for one file). The
+configs belong to a gate's build, so never do it between a gate's stimuli and its last set.
 
-Where the worldserver finds its module configs depends on the core. Up to
-03fe7958 it reads `configs/modules/` relative to its working directory, the
-instance. Core #28351 (36f812e9e, in 020e207d) reads them on Windows from
-`<exe dir>/configs/`, which is the instance's `bin/configs/`, and a first boot
-without them dies ("Not found modules config files", "Playerbots database is not
-specified"). So `provision`, `schema-build`, `world-start` and `pb-acceptance`
-make `bin/configs` a junction (a directory symlink elsewhere) to the instance's
-`configs/` before the worldserver runs: both cores read the one copy the
-preflight checks. It is idempotent and refuses anything else already at
-`bin/configs` and a `configs/` inside the live configs or build. The preflight
-fails a `bin/configs` that is not a link to the training configs, since that core
-would load module configs (the playerbots database among them) no check had read.
+### The overlays
+
+A layout may opt into one named overlay from the rules file's `overlays` section with `"rules_overlay": "<name>"`: a
+reviewed exception where each key has its own value and reason, held to that value instead of its stock or training one.
+`provision` writes it and the preflight checks it like any training value. An unknown name, a key without a value and a
+reason, a file the rules do not cover and an isolation key are all refused, and every overlay in the file is checked on
+each load whether a layout names it or not. The armed worker still refuses a scenario at any cap but 80. A layout that
+switches overlays needs `provision --configs-only` before its next start.
+
+| Overlay | What differs | For |
+|---|---|---|
+| `dungeon-gate` | cap 90, the pool of test characters, G1's warnings written, mana rest at 65 % | every dungeon gate's stimuli and sets |
+| `dungeon-gate-pulltrace` | `dungeon-gate` with dungeon-clear's pull trace, logging only | the gate of a build's raises; the sets accept it as `dungeon-gate` |
+| `dungeon-gate-lab` | `dungeon-gate` with the plans' gear quality | the reading `corla-human`; `realm sets` refuses it |
+| `like-live` | `dungeon-gate` with mod-leeroy on and a list of live's own values | the readings `like-live` and `clash`; `realm sets` refuses it |
+| `tott-r8-trace` | `dungeon-gate` with the engine's trace | `tott-diag`, never a gate |
+| `brc-foundation` | cap 90 | the level 90 foundation's boot test |
+| `brc-foundation-stim` | cap 90 and mod-leeroy on for the synthetic guild | `found` |
+| `sota-switch-off` | the Strand tactics off | one control of `sota-acceptance`, which names it by itself |
+
+**`dungeon-gate`.** The dungeon gates' realm: live's cap 90 and `Playerbots.AddClassAccountPoolSize = 20`, with
+mod-leeroy off, so one realm runs every dungeon's stimuli and sets with no new provision between them. The pool is where
+`.dc test start` finds its party: one character per class, five distinct classes, from the driver's faction only (the
+dojo's Dojodriver, which dungeon-clear creates as a human warrior, so Alliance), one run at a time. A bot's faction is a
+coin flip when playerbots creates it, so 20 accounts leave every class at least two characters on that side with odds of
+about 0.9998 (2 in 10,000 against). The accounts and their characters are created at the realm's first start under the
+overlay. It also writes G1's warnings where the sets runner reads them (PM ruling 2026-12-22, stricter than live):
+`Appender.Errors` keeps level 3 (warnings) as well as errors, and root (which maps, entities, spells and scripts fall
+to), `server`, `mmaps`, `module` and `spells.scripts` all reach it at warning level or more. `sql.sql` stays as live has
+it, errors only, so SQL warnings are invisible on both sides.
+
+**The readings' overlays.** `like-live` and `dungeon-gate-lab` belong to the readings between a dungeon's sets and its
+release, never to a judged run: `realm sets` refuses both. `like-live` is `dungeon-gate` with mod-leeroy on for the
+synthetic guild and a named list of keys (`conf.LIVE_KEYS`) that no one types in: each entry says `"from": "live"`,
+`provision` reads the value from the live install's own config file at that moment, and the preflight reads it there
+again, so a realm fails once live has changed until it is provisioned again. A key that stands in live's file not at all
+or twice is refused. No other overlay may read live or set `MapUpdate.Threads`, and never an identity, a port or a
+secret comes from there. `dungeon-gate-lab` is `dungeon-gate` with the gear quality the plans ask for by name, for
+dungeon-clear's lab, which can't name one. The lab's scenarios are in `dojo/lab`; a world finds them by `DC_LAB_DIR`,
+never in the module's checkout, since a file added there makes it dirty and no run starts on a dirty checkout. The
+readings themselves: [Blackrock Caverns](docs/gate-blackrock-caverns.md#the-readings-after-the-sets).
+
+**mod-leeroy in an overlay.** An overlay may set `modules/mod_leeroy.conf`, which the rules do not render, but never its
+bridge (that stays on `ports.leeroy`), and its `Leeroy.HumanGuid` and `Leeroy.GuildId` only as the fill markers
+`fixture-owner` and `fixture-guild`: `provision` reads them from the dojo's own schemas by fixture name (Dojomaster on
+DOJORAID, leader of Dojo Acceptance; exactly one row each) and refuses them if either equals the live install's own
+value, read only from the live `mod_leeroy.conf`. On a collision, change the fixture. The native factory creates the
+fixture's human last (`DojoFixtureOrder.h`), so a fresh realm, whose characters number from 1 like the live install's,
+never gives him its first guid. A realm prepared before that keeps its fixtures' guids, since only missing names are
+created: one whose human holds the live `Leeroy.HumanGuid` is refused until its fixture is prepared again on fresh
+schemas. `provision` and the preflight both refuse mod-leeroy on with its bridge anywhere but
+`127.0.0.1:<ports.leeroy>`, and the preflight refuses a training `mod_leeroy.conf` that leaves mod-leeroy on for the
+live install's human or guild, overlay or not. Because the fill reads the synthetic guild's rows, `provision
+--configs-only` under this overlay needs the dojo's mysqld up and the guild prepared: on a fresh realm it stops at
+`mod_leeroy.conf` with "prepare the synthetic guild first", the other configs already written and `mod_leeroy.conf` as
+it was. `realm found` needs no such step, since it prepares the guild with mod-leeroy off and fills after. Under the
+overlay it takes mod-leeroy off (the synthetic guild's preparation boot, before the fill), or on at the overlay's value
+with both ids filled.
+
+### Where the module configs are read
+
+`TempDir` stays inside the instance, because the core's updater writes its mysql option file there.
+
+Where the worldserver finds its module configs depends on the core. Up to 03fe7958 it reads `configs/modules/` relative
+to its working directory, the instance. Core #28351 (36f812e9e, in 020e207d) reads them on Windows from `<exe
+dir>/configs/`, which is the instance's `bin/configs/`, and a first boot without them dies ("Not found modules config
+files", "Playerbots database is not specified"). So `provision`, `schema-build`, `world-start` and `pb-acceptance` make
+`bin/configs` a junction (a directory symlink elsewhere) to the instance's `configs/` before the worldserver runs: both
+cores read the one copy the preflight checks. It is idempotent and refuses anything else already at `bin/configs` and a
+`configs/` inside the live configs or build. The preflight fails a `bin/configs` that is not a link to the training
+configs, since that core would load module configs (the playerbots database among them) no check had read.
 
 ### Scenarios and fixtures
 
@@ -392,15 +372,13 @@ The worker's console commands (RA or console only):
 | `dojo arena close` | takes them out, during preparation or after the gates opened, removes the auras and the raid-leader flag the arena left behind, restores the staging baseline (nothing on cooldown, full health, mana and durability), logs them out and waits for the empty instance to go |
 | `dojo fixture restore` | logs them in, moves them to the staging point, restores the staging baseline without touching items, talents or spells, verifies the loadout, saves and logs out |
 
-The arena's stock win check stays off for the dojo's own instance for as long
-as it exists, so leaving, logging out or dying there ends no match and records
-no outcome or achievement criterion; the dojo will decide outcomes itself. A
-fixture earns no achievement progress anywhere (the criteria and completion
-hooks refuse it). A logged-in fixture is owned by the external controller
-(below) from its AI's first tick. Every untriggered cast by a fixture that no
-executor command produced is counted as a stock cast and reported; an owned
-fixture's count is 0. This is ordinary arena entry, preparation and leaving
-for one actor per side, not a claim that a stock queue supports 1v1.
+The arena's stock win check stays off for the dojo's own instance for as long as it exists, so leaving, logging out or
+dying there ends no match and records no outcome or achievement criterion; the dojo will decide outcomes itself. A
+fixture earns no achievement progress anywhere (the criteria and completion hooks refuse it). A logged-in fixture is
+owned by [the external controller](docs/protocol.md#the-controller-and-its-executor) from its AI's first tick. Every
+untriggered cast by a fixture that no executor command produced is counted as a stock cast and reported; an owned
+fixture's count is 0. This is ordinary arena entry, preparation and leaving for one actor per side, not a claim that a
+stock queue supports 1v1.
 
 `acceptance` snapshots every row of the fixtures (character, achievements,
 arena stats and teams, quests, reputation, skills, spells, talents, glyphs,
@@ -416,10 +394,9 @@ all be the dojo instance. Its report goes to
 
 ## Development
 
-The package is standard library only (the optional micro-sim aside, see
-above) and targets Python 3.12, which current PyTorch wheels support and
-which is already installed here for the voice service; its environment is
-kept apart from the mind's and the voice service's.
+The package is standard library only (the optional [micro-sim](docs/micro-sim.md) aside) and targets Python 3.12, which
+current PyTorch wheels support and which is already installed here for the voice service; its environment is kept apart
+from the mind's and the voice service's.
 
 ```bash
 uv venv --python 3.12 dojo/.venv

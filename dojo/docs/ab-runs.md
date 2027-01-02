@@ -1,12 +1,24 @@
 # A/B runs
 
-The humanizer, the skill profiles, and the readout of every spell hit with the Deathwhisper A/B.
+Two sides of one build that differ in a switch, run in pairs in the dojo, each run in a fresh world. They say whether
+the switch may stay on.
 
-### Humanizer A/B
+| `realm --layout <layout> ...` | What it judges |
+|---|---|
+| `humanizer-ab --case <case> [--pairs N]` | [the humanizer](#the-humanizer) against none |
+| `humanizer-ab --flip profiles --case <case> [--pairs 5]` | [the skill profiles](#the-skill-profiles) against the humanizer alone |
+| `deathwhisper-ab --pairs N` | [Deathwhisper spacing and stop-casts](#the-deathwhisper-ab) against none |
 
-`realm --layout <layout> humanizer-ab --case toc-slime-pools|poison-cross|poison-clouds|poison-follow [--pairs N]` is the acceptance receipt for
-mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on one candidate build and one fixture
-checkpoint, with a fresh world for every run:
+The cases of `humanizer-ab` are `toc-slime-pools`, `poison-cross`, `poison-clouds` and `poison-follow`.
+
+**How to read a result.** Only `keep` exits 0. `kill` and `hold` are judgements on the switch; `invalid`,
+`not_exercised` and `control_failed` say that the runs can't judge it. The report is `report.json` in the run's folder,
+with plumbing and behaviour problems apart; its notes name what never acted.
+
+## The humanizer
+
+`humanizer-ab` is the acceptance receipt for mod-leeroy's humanizer (`Leeroy.Humanizer.*`). It runs the case in pairs on
+one candidate build and one fixture checkpoint, with a fresh world for every run:
 
 | Side | `Leeroy.Humanizer.*` in the dojo's runtime `mod_leeroy.conf` |
 |---|---|
@@ -56,19 +68,23 @@ The judge reads each run's own receipts:
 | facing | `facing_turns / standing` rises, to 10-18% (his 14.5%) |
 | the case's own outcome | every treatment run meets it: poison, the party walked the lanes to their end and every living member got there within 45 s of the leader; slime, the gate was reached (an entry, an escape, 3 s all outside), unless a late or unknown hit stopped the run. A control that misses it is a note |
 
-The decision is `invalid` (plumbing: incomplete pairs, a run error, a different candidate or checkpoint, a line with
-the wrong switch, a knob off, an invalid switch, a torn line, missing receipts or pmon), else `kill`, else `keep` when
-every measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
+The decision is `invalid` (plumbing: incomplete pairs, a run error, a different candidate or checkpoint, a line with the
+wrong switch, a knob off, an invalid switch, a torn line, missing receipts or pmon), else `kill`, else `keep` when every
+measured target is met, else `hold`. Only `keep` exits 0. The report (`runs/<stamp>-humanizer-ab-<case>-<id>/
 report.json`) keeps plumbing and behaviour problems apart, with each side's pooled and per-run numbers. Its notes name
 each knob that never acted in the treatment (from the line's own counters), so a receipt says which knobs it covers.
-Before each boot it reads the live realm's players as `deathwhisper-ab` does (`realm/presence.py`: none while no live worldserver.exe runs, else the live install's own `scripts/ac-soap.py "server info"`): a player stops the A/B there (conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60 s for 15 minutes.
-pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard and mechanic jobs'
-held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The minutes span the whole
-run while pmon's sample spans the job, so that figure errs high.
+Before each boot it reads the live realm's players as `deathwhisper-ab` does (`realm/presence.py`: none while no live
+worldserver.exe runs, else the live install's own `scripts/ac-soap.py "server info"`): a player stops the A/B there
+(conf restored, `not_exercised` on the complete pairs, note "stopped: owner online"); no answer is asked again every 60
+s for 15 minutes. pmon sees only the work inside the bots' AI updates; the humanizer's world-tick pass and the hazard
+and mechanic jobs' held-cast scans are timed natively instead (`world_us`) and judged by the world cost line. The
+minutes span the whole run while pmon's sample spans the job, so that figure errs high.
 
-`--case poison-clouds` runs the clouds case above. The humanizer's purpose there is a human-paced reaction, so the
-treatment takes more hits than the superhuman control by design, and the enable flip is judged on an absolute human
-band instead of the A/B's hits lines (PM ruling, 2026-12-12). All five must hold for a keep:
+### The clouds case's own lines
+
+`--case poison-clouds` runs [the clouds case](living-poison.md#the-clouds-case). The humanizer's purpose there is a
+human-paced reaction, so the treatment takes more hits than the superhuman control by design, and the enable flip is
+judged on an absolute human band instead of the A/B's hits lines (PM ruling, 2026-12-12). All five must hold for a keep:
 - **No death** in the treatment (the shared line; a control death makes the decision `control_failed`).
 - **Reaction.** The members' median reaction, from a cloud's poison to their first move out of it, at most 1250 ms (his
   own measured dodge, cue to first movement, median 1.02 s, plus 0.25 s), and their p90 at most 2000 ms; an exposure
@@ -99,19 +115,18 @@ run's world tick, walks back in per exposure, time inside per exposure, the trea
 fight's covariates; the stacking, herd and facing targets are reported, not judged (a fight under clouds is not his
 walk). If the band kills, the first lever is the smaller urgent class (tau 0.08, mu 0.25).
 
-What each case can show:
+### What each case can show
+
 - **`toc-slime-pools`** is the primary hit test (the pools tick, so a slow exit costs hits). An offline raid's members
   are fenced from the humanizer's world pass (`busy:training_owner`), as they are live, so only H1 spacing and the H2
-  urgent delay on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing targets are
-  not measured. A treatment that logs no line never answered a mechanic move: plumbing.
+  urgent delay on mechanic moves act. Its control logs no `humanizer_minute` at all, and the stacking, herd and facing
+  targets are not measured. A treatment that logs no line never answered a mechanic move: plumbing.
 - **`poison-cross`** has the owner online (`Leeroy.HumanGuid`), so the world pass samples his party on both sides and
   the stacking targets are measured. Its control has no hits (Living Poison), so the floor sets its line. Living
   Poison walks, so an exit from it sets out at once, without the urgent delay; H1 on hazard exits and H3 facing act.
-  The H2 follow delay cannot act there (see the follow case): its notes say so.
+  The H2 follow delay cannot act there (see [the follow case](living-poison.md#the-follow-case)): its notes say so.
 - **`poison-follow`** is the follow case: the owner walks his addN party a leg at a time, away from every hazard, so
-  the H2 follow delay acts on stock follow under him. Its lines were pre-registered by the PM after the first window
-  (1215b) was ruled instrument-limited (it timed starts from his set-out, counted an arrived spot as never moved, had a
-  control that failed its own K2 line, and replayed one seeded stream in every treatment run). Every start is now timed
+  the H2 follow delay acts on stock follow under him. Its lines were pre-registered by the PM. Every start is timed
   from the member's own fall-behind to its first move (a never-moved one at its hold to the leg's close). A start
   carried over from the last leg is never timed: it is out of the timed starts, K2 and the keep median, and its outcome
   counts in K3. A start already seated, drinking, casting or channelling when it fell behind is set aside from K2 on
@@ -139,10 +154,9 @@ What each case can show:
 Neither case uses `DojoHazardOwner`: the poison hall's party is the real owner's group, and offline members are fenced.
 Only `raid-acceptance --scenario poison` (one bot) sets it, on its candidate side only.
 
-#### Skill profiles (`--flip profiles`)
+## The skill profiles
 
-`realm --layout <layout> humanizer-ab --flip profiles --case poison-cross|toc-slime-pools|poison-clouds|poison-follow
-[--pairs 5]` judges
+`humanizer-ab --flip profiles` judges
 mod-leeroy's skill profiles (`Leeroy.Humanizer.Profiles`) instead of the humanizer itself. Both sides run the
 humanizer (`Enable`, `Space`, `Delay`, `Facing`, `Measure` = 1, `ProfileSpread = 1`); the control has `Profiles = 0`,
 the treatment `Profiles = 1`, and each pair its own seed salt (`Leeroy.Humanizer.SeedSalt`, staged on both arms as in
@@ -155,13 +169,13 @@ profiles: plumbing), as must every `humanizer_member` line.
   with the sampling noise taken out (one-way random-effects ANOVA, `spread`): at a raid's 20 draws a member the
   members' means differ by chance by about a quarter of the within sd, the whole keep line, so the uncorrected ratio
   (reported as `raw_ratio`) passes on noise alone. Means stand in for medians: a profile scales a member's whole draw.
-- **Beyond chance** (`spread_decision`). A ratio at the line is not enough: at 8 members of 5 draws noise alone
-  reaches 0.25 a quarter of the time. The members' means must also lie apart beyond chance (the one-way ANOVA F test,
-  p < 0.05), and further apart than in the control beyond chance (`paired_spread`: the sides run the same guids, so
-  each member's treatment mean is set against its own control mean; without a profile effect the differences are
-  noise alone, whatever spread #597's member offsets give both sides). A seeded simulation (`SpreadDecisionTest`)
-  keeps noise-only members in at most 2% of trials at 8x5, 10x10, 10x20 and 24x20, and members that differ only by
-  #597's offsets in at most 2.2%; a real profile spread keeps in 87% at 24 members x 3 pairs of 20 draws.
+- **Beyond chance** (`spread_decision`). A ratio at the line is not enough: at 8 members of 5 draws noise alone reaches
+  0.25 a quarter of the time. The members' means must also lie apart beyond chance (the one-way ANOVA F test, p < 0.05),
+  and further apart than in the control beyond chance (`paired_spread`: the sides run the same guids, so each member's
+  treatment mean is set against its own control mean; without a profile effect the differences are noise alone, whatever
+  spread the humanizer's own member offsets give both sides). A seeded simulation (`SpreadDecisionTest`) keeps
+  noise-only members in at most 2% of trials at 8x5, 10x10, 10x20 and 24x20, and members that differ only by those
+  offsets in at most 2.2%; a real profile spread keeps in 87% at 24 members x 3 pairs of 20 draws.
 - **Independent pairs** (`spread_basis`). Every run restores the same guids, so without a salt of its own each pair
   would repeat the same streams, and summing the pairs would count the same draws again. When the pairs ran on
   distinct salts (both arms staged the pair's salt, each run's `humanizer_seed salt=` states exactly it, and no two
@@ -211,10 +225,10 @@ profiles: plumbing), as must every `humanizer_member` line.
   | K4 (kill) | hits per member-minute over `max(1.2 × control, control + 0.1)`: the flip's own +20% above the shared floor, and below it the floor (against a control without hits, the treatment over 0.100 a member-minute); a treatment death beyond the control's; the shared cost lines |
   | K1 (kill) | the treatment's mean follow draw outside 1250-1750 ms over at least 100 draws, since the profiles keep the population's mean; fewer is a miss |
   | gates | `not_exercised` on missing, equal or unechoed salts, or fewer than 5 pairs, the relative reasons set aside in a note |
-  | K2 (kill) | over 1% of the moved starts free at their fall-behind (busy rules as the enable flip's) past 4000 ms + two of that member's AI updates (2 × (100 + guid % 201) ms: the arm and the release) + one world tick. No control p90: the humanized control's already holds #597's draw, so it cannot stand in for un-held latency. A scaled or lapsed draw stays within the class's 4.0 s |
+  | K2 (kill) | over 1% of the moved starts free at their fall-behind (busy rules as the enable flip's) past 4000 ms + two of that member's AI updates (2 × (100 + guid % 201) ms: the arm and the release) + one world tick. No control p90: the humanized control's already holds the humanizer's draw, so it cannot stand in for un-held latency. A scaled or lapsed draw stays within the class's 4.0 s |
   | K3 (kill) | the enable flip's: the never-moved share over the control's by more than 1 point |
   | population shift (kill) | the treatment's median start from fall-behind more than 250 ms above the control's; more than 250 ms below is a miss (the profiles made everyone faster) |
-  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (1216a's population median 1254 ms x the slowest reaction scale 1.3 + 250, rounded up: 1254 x 1.3 + 250 = 1880) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
+  | worst member (kill) | a profiled member's median start from fall-behind over 1900 ms (the first window's population median 1254 ms x the slowest reaction scale 1.3 + 250, rounded up: 1254 x 1.3 + 250 = 1880) and over its own control median by more than 250 ms; with fewer than 5 control starts the 1900 ms line alone, with fewer than 5 in the treatment (or none, a member only the control timed) not judged, a note naming each; the receipt lists both medians and both n (`follow.members_over_line`, `follow.worst_member`) |
   | floors | every treatment run drew 30 follow delays and timed 30 starts from fall-behind over 8 members (else `not_exercised`); the follow spread is measurable, 8 members with 5 or more follow draws on both sides (else a miss) |
   | keep | the follow spread at least 0.25, its members apart and apart more than in the control beyond chance, and no kill |
 
@@ -224,7 +238,7 @@ profiles: plumbing), as must every `humanizer_member` line.
   `poison-follow` 5 pairs are required. On `poison-clouds` each run gives about 8 urgent delays a member, so 3 pairs
   suffice.
 
-### Per-spell hit readout and the Deathwhisper A/B
+## The readout of every spell hit
 
 Every `offline-acceptance` observation carries `spell_hits`, mod-dojo's readout of a watched spell list on the run's
 own map: Death and Decay (71001, 72108, 72109, 72110), Fel Lightning (66528, 67029, 67030, 67031), Rain of Fire
@@ -240,23 +254,23 @@ its cast hook, and a walk-in comes at the aura's next 500 ms target update; the 
 Lady Deathwhisper (ICC) or Lord Jaraxxus (ToC) any member on the map sees, once per creature (up to 4), with its
 instance, health and mana and the slot that saw it (`seen_from`), so a dead or released leader does not lose her.
 
-`realm --layout <layout> deathwhisper-ab --pairs N` is #606's receipt (Deathwhisper spacing and Death and Decay
-stop-casts). It needs a build of that pull request: mod-leeroy on main has neither switch yet. It
-runs `offline-acceptance --target icc-deathwhisper` in alternating pairs (odd pairs control first),
-writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for the control, 1 for the treatment) into the
-realm's staged `mod_leeroy.conf` only while the realm is stopped, and restores them afterwards. Before each boot it
-reads the live realm's players (`realm/presence.py`, the layout's `production.install_root`). While no process runs
-from the live install's `build/bin/RelWithDebInfo/worldserver.exe` (compared as Windows compares paths) there are none:
-no worldserver, no world session, character select included (PM, 2026-12-22). While one runs, the live install's own
-`scripts/ac-soap.py "server info"` must give the count. Both are read again at every boot. Anything but 0 stops the A/B
-there (conf restored, `not_exercised`, note "stopped: owner online"). No answer, a failed process list or a
-worldserver.exe whose path cannot be read is unknown, never 0: it is asked again every 60 s for up to 15 minutes, then
-the A/B goes on at 0 or stops.
-`deathwhisper-ab --receipts DIR...` judges runs made another way, in run order, two to a pair (each run's arm is its
-`mechanic_spacing on` line's `spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A
-receipt counts once: the same folder (resolved) or run token given again is plumbing before any pair is counted. Each
-run's report also lists its whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`),
-pooled over complete pairs:
+## The Deathwhisper A/B
+
+`deathwhisper-ab` is the receipt for Deathwhisper spacing and Death and Decay stop-casts. It needs a build whose
+mod-leeroy has both switches, and main's has neither yet. It runs `offline-acceptance --target icc-deathwhisper` in
+alternating pairs (odd pairs control first), writing `Leeroy.Mechanics.Spacing` and `Leeroy.Mechanics.StopCasts` (0 for
+the control, 1 for the treatment) into the realm's staged `mod_leeroy.conf` only while the realm is stopped, and
+restores them afterwards. Before each boot it reads the live realm's players (`realm/presence.py`, the layout's
+`production.install_root`). While no process runs from the live install's `build/bin/RelWithDebInfo/worldserver.exe`
+(compared as Windows compares paths) there are none: no worldserver, no world session, character select included (PM,
+2026-12-22). While one runs, the live install's own `scripts/ac-soap.py "server info"` must give the count. Both are
+read again at every boot. Anything but 0 stops the A/B there (conf restored, `not_exercised`, note "stopped: owner
+online"). No answer, a failed process list or a worldserver.exe whose path cannot be read is unknown, never 0: it is
+asked again every 60 s for up to 15 minutes, then the A/B goes on at 0 or stops. `deathwhisper-ab --receipts DIR...`
+judges runs made another way, in run order, two to a pair (each run's arm is its `mechanic_spacing on` line's
+`spacing=`), and keeps its report in `runs/<stamp>-deathwhisper-ab-receipts-<id>/`. A receipt counts once: the same
+folder (resolved) or run token given again is plumbing before any pair is counted. Each run's report also lists its
+whole readout by spell (`readout_totals`). The pre-registered lines (`deathwhisper.py`), pooled over complete pairs:
 
 - **Pulls.** A run may pull her more than once (a wipe, then a re-pull, possibly in a new instance after the job's
   restart): one `on` line per pull (`boss=` her; another boss's lines are not hers), and her `boss_health` rows show
@@ -278,7 +292,7 @@ pooled over complete pairs:
 - **keep:** Death and Decay hits per member per cast at least 20% lower in the treatment in both phases; no rise in
   deaths or wipes in either phase; `p2_per_bot_min` at most 10 in every treatment run.
 - **kill:** the treatment's rate above the control's in either phase; a rise in deaths or wipes in either phase; more
-  wipes elsewhere than her pulls in the treatment than in the control, pooled (#606's stop-casts acts on every ground
+  wipes elsewhere than her pulls in the treatment than in the control, pooled (stop-casts act on every ground
   mechanic on the route, Marrowgar's included); the treatment's median phase-two kill time (`p2_seconds`, runs that
   killed her) more than 15% longer; `p2_per_bot_min` above 20 in any treatment run.
 - **hold:** `p2_per_bot_min` above 10 up to 20, `p2_cut` more than half of `p2_moves`, a treatment run whose churn
