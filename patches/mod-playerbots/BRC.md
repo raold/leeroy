@@ -1,4 +1,4 @@
-# Blackrock Caverns (patches 0092, 0098, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0124 to 0126)
+# Blackrock Caverns (patches 0092, 0098, 0100, 0104, 0105, 0108, 0109, 0112, 0114 to 0116, 0118 and 0124 to 0126)
 
 Blackrock Caverns is the first Cataclysm 5-man ported to this server, as map 645.
 mod-leeroy scripts its five bosses (`modules/mod-leeroy/src/Dungeons/BlackrockCaverns/`);

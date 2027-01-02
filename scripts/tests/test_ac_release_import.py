@@ -224,7 +224,7 @@ class ImportTest(Judged):
                 self.refused(f"{name}.*dddddddd", self.rehearse(build, rc=1))
         other = self.publish({".github/workflows/build.yml": f"env:\n  OLLAMA_SHA: {'e' * 40}\n"})
         self.refused("mod-ollama-chat.*eeeeeeee", self.rehearse(other, rc=1))
-        for pins in ("env:\n", f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF: {'d' * 39}\n",
+        for pins in ("env:\n", self.verify(PLAYERBOTS="d" * 39), f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF: {'d' * 39}\n",
                      f"{self.verify()}  VERIFY_UPSTREAM_PLAYERBOTS_REF:\n"):
             with self.subTest(pins=pins):  # none, or one that was cut beside a whole one
                 self.refused("names no base for mod-playerbots", self.rehearse(
