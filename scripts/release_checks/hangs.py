@@ -24,7 +24,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from .approvals import Files, Found, Need, said
+from .approvals import Files, Found, Need, Refused, said
 from . import worlds
 
 FILE = "Ticks.log"
@@ -115,6 +115,21 @@ def ticks(data: bytes) -> tuple[list[Tick], list[Gap]]:
     if torn or due:
         gaps.append(Gap(torn or len(lines) + 1, at, datetime.max))
     return found, gaps
+
+
+def last(files: Files, logs: Path, start: datetime, end: datetime) -> Tick | None:
+    """The last tick by `end` of the world that started at `start`, or None if it wrote none: whether that may be is
+    `check`'s to say. Refuses if the log can't tell."""
+    try:
+        log, gaps = ticks(files.read(logs / FILE))
+        why = next((f"it isn't whole at its line {gap}" for gap in gaps if gap.start <= end and start <= gap.end), "")
+    except OSError as error:
+        log, why = [], type(error).__name__
+    if not why and not any(tick.end <= end for tick in log):
+        why = f"it has nothing from before {end}"
+    if why:
+        raise Refused([f"{logs.parent.name}'s {FILE} can't say when the world of {start} last wrote to it: {why}"])
+    return next((tick for tick in reversed(log) if start <= tick.end <= end), None)
 
 
 def _word(event: dict, realm: str) -> str:

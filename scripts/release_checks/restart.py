@@ -53,35 +53,39 @@ def _named(text: str, case: str) -> set[str]:
             for name in worlds.OUTPUT.finditer(line)}
 
 
-def _stops(files: Files, folder: Path) -> str:
-    """How long each world took from the order to stop until its process was gone. The core writes down neither the last
-    tick of a world nor its shutdown, so a hang there shows only here (PM, 2027-01-01)."""
-    head = "from the order to stop until the process was gone, by its"
+def _steps(files: Files, folder: Path, text: str) -> tuple[str, datetime]:
+    """How long each world took from the order to stop until its process was gone, and when the one was killed, by the
+    test's own record. The core writes down neither the last tick of a world nor its shutdown, so a hang there shows
+    only here (PM, 2027-01-01). Refuses for a record that lacks a piece of it."""
     try:
-        lines = files.read(folder / STEPS).decode("utf-8", "replace").splitlines()
-    except OSError:
-        return f"NOT known is how long each world took {head} own record: it has no {STEPS}"
-    took, unknown = [], 0
-    for line, after in zip(lines, [*lines[1:], ""]):
-        if (stop := STOP.fullmatch(line)) is None:
-            continue
-        if gone := GONE.fullmatch(after):
-            seconds = (datetime.fromisoformat(gone[1]) - datetime.fromisoformat(stop[1])).total_seconds()
-            took.append(f"{stop[2]} {seconds:.0f} s after `{stop[3]}`")
-        else:
-            unknown += 1
-    return f"{head} {STEPS}: {', '.join(took) or 'none'}" + f"; NOT known for {unknown} more" * bool(unknown)
+        said = files.read(folder / STEPS).decode("utf-8", "replace")
+    except OSError as error:
+        raise Refused([f"{folder.name}/{STEPS}: it can't be read whole ({type(error).__name__})"]) from error
+    lines, kills = said.splitlines(), KILL.findall(said)
+    stops = [(stop, GONE.fullmatch(after)) for line, after in zip(lines, [*lines[1:], ""])
+             if (stop := STOP.fullmatch(line))]
+    named = set().union(*(_named(text, case) for case in CASES))
+    lacks = [f"when {stop[2]} was gone after `{stop[3]}`" for stop, gone in stops if not gone]
+    if len(kills) != 1:
+        lacks.append(f"one kill, not {len(kills)}")
+    if len(stops) + len(kills) < len(named):
+        lacks.append(f"the end of each of the {len(named)} worlds that {FILE} names")
+    if said and not said.endswith("\n"):
+        lacks.append("the end of its last line")
+    if lacks:
+        raise Refused([f"{folder.name}/{STEPS}: it can't be read whole, it lacks {'; '.join(lacks)}"])
+    took = (f"{stop[2]} {(datetime.fromisoformat(gone[1]) - datetime.fromisoformat(stop[1])).total_seconds():.0f} s "
+            f"after `{stop[3]}`" for stop, gone in stops)
+    return (f"from the order to stop until the process was gone, by its {STEPS}: {', '.join(took) or 'none'}",
+            datetime.fromisoformat(kills[0]))
 
 
 def _signs(files: Files, realm: Path, name: str, at: datetime) -> list[tuple[datetime, str]]:
     """When the world of this output last wrote something before it was killed, and where. dungeon-clear's log isn't one
     of the files that have to stay the same: the next world writes on in it."""
     found = [(datetime.fromtimestamp(int((realm / name).stat().st_mtime)), "its output")]
-    try:
-        ticks, _ = hangs.ticks(files.read(realm / hangs.FILE))
-        found += [(tick.end, hangs.FILE) for tick in ticks if tick.end <= at][-1:]
-    except OSError:
-        pass  # the hang check says so
+    if tick := hangs.last(files, realm, datetime.strptime(worlds.OUTPUT.fullmatch(name)[1], worlds.STAMP), at):
+        found.append((tick.end, hangs.FILE))
     try:
         with open(realm / CLEAR_LOG, encoding="utf-8", errors="replace") as log:
             last = max((line[:19] for line in log if re.match(worlds.TIME, line) and line[:19] <= str(at)), default="")
@@ -91,18 +95,15 @@ def _signs(files: Files, realm: Path, name: str, at: datetime) -> list[tuple[dat
     return found
 
 
-def _silent(files: Files, folder: Path, realm: Path, text: str) -> str:
+def _silent(files: Files, realm: Path, text: str, at: datetime) -> str:
     """For how long the world that was killed on purpose had written nothing by then. If it hung, nothing else shows it,
-    so a person gets the number to read (PM, 2027-01-01)."""
-    try:
-        [at] = KILL.findall(files.read(folder / STEPS).decode("utf-8", "replace"))
-        [name] = _named(text, KILLED)
-        last, where = max(_signs(files, realm, name, datetime.fromisoformat(at)), key=lambda sign: sign[0])
-    except (OSError, ValueError):
-        return (f"NOT known is how long the killed world had been silent by then: that takes the one time of the kill "
-                f"in its {STEPS} and the one output in its {KILLED} line")
-    silent = (datetime.fromisoformat(at) - last).total_seconds()
-    return f"killed on purpose at {at}, {silent:.0f} s after its last sign of life, in {where}"
+    so a person gets the number to read (PM, 2027-01-01). Nothing if its line doesn't name the one output: then the
+    test lacks that."""
+    names = [name for name in _named(text, KILLED) if (realm / name).is_file()]
+    if len(names) != 1:
+        return ""
+    last, where = max(_signs(files, realm, names[0], at), key=lambda sign: sign[0])
+    return f"killed on purpose at {at}, {(at - last).total_seconds():.0f} s after its last sign of life, in {where}"
 
 
 def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
@@ -197,8 +198,13 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
         *older, newest = tests
         if (newest / FILE).is_file():
             text = files.read(newest / FILE).decode("utf-8", "replace")
-            found.rests.extend(f"restart test: {line.strip()}" for line in [
-                *text.splitlines(), _stops(files, newest), _silent(files, newest, realm, text)] if line.strip())
+            told = text.splitlines()
+            try:
+                stops, killed = _steps(files, newest, text)
+                told += [stops, _silent(files, realm, text, killed)]
+            except Refused as error:
+                found.bad.extend(error.reasons)
+            found.rests.extend(f"restart test: {line.strip()}" for line in told if line.strip())
         found.needs["restart",] = Need(_why(dungeon), file=FILE, proves=partial(
             _lacks, files, source, realm, newest, before))
         found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
