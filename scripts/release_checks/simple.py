@@ -1,8 +1,8 @@
-"""The simpler rule for a dungeon, by one signed word of the PM's: the build's last stimuli passed, no world of
-the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
-restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed, or
-whose verdict nobody can read, are its first line. Each failed bar needs a line of its own, and so has every other no
-(PM, 2027-01-01).
+"""The simpler rule for a dungeon, by one signed word of the PM's: the build's last stimuli passed, the server didn't
+crash on the build, each of its worlds that didn't end in order has a line that says why, and at least three full runs
+on its rows killed every boss before the restart test. The sets' verdict and the three readings aren't asked, and the
+yes says so. Sets that failed, or whose verdict nobody can read, are its first line. Each failed bar needs a line of its
+own, and so has every other no (PM, 2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
 its own, also if the guard held it. Of Blackrock's only those of rounds and sets count; one of a reading, or for a
@@ -227,7 +227,9 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
         try:
             home = sets._realm(_report(records), realm)
             sessions = sets._sessions(state) if state and {"runs", "sessions"} <= state.keys() else []
-            its = worlds.of(files, folder, home, [f"{of.start:{worlds.STAMP}}" for of in sessions])
+            starts = [f"{of.start:{worlds.STAMP}}" for of in sessions]
+            its = worlds.of(files, folder, home, starts)
+            found.bad.extend(worlds.crashed(its, folder, home, starts))
             tests = folder.name == newest
             every.update({world.file: "" if world.up and world.ended else
                           f"{world.file}{', by the restart test' * tests}" for world in its})

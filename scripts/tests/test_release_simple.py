@@ -823,15 +823,23 @@ class EvidenceTest(SimpleCase):
         (self.runs / LATER).mkdir()
         self.realm.world("16:01")
         before = self.goes_on()
-        for hour, folder in ((10.5, STIM), (11.5, CONTROL), (12.5, SETS), (16.1, LATER),
+        for hour, folder in ((8.5, ROUNDS), (10.5, STIM), (12.5, SETS), (16.1, LATER),
                              (18.5, "20261220_180000-brc-restart")):
             with self.subTest(folder=folder):
                 dump = self.realm.dump(hour)
                 self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
                 dump.unlink()
-        self.realm.dump(8.9)  # before the first run of the build
+        self.realm.dump(-1)  # before the first run of the build
         self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
         self.assertEqual(self.goes_on(), before)
+
+    def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
+        self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20
+        self.sessions("20261220_111000-brc-control-88888888", source=dict(
+            self.source, revisions=dict(self.source["revisions"], source="c" * 40)))
+        self.goes_on()
+        self.realm.dump(11.4)
+        self.refused(f"{CONTROL}: the server crashed, and no signed line lifts that: ")
 
     def test_a_world_of_a_folder_that_names_no_build_is_this_build_s_after_its_first_run(self):
         folder = self.runs / "20261220_170000-brc-something"
