@@ -146,6 +146,7 @@ class Rig:
                                str(self.bin / "authserver.exe")),
                         Server("worldserver.exe", 301, WORLD_START,
                                str(self.bin / "worldserver.exe"))]
+        built(self, NOW - 30 * 86400)
         self.conns = [Conn("127.0.0.1", CONTROL_PORT, "0.0.0.0", 0, LISTEN, MIND_PID),
                       Conn("127.0.0.1", 7879, "0.0.0.0", 0, LISTEN, VOICE_PID),
                       Conn("127.0.0.1", 7880, "0.0.0.0", 0, LISTEN, VOICE_PID),
@@ -1140,6 +1141,12 @@ def test_new_checks_on_an_empty_old_schema(tmp_path):
 UNSUPPORTED = "calendar_scripts_unsupported"
 
 
+def built(rig, at):
+    server = rig.bin / "worldserver.exe"
+    server.write_bytes(b"")
+    os.utime(server, (at, at))
+
+
 def direct(rig, kind, at, reason=None):
     """A settled direct command: accepted, or refused for `reason`."""
     ms = int(at * 1000)
@@ -1184,13 +1191,42 @@ def test_realm_commands_accepted_again_are_ok(rig):
 def test_realm_commands_an_older_worldserver_refused_say_nothing_of_this_one(rig):
     # A repaired server has nothing to post for up to a week: its build clears the old refusals.
     direct(rig, "calendar_post", NOW - 2 * 86400, UNSUPPORTED)
-    server = rig.bin / "worldserver.exe"
-    server.write_bytes(b"")
-    os.utime(server, (NOW - 86400, NOW - 86400))
+    built(rig, NOW - 86400)
     assert readonly_check(rig, health._realm_scripts, rig.root).status == OK
     direct(rig, "calendar_post", NOW - 3600, UNSUPPORTED)
     result = readonly_check(rig, health._realm_scripts, rig.root)
     assert result.status == FAIL and "calendar_post (1 since" in result.text
+
+
+def test_an_accepted_mail_clears_only_what_every_mail_is_checked_for(rig):
+    # Bags, money and items are looked at only when a mail carries such a thing: a plain one proves nothing for them.
+    for hours, reason in ((9, "mail"), (8, "inventory"), (7, "money"), (6, "item")):
+        direct(rig, "mail_send", NOW - hours * 3600, f"{reason}_scripts_unsupported")
+    direct(rig, "mail_send", NOW - 3600)
+    result = readonly_check(rig, health._realm_scripts, rig.root)
+    assert result.status == FAIL and "mail_scripts" not in result.text
+    assert all(f"as {reason}_scripts_unsupported" in result.text for reason in ("inventory", "money", "item"))
+    built(rig, NOW - 1800)
+    assert readonly_check(rig, health._realm_scripts, rig.root).status == OK
+
+
+def test_a_worldserver_without_a_date_tells_nothing_about_realm_commands(rig):
+    (rig.bin / "worldserver.exe").unlink()
+    for _ in range(2):  # neither ok without a refusal, nor a fail over one that may be an older server's
+        result = readonly_check(rig, health._realm_scripts, rig.root)
+        assert result == health.Check("realm-scripts", NOTE, "realm commands: cannot tell whether a module's script "
+                                      "stops them, the date of worldserver.exe cannot be read")
+        direct(rig, "calendar_post", NOW - 86400, UNSUPPORTED)
+
+
+def test_realm_commands_that_cannot_be_read_are_never_ok(rig):
+    rig.db("DROP TABLE realm_direct")
+    assert readonly_check(rig, health._realm_scripts, rig.root).status == NOTE
+
+    class Damaged:
+        def execute(self, *_):
+            raise sqlite3.DatabaseError("database disk image is malformed")
+    assert health._realm_scripts(Damaged(), rig.root).status == FAIL
 
 
 def realm_on(rig, blocklist="blockedword\n", guild={"guild": 50, "name": "Testguild", "at": 1.0}):

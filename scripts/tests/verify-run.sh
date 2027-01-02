@@ -480,6 +480,34 @@ has "mod-zip/src/Zip.cpp:1: ZipScript listens to sent packets"
 has "mod-leeroy/src/Realm/RealmNew.cpp:1: OwnNewScript listens to sent packets"
 lacks OldLeeroyScript
 rm -r -- "$live/azerothcore-wotlk/modules/mod-zip" "$live/azerothcore-wotlk/modules/mod-leeroy"
+# A release applies the entries a live checkout lacks, so their result is what counts, not the installed tree.
+g "$leeroy" checkout --quiet listeners-series
+run --only patches listeners; expect 1
+has "mod-playerbots/src/Bot/Hooks.cpp:1: NewPlayerbotsScript listens to sent packets"
+dc="$live/azerothcore-wotlk/modules/mod-dungeon-clear"
+git init --quiet --initial-branch=master "$dc"
+mkdir -p "$dc/src"
+listener OldDungeonScript > "$dc/src/Old.cpp"
+printf 'one\n' > "$dc/src/Notes.txt"
+commit "$dc" upstream
+g "$leeroy" checkout --quiet -b listeners-gone listeners
+run --only patches listeners; expect 1
+has "mod-dungeon-clear/src/Old.cpp:1: OldDungeonScript listens to sent packets"
+git clone --quiet "$dc" "$scratch/dungeon-clear-work"
+g "$scratch/dungeon-clear-work" rm --quiet src/Old.cpp
+commit "$scratch/dungeon-clear-work" "Listen no more"
+mkdir -p "$leeroy/patches/mod-dungeon-clear"
+g "$scratch/dungeon-clear-work" format-patch --quiet -1 -o "$leeroy/patches/mod-dungeon-clear" HEAD
+commit "$leeroy" "a series entry without the listener"
+run --only patches listeners; expect 0
+has "ok   listeners: 0 scripts listen to sent packets"
+printf 'two\n' >> "$dc/src/Notes.txt"
+run --only patches listeners; expect 1
+has 'FAIL patches: release rehearsal refused: mod-dungeon-clear: dirty_repository'
+has 'not every module could be read'
+lacks 'ok   listeners'
+leftovers
+rm -rf -- "$dc"
 unset VERIFY_UPSTREAM_OLLAMA_CHAT
 leftovers
 g "$leeroy" checkout --quiet main
