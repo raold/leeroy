@@ -391,12 +391,12 @@ def _once(runs: dict[str, list[Full]]) -> None:
                 runs[name][n] = full._replace(counts=False, text=f"a copy of the one in {of}, {full.text}")
 
 
-def _said(run: Path, report: dict, said: dict) -> list[str]:
-    """What the judge's own code has against the stimuli and the folders of full runs."""
+def _said(run: Path, report: dict, said: dict, others: set[str]) -> list[str]:
+    """What the judge's own code has against the stimuli and the folders of full runs. `others` are other builds'."""
     bad = [f"judge, {what}: {its['error']}" for what, its in said.items()
            if what not in ("voids", "results", "boots", "rows") and "error" in its]
     bad += [f"judge, {what} of {name}: {its['error']}" for what in ("voids", "results", "boots", "rows")
-            for name, its in said[what].items() if "error" in its]
+            for name, its in said[what].items() if "error" in its and name not in others]
     bad += [f"{name}: its rows aren't those that its source was hashed from" for name, its in said["rows"].items()
             if its.get("said") is False]
     its, now = ([" ".join(map(str, gate)) for gate in gates] for gates in (
@@ -524,7 +524,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
         [its.folder.name for its in judged]))
     found.bad.extend(sets._also_read(files, run.parent.parent, said.pop("opened")))
-    found.bad.extend(_said(run, report, said))
+    found.bad.extend(_said(run, report, said, {name for name, its in kept.items() if its.another}))
     watched, stimuli = sets._stimuli(files, run, kept, dungeon, run.name, realm, said, LATER)
     last = max([run.name[:15], *(worlds.stamp(world.last) for world in watched)])
     until = restart.first(run.parent, dungeon, last)
