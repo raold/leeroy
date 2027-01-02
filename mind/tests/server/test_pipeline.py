@@ -317,6 +317,11 @@ def bank_post(rig, monkeypatch, case):
         ident = ledger.propose(rig.store, kind='bank', subject='bank:102:1', positions=[], now=rig.clock.now(),
                                value={'guid':102,'item':46377,'tab':0,'count':20,'kind':'raid_flasks','officer':101})
         key = f'bank:{ident}'
+    elif case == 'overruled':               # open in every other way: he stopped it while the officer wrote
+        ident = ledger.propose(rig.store, kind='bank', subject='bank:102:1', positions=[], now=rig.clock.now(),
+                               value={'guid':102,'item':46377,'tab':0,'count':1,'kind':'enchant_mats','officer':101})
+        ledger.overrule(rig.store, ident, now=rig.clock.now())
+        key = f'bank:{ident}'
     else:
         rig.store.set_meta('decisions:'+key, {'restock_already_posted':'{"message":5}'}.get(case, 'not-json'))
     seed = SimpleNamespace(kind=key.partition(':')[0].replace('bank','bank_request'), key=key)
@@ -325,10 +330,11 @@ def bank_post(rig, monkeypatch, case):
                                        'invented line', [])
 
 
-@pytest.mark.parametrize('code', ['bank_officer_changed','bank_request_stale','restock_already_posted'])
-def test_a_post_the_bank_refuses_is_an_ordinary_refusal(rig, monkeypatch, caplog, code):
+@pytest.mark.parametrize('case', ['bank_officer_changed','bank_request_stale','restock_already_posted','overruled'])
+def test_a_post_the_bank_refuses_is_an_ordinary_refusal(rig, monkeypatch, caplog, case):
+    code = 'bank_request_stale' if case == 'overruled' else case
     with caplog.at_level('INFO'):
-        assert bank_post(rig, monkeypatch, code) == 'discord_'+code
+        assert bank_post(rig, monkeypatch, case) == 'discord_'+code
     assert [r.levelname for r in caplog.records if r.message ==
             f'discord_line_refused: guid=101 channel=discord:bank-requests code={code}'] == ['INFO']
     assert not [r.message for r in caplog.records if r.levelname in ('WARNING','ERROR') or r.exc_info]

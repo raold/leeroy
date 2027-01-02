@@ -5,6 +5,8 @@ the owner's."""
 import asyncio
 import json
 import re
+import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -363,6 +365,11 @@ class NightHarness:
 
     # -- the human's presence ------------------------------------------------------------------
 
+    def snapshots(self) -> list[str]:
+        """Everything in the snapshot directory, a copy left half done included."""
+        folder = self.settings.data_dir / "snapshots"
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
     def hello(self, human_guid: int) -> Hello:
         return Hello(ts=0, server="mod-leeroy", version="1", guild_id=21, human_guid=human_guid)
 
@@ -397,6 +404,42 @@ class NightHarness:
             writer=MemoryWriter(self.store, embedder, self.clock, human=lambda: self.ident),
             arbiter=GpuArbiter(FakeAdmin([self.EMB]) if admin is None else admin, self.settings),
             clock=self.clock, ident=self.ident, personas=PersonaCache(self.store))
+
+
+class HeldCopy:
+    """A snapshot of mind.db that begins and then waits for `go`, 3 s at most, before its first step (or fails with
+    `error` there). `order` notes the moment it let go of mind.db."""
+
+    def __init__(self, monkeypatch, error: Exception | None = None):
+        self.started, self.go, self.order, self.error = threading.Event(), threading.Event(), [], error
+        real, held = sqlite3.connect, self
+
+        class Source:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def backup(self, out, **kw):
+                held.started.set()
+                held.go.wait(3)
+                if held.error is not None:
+                    raise held.error
+                self.conn.backup(out, **kw)
+
+            def close(self):
+                self.conn.close()
+                held.order.append("copy over")
+        monkeypatch.setattr("leeroy_mind.storage.db.sqlite3.connect",
+                            lambda *a, **kw: Source(real(*a, **kw)) if kw.get("uri") else real(*a, **kw))
+
+    async def begun(self) -> None:
+        for _ in range(500):
+            if self.started.is_set():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the snapshot never began")
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -49,6 +50,7 @@ native, imported, edits, config = map(_part, ("ac-release-native", "ac-release-i
                                               "ac-release-config"))
 DATABASES = ("acore_auth", "acore_characters", "acore_world", "acore_playerbots")
 FREE_GB = 10
+KEEP = 12  # sets that ac-backup.sh leaves at a release: its usual five would all be new ones after a few tries
 INSIDE_S = 900
 # The core's battlegrounds and arenas. `instance_template` lists them too, and bots always queue for one.
 FIELDS = frozenset((30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628))
@@ -92,8 +94,35 @@ class Release:
 
     # what every step may need
 
-    def _script(self, name: str, *args, log: Path | None = None) -> str:
-        code, said = self.machine.script(name, *args, log=log)
+    def _live(self, name: str, *args, log: Path | None = None, **more) -> tuple[int, str]:
+        """One of live's own scripts. It goes on when this process is killed, so the notes name it while it runs."""
+        what = " ".join([name, *map(str, args)])
+        ran = self.machine.script(name, *args, log=log,
+                                  begun=lambda pid: self._names([what, pid, self.machine.now()]), **more)
+        self._names(None)
+        return ran
+
+    def _names(self, script: list | None) -> None:
+        try:
+            self.notes.keep("script", script)
+        except FAILURES as error:  # the script runs all the same, and a way back mustn't end over a note
+            print(f"  the notes can't say which script runs ({type(error).__name__})")
+
+    def alone(self) -> None:
+        """No script of an earlier run still works on live. Only ac-release.sh has a lock that would say so."""
+        if not self.notes.holds("script") or not (script := self.notes.kept("script")):
+            return
+        what, pid, since = script
+        try:
+            began = self.machine.began(pid)
+        except running.UNREADABLE as error:
+            raise Refused([f"whether {what} (pid {pid}) still runs can't be read ({type(error).__name__})"]) from error
+        if began is not None and began <= since:  # a later one only got its number
+            raise Refused([f"{what} (pid {pid}), which an earlier run began, still runs: take it back once it has "
+                           "ended. Wait for it. Ending that program alone doesn't end the script."])
+
+    def _script(self, name: str, *args, log: Path | None = None, **more) -> str:
+        code, said = self._live(name, *args, log=log, **more)
         if code:
             raise Refused([f"{name} {' '.join(map(str, args))} ended with {code}"])
         return said
@@ -118,10 +147,9 @@ class Release:
         yes = native.check_report(self.root, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
         print("\n".join([*yes.rests, imported.untested(self.root),
                          *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
-        report = json.loads((Path(args.run) / "report.json").read_text(encoding="utf-8"))
         return dict(
-            build=args.build, core=report["source"]["revisions"]["core"], judge=report["source"]["judge"],
-            sql=report["sql"], data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
+            build=args.build, core=yes.core, judge=yes.judge, sql=yes.sql, strand_off=yes.strand_off,
+            data=str(Path(args.run).resolve().parent.parent), rest=yes.judged_rest,
             bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
 
     def judge(self) -> None:
@@ -151,7 +179,7 @@ class Release:
             raise Refused([f"{free:.0f} GB are free, not {FREE_GB}"])
         record = imported.rehearse(self.root, self.out, judged["build"], judged["core"])
         self.notes.keep("sql", self._new_sql(record))
-        config.plan(self.root, self.out, self.args.settings, judged["rest"])
+        config.plan(self.root, self.out, self.args.settings, judged["rest"], judged["strand_off"])
         self._rows().check()
 
     def _tested(self, build: str) -> None:
@@ -213,16 +241,36 @@ class Release:
     # the release
 
     def dump(self) -> None:
-        said = self._script("ac-backup.sh", f"pre-{self.args.dungeon}")
+        keep = os.environ.get("AC_KEEP") or str(KEEP)
+        if re.fullmatch("[1-9][0-9]*", keep):  # anything else it refuses itself
+            keep = str(max(KEEP, int(keep)))
+        said = self._script("ac-backup.sh", f"pre-{self.args.dungeon}", AC_KEEP=keep)
         named = re.findall(r"done: .*/([^/\s]+)\s*$", said)
         folder = self.root / "db_backup" / (named[-1] if named else "")
         bad = [name for name in DATABASES if not named or not self._whole(folder / f"{name}.sql")]
         if bad:
             raise Refused([f"{name}: its dump isn't whole" for name in bad])
         kept = folder.with_name(f"{folder.name}-keep")
+        self.notes.keep("dumps", str(kept))  # first: a way back has to find a set that got this name
         again(lambda: folder.rename(kept))  # that script deletes by the names that it gives, this release's own set too
-        self.notes.keep("dumps", str(folder := kept))
-        print(f"  four whole dumps in {folder}")
+        print(f"  four whole dumps in {kept}")
+        if older := sorted(path.name for path in folder.parent.glob("*-keep") if path != kept):
+            print(f"  from earlier releases, and no script deletes them: {', '.join(older)}")
+
+    def dumps_back(self) -> None:
+        """The last of a way back. Until the old servers run again the set keeps the name that no script deletes. It
+        keeps it for good if the new one may have run: whoever played on it may still want a database from before."""
+        if not self.notes.holds("dumps") or not (kept := Path(self.notes.kept("dumps"))).is_dir():
+            return
+        if self.notes.holds("since"):
+            return print(f"  {kept.name} keeps its name, so no script deletes it: ac-release.sh was started, and "
+                         "somebody may still want a database from before")
+        folder = kept.with_name(kept.name.removesuffix("-keep"))
+        try:
+            again(lambda: kept.rename(folder))
+        except OSError as error:
+            return print(f"  {kept.name} keeps its name ({type(error).__name__}), so no script deletes it")
+        print(f"  the four dumps are in {folder}: ac-backup.sh deletes it in its turn")
 
     @staticmethod
     def _whole(path: Path) -> bool:
@@ -293,9 +341,15 @@ class Release:
     def take_back(self) -> None:
         imported.take_back(self.root, self.out)
 
+    @staticmethod
+    def _asks(record: dict) -> list[str]:
+        """What ac-release.sh is told to release. If no patch is missing it builds only on a word of its own, which
+        live's may be too old to know: so it hears it only then."""
+        return [*["--build"] * (not any(record["patches"].values())), record["merge"]]
+
     def dry_run(self) -> None:
         record = imported._rehearsed(self.out)
-        said = self._script("ac-release.sh", "--native", "--dry-run", record["merge"])
+        said = self._script("ac-release.sh", "--native", "--dry-run", *self._asks(record))
         planned = sum(map(len, record["patches"].values()))
         if not re.search(r"(?m)^ok: dry-run complete", said) or f"apply {planned} missing module patch(es)" not in said:
             raise Refused([f"its dry run doesn't name the {planned} patches of the rehearsal"])
@@ -351,8 +405,7 @@ class Release:
     def release(self) -> None:
         self.notes.keep("saved before", self._saved())
         self.notes.keep("since", self.machine.now())  # the last word before it starts
-        code, said = self.machine.script("ac-release.sh", "--native", imported._rehearsed(self.out)["merge"],
-                                         log=self.log)
+        code, said = self._live("ac-release.sh", "--native", *self._asks(imported._rehearsed(self.out)), log=self.log)
         how = _ended(code, said)
         if how == "as before":
             raise Dead([f"ac-release.sh ended with {code} and left the old server's files as they were"])
@@ -379,15 +432,20 @@ class Release:
                    "the PM's decision alone" if played else
                    "The owner hasn't been in the game since the release began"))
 
+    def locked(self) -> list[str]:
+        """What ac-release.sh's locks say, and how somebody gets rid of them."""
+        held = [name for name in (".git/ac-release.lock", ".superpowers/live-build.lock")
+                if (self.root / name).exists()]
+        return [f"{', '.join(held)}: ac-release.sh still runs, or was killed",
+                "Git Bash shows whether it runs: ps -ef | grep -E 'ac-(release|build)' | grep -v judged",
+                "if it doesn't, and no cl.exe does: "
+                + _line("rmdir", *(self.root / name for name in held))] if held else []
+
     def release_back(self) -> None:
         """What ac-release.sh's own way back does, but with the saved binaries in place of a second build. The mind's
         database stays: the release brings the mind nothing, and it has written since."""
-        if held := [name for name in (".git/ac-release.lock", ".superpowers/live-build.lock")
-                    if (self.root / name).exists()]:
-            raise Refused([f"{', '.join(held)}: ac-release.sh still runs, or was killed",
-                           "Git Bash shows whether it runs: ps -ef | grep -E 'ac-(release|build)' | grep -v judged",
-                           "if it doesn't, and no cl.exe does: "
-                           + _line("rmdir", *(self.root / name for name in held))])
+        if held := self.locked():
+            raise Refused(held)
         if self.notes.holds("since"):
             print(f"  {self._databases()}")
         self._stopped()
@@ -460,8 +518,10 @@ class Release:
                  NOTHING, self.rehearse),
             Step("gate", "look twice, five minutes apart: the owner is out of the game and the machine is free",
                  NOTHING, self.gate),
-            Step("dumps", "dump the four game databases; ac-backup.sh deletes all but its newest five sets, and this "
-                 "one gets a name that it leaves alone", "none needed: the dumps stay", self.dump),
+            Step("dumps", f"dump the four game databases; ac-backup.sh leaves its newest {KEEP} sets or more, and "
+                 "this one gets a name that it never deletes",
+                 "the dumps stay, and last of all they get their old name back, unless ac-release.sh was started",
+                 self.dump, self.dumps_back),
             Step("old server", "note that live's servers and its mind run", "start them, if they are down",
                  self.running_now, self.start_old),
             Step("edits", "set the owner's edits aside", "write them back from the copies", self.aside,
@@ -524,9 +584,10 @@ def _run(command: str, release: Release) -> None:
     if command == "after":
         return release.look()
     if command == "back":
+        release.alone()
         now = release.machine.servers()
         if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
-            raise Refused([f"gate: {why}" for why in found])
+            raise Refused([*(f"gate: {why}" for why in found), *release.locked()])
     if command == "check":
         steps = [*steps[:2], steps[2]._replace(does="look once, and tell", do=release.tell_the_gate)]
     try:
@@ -552,7 +613,8 @@ def main(argv: list[str], wait=time.sleep) -> int:
             command.add_argument(f"--{argument}", required=True, type=kind, help=what)
         if name in ("check", "go"):
             for argument, kind, what in (
-                    ("run", Path, "the sets' folder"), ("sha", str, "its report's sha256"),
+                    ("run", Path, "the sets' folder, or the stimuli's by the simpler rule"),
+                    ("sha", str, "its report's sha256"),
                     ("strand", Path, "the folder of Strand's runs"), ("approvals", Path, "the PM's signed lines"),
                     ("build", str, "the judged build's commit"), ("dungeon", str, "its key, brc for Blackrock")):
                 command.add_argument(f"--{argument}", required=True, type=kind, help=what)

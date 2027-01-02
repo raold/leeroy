@@ -90,7 +90,7 @@ class ShownTest(JudgedCase):
     def test_a_yes_names_every_folder_each_record_in_it_and_what_gave_nothing(self):
         other = Path(shutil.copytree(self.control, self.runs / OTHER))
         self.change(other / "state.json", lambda state: (  # and how its world ended nobody can tell any more
-            state["source"]["revisions"].update(source=self.before), state["sessions"][0].update(started_at=1.7e9)))
+            state["source"]["revisions"].update(source=self.before), state["sessions"][0].update(started_at=4e9)))
         (self.control / "rulings.json").write_text("[]", encoding="utf-8")
         self.show(self.control, self.rounds, other)
         said = self.goes_on()
@@ -161,6 +161,9 @@ class ShownTest(JudgedCase):
     def test_a_world_of_theirs_without_its_output_or_its_log_refuses(self):
         self.outputs[self.rounds].unlink()
         self.refused(f"REFUSED: {self.rounds.name}: s1: no output of its world is there")  # and no line signs that
+        self.setUp()
+        self.outputs[self.control].unlink()  # nothing else asks about the worlds of control runs
+        self.refused(f"REFUSED: {self.control.name}: s1: no output of its world is there")
         self.setUp()
         with (self.rounds / "s1" / "Server.log").open("a", encoding="utf-8") as log:
             log.write("a line that its runner didn't keep\n")
@@ -260,8 +263,8 @@ class ShownTest(JudgedCase):
         said = self.refused("gates: G7 no data")
         self.assertRegex(said, "after every `--resume` comes `realm sets --judge .*--shown-by.* judge's checkout")
         self.report.update(stopped=..., preflight=..., sessions=...)
-        self.assertRegex(self.refused("only `--resume` writes how the run ended"),
-                         "after every `--resume` comes `realm sets --judge .*--shown-by.* judge's checkout")
+        self.refused("only `--resume` writes how the run ended, and after every `--resume` comes `realm sets --judge "
+                     ".*--shown-by.* judge's checkout")
 
 
 if __name__ == "__main__":

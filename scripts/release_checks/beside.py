@@ -21,6 +21,7 @@ WAITS, GOES_ON = "the release waits", "the release goes on, with a note on the b
 TO_PM = "two disturbed tries, for the PM"
 SHORT_OF_MANA, MANA_HELD = "lost with too little mana", "no pull was lost with too little mana"
 CLASH, NO_CLASH = "places to read for a clash", "no line of a clash"
+EMPTY = "empty: no proof"  # the clash was played, and nobody knows whether mod-leeroy's rules were on
 GOOD = dict(corla=(GOES_ON,), rest=(MANA_HELD, SHORT_OF_MANA), clash=(NO_CLASH,))
 FOR_PM = "for the PM"  # what the runner writes behind an answer that doesn't hold for everything
 BUILT = ("revisions", "worldserver_sha256", "rows_sha256")  # what makes two runs one build's, on the same rows
@@ -144,17 +145,23 @@ def _unnamed(files: Files, folder: Path, report: str, source: dict, found: Found
     return None if damaged else records
 
 
-def _other_reading(files: Files, folder: Path, source: dict, found: Found) -> None:
+def _other_reading(files: Files, folder: Path, source: dict, found: Found, simple: bool) -> None:
     """A folder of a reading that no line names, into `found`. The runner plays none twice on a build, so somebody made
-    it by hand, and the line names the one they chose (PM, 2026-12-31)."""
+    it by hand, and the line names the one they chose (PM, 2026-12-31). By the simpler rule none has to be there, and
+    one that says that the release waits needs a line with the PM's reason, whether it came to its end or not."""
     if (records := _unnamed(files, folder, LIVE_FILE, source, found)) is None:
         return
     report = records.get(LIVE_FILE)
     told = Told("", f"a report: no {LIVE_FILE}") if report is None else _report(
         LIVE, source, lambda said: Told(f"{said['reading']}: {said['answer'] or 'no answer'}"), report,
         built=("revisions",))
-    found.rests.append(f"another reading of this build, which no line names: {folder.name}: "
-                       + (f"lacks {told.lacks}" if told.lacks else told.says))
+    said = f"lacks {told.lacks}" if told.lacks else told.says
+    if simple and report and report.get("answer") == WAITS:
+        found.needs["reading_run", folder.name, files.sha(folder / LIVE_FILE)] = Need(
+            f"the reading {report.get('reading')} of this build, whose answer is: {WAITS}" + (
+                f"; it {said}" if told.lacks else ""), reason="why it goes on all the same")
+        return
+    found.rests.append(f"another reading of this build, which no line names: {folder.name}: {said}")
 
 
 def _other_rounds(files: Files, folder: Path, source: dict, realm: Path, found: Found) -> None:
@@ -182,11 +189,14 @@ def _evidence(files: Files, folder: Path, report: dict | None, state: dict | Non
     found.needs.update(needs)
 
 
-def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> Found:
+def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path, simple: bool = False) -> Found:
     """The lines that a release on the sets in `run` needs beside them, how the worlds under each run ended that one of
-    the lines in `signed` names, and every other folder of rounds or of a reading of the same build."""
+    the lines in `signed` names, and every other folder of rounds or of a reading of the same build. By the simpler
+    rule there are no sets and no readings to sign, and every world of the build is asked elsewhere."""
     source = report["source"] if isinstance(report.get("source"), dict) else {}
     found = Found([], needs(source), [UNASKED])
+    if simple:
+        found = Found([], {key: need for key, need in found.needs.items() if key == ("rounds",)}, [])
     try:
         realm = worlds.logs(report)
     except sets.UNREAD:
@@ -201,7 +211,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> 
                 continue
             state = files.record(folder / "state.json")
             _evidence(files, folder, said, state, realm, found)
-            if what == "rounds" and any(worlds.stamp(session["started_at"]) >= run.name[:15]
+            if not simple and what == "rounds" and any(worlds.stamp(session["started_at"]) >= run.name[:15]
                                         for session in (state or {}).get("sessions", [])):
                 found.bad.append(f"{folder.name}: these rounds went on after the sets had begun")
         except Refused as error:
@@ -214,5 +224,5 @@ def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path) -> 
             _other_rounds(files, folder, source, realm, found)
     for folder in sorted(run.parent.glob(f"*-{dungeon}-live-*")):
         if folder not in folders:
-            _other_reading(files, folder, source, found)
+            _other_reading(files, folder, source, found, simple)
     return found
