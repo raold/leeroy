@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import unittest
+from unittest import mock
 
 from test_ac_release_import import Judged, load
 
@@ -205,6 +207,25 @@ class ConfigTest(Judged):
         self.refused("edited since", "undo")  # now it was written
         self.refused("edited since", "write")
         self.refused("edited since", "undo")  # and it still was, whatever the second one met
+
+    def test_one_that_broke_off_while_it_wrote_has_been_written(self):
+        """The next try may refuse for an edit, and that one wrote nothing."""
+        self.run_config("plan")
+        replace, done = os.replace, []
+
+        def breaks(*args):
+            if done:
+                raise OSError("the disk is full")
+            done.append(replace(*args))
+        with mock.patch.object(self.config.os, "replace", breaks):
+            self.refused("the disk is full", "write")
+        new = self.bytes()
+        self.assertEqual(sum(new[name] != of for name, of in self.before.items()), 1)
+        self.put(self.leeroy, "newer\n")
+        self.refused("mod_leeroy.conf was edited since", "write")
+        self.put(self.leeroy, new["mod_leeroy.conf"].decode())
+        self.run_config("undo")
+        self.assertEqual(self.bytes(), self.before)
 
     def test_a_folder_that_says_nothing_of_it_may_have_been_written(self):
         """Those of older releases are so, Blackrock's among them."""
