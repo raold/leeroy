@@ -631,6 +631,16 @@ class CutTest(RowsCase):
         self.put(self.bots, "newer\n")
         self.run_("back", refuses="^modules/playerbots.conf was edited since")
 
+    def test_one_that_was_edited_before_its_step_began_is_no_matter(self):
+        """Nothing was written into it, so there is nothing to take back."""
+        self.release.stop = self.raises
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.put(self.bots, "newer\n")
+        self.run_("back")
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
     @staticmethod
     def raises():
         raise PowerCut
@@ -691,6 +701,22 @@ class CutTest(RowsCase):
         self.assertEqual(self.now_in()["in"], [MAP])  # here the record is the world, too, and the copy is from then
         self.run_("back")
         self.untouched(restarted=True)
+
+    def test_one_that_was_torn_by_the_first_part_has_its_copy_from_before(self):
+        ran = self.release.installers
+
+        def cuts(argv, **how):
+            said = ran(argv, **how)
+            if "--go" in argv:
+                raise PowerCut
+            return said
+        self.release.installers = cuts
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release, before = self.a_release(self.out), (self.out / "records" / AT / "world.json").read_bytes()
+        (self.installers / "world.json").write_bytes(b"\0" * 40)
+        self.run_("back", refuses="world.json can't be read whole, and .*records-now.*world.json is its copy")
+        self.assertEqual((self.out / "records-now" / AT / "world.json").read_bytes(), before)
 
     def test_the_records_are_copied_after_each_part_in_either_way(self):
         """One that an installer makes only now as well."""

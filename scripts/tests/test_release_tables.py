@@ -75,6 +75,10 @@ class TablesTest(unittest.TestCase):
         self.assertEqual(self.differ(before, self.dump(dict(creature=["1"]), routines="CREATE PROCEDURE `p`() x;\n")),
                          {"the routines": "changed"})
 
+    def test_only_the_table_s_own_counter_is_left_out(self):
+        self.assertEqual(self.differ(self.dump(dict(creature=["1, 'x AUTO_INCREMENT=5'"])),
+                                     self.dump(dict(creature=["1, 'x AUTO_INCREMENT=6'"]))), dict(creature="changed"))
+
     def test_words_in_a_row_begin_no_table(self):
         row = "1,'\\n-- Table structure for table `other`\\n'"
         self.assertEqual(set(self.made.read(self.dump(dict(creature=[row])))), {"creature", "the routines"})

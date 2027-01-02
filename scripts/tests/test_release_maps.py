@@ -69,6 +69,11 @@ class MapsTest(unittest.TestCase):
         self.assertEqual(self.against(), ["vmaps/Loose.m2.vmo: the played map hasn't got it",
                                           "vmaps/Spare.m2.vmo isn't the played one"])
 
+    def test_a_model_that_only_the_staged_map_names_is_compared_all_the_same(self):
+        self.put("staged", {"vmaps/725_40_40.vmtile": b"\x08\0\0\0Spare.m2\0\x01"})
+        self.put("live", {"vmaps/Spare.m2.vmo": b"of another map there"})
+        self.assertEqual(self.against(), ["vmaps/725_40_40.vmtile: the played map hasn't got it"])
+
     def test_what_live_has_of_it_now_is_what_a_way_back_has_to_leave(self):
         self.assertTrue(hasattr(self.made, "there"), "nobody notes it")
         self.assertEqual(self.made.there(self.folder / "live", [self.folder / "staged"], 725), {})

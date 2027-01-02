@@ -372,6 +372,8 @@ class FitsTest(ProofCase):
         self.assertEqual(self.proof.same_world(self.out, now), [])
         now.write_text(dump_of({**self.world, "in": ["another"]}), encoding="utf-8")
         self.assertEqual(self.proof.same_world(self.out, now), ["creature isn't as it was at the proof"])
+        now.write_text(dump_of(self.world, only=["spell_dbc", "map_dbc", "item"]), encoding="utf-8")
+        self.assertEqual(self.proof.same_world(self.out, now), ["creature isn't as it was at the proof"])
 
 
 class MysqlTest(unittest.TestCase):

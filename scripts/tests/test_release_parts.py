@@ -84,6 +84,8 @@ class CheckTest(PartsTest):
         self.assertRegex(self.ask("check"), f"{CREATURES}.sql: no loot 7, which the copy didn't say")
         self.world["problems"] = {"exit": ["drift: live is not what it installed"]}
         self.assertRegex(self.ask("check"), "exit.sql: drift: live is not .*, which the copy didn't say")
+        self.known["spells.sql"] = self.world["problems"]["exit"]  # another part's words on the copy are no excuse
+        self.assertRegex(self.ask("check"), "exit.sql: drift: live is not .*, which the copy didn't say")
         self.world["problems"], self.world["needs"] = {}, {}
         self.assertEqual(self.ask("check"), "")  # fewer are no harm
         self.world["drift"] = "; DRIFT: spells [5] hold a value that is neither the one before nor the new one"
@@ -187,6 +189,14 @@ class PutTest(PartsTest):
             encoding="utf-8")
         self.assertRegex(self.ask("put"), f"{CREATURES}.sql: .*not the played")
         self.assertEqual(self.went(), ALL[:3])
+
+    def test_one_that_is_in_and_still_says_what_is_in_its_way_refuses(self):
+        script = self.folder / "exit.py"
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            '; nothing to do")', '; nothing to do")\n    print("--go would refuse: a way is missing")'),
+            encoding="utf-8")
+        self.assertRegex(self.ask("put"), "exit.sql: it said nothing, but there is 0 left to do; a way is missing")
+        self.assertEqual(self.went(), ALL[:2])
 
     def test_a_go_that_fails_or_does_nothing_refuses(self):
         for n, name in enumerate(("scale", "exit", MAP, CREATURES)):
@@ -392,6 +402,14 @@ class MapFilesTest(PartsTest):
         self.assertIn("1 files that another dungeon has too", self.said)
         self.nothing_in(self.LAST)
         self.assertEqual(self.world["files"][path]["owners"], ["another"])
+
+    def test_what_became_of_another_dungeon_s_file_is_not_asked_here(self):
+        """This way back leaves it, whatever is in it."""
+        self.another_s()
+        self.ask("put")
+        self.write(self.live / self.LAST, "another barrel")
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in(self.LAST)
 
     def test_one_that_isn_t_noted_as_this_dungeon_s_as_well_counts_as_left(self):
         """Every new file is there, and the install broke off right before that note."""
