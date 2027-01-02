@@ -1123,18 +1123,21 @@ class WorldTest(JudgedCase):
     def test_another_build_s_run_claims_a_world_only_if_it_was_played_in_this_realm(self):
         """By its sessions or by the time of its records. Its report names its layout by the path, its state only by
         the hash of that file, and a run with both says which realm a hash is. If nobody knows, the world is named."""
-        here, other = self.source["layout_sha256"], "6" * 64
+        here, other, both = self.source["layout_sha256"], "6" * 64, "8" * 64
         for name, digest, preflight in (
                 ("this one's hash", here, None), ("another's path", here, lambda there: there),
                 ("another's hash", other, None), ("nobody's hash", "7" * 64, None), ("no hash", None, None),
+                ("the hash of both", both, None),
                 ("a hash of no form", [here], None), ("a path of no form", "7" * 64, lambda there: dict(layout=5)),
                 ("a preflight of no form", "7" * 64, lambda there: "x")):
             with self.subTest(name=name):
                 self.setUp()
                 _, there = self.elsewhere()
-                known = self.another("20261219_090000-brc-control-88888888", layout_sha256=other)
-                (known / "report.json").write_text(json.dumps(dict(
-                    source=dict(self.source, layout_sha256=other), preflight=there)), encoding="utf-8")
+                for day, (its, of) in enumerate(((other, there), (both, there), (both, self.preflight),
+                                                 (None, self.preflight)), 15):  # what older runs say of each
+                    known = self.another(f"202612{day}_090000-brc-control-88888888", layout_sha256=its)
+                    (known / "report.json").write_text(json.dumps(dict(
+                        source=dict(self.source, layout_sha256=its), preflight=of)), encoding="utf-8")
                 run, second = self.another(BEFORE, layout_sha256=digest), began(BEFORE) + timedelta(minutes=40)
                 state = json.loads((run / "state.json").read_text(encoding="utf-8"))
                 state["sessions"].append(dict(state["sessions"][0], name="s2", native_logs={},
