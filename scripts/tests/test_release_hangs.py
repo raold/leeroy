@@ -352,6 +352,17 @@ class LogTest(HangCase):
                 self.assertIn(f"claude-brc's Ticks.log isn't whole at its line {place}: no world of this build ran "
                               "then\n", self.goes_on())
 
+    def test_a_place_from_after_this_build_s_last_world_is_only_named(self):
+        """Another build runs in the realm by then."""
+        self.another("20261221_060000-brc-control-77777777")
+        for minute in (10, 12):
+            self.realm.tick(DAY + timedelta(hours=30, minutes=minute), 300)
+        lines = self.log_lines()
+        lines.remove("2026-12-21 06:10:00 |- Mean: 279ms\n")
+        self.ticks_log.write_text("".join(lines), encoding="utf-8")
+        self.assertRegex(self.goes_on(), r"(?m)^claude-brc's Ticks.log isn't whole at its line \d+, at 2026-12-21 "
+                                         "06:10:00: no world of this build ran then$")
+
     def test_one_that_may_reach_into_a_world_s_time_refuses(self):
         lines = self.older()
         self.assertIn("2026-12-19 15:12:00 |- Percentiles", lines[14])
