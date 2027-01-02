@@ -332,6 +332,27 @@ class EditsTest(Checkout):
                 self.assertEqual(self.state(), before)
                 path.write_bytes(old) if old is not None else path.unlink()
 
+    def test_a_save_while_it_brings_them_back_is_not_written_over(self):
+        """Each file is looked at once more right before its turn: nowhere else would that save be."""
+        names = "mind/app.py", "mind/both.py", "mind/lf.py"
+        for name in names:
+            self.put(self.root / name, b"mine\n")
+        self.run_it("aside")
+        replace = os.replace
+
+        def saves(source, target):
+            replace(source, target)
+            if Path(target) == self.root / names[0]:
+                self.put(self.root / names[2], b"saved just now\n")
+        with patch.object(self.script.os, "replace", saves):
+            self.refused(f"{names[2]} was saved just now", "back")
+        self.assertEqual((self.root / names[2]).read_bytes(), b"saved just now\n")
+        self.assertEqual(self.script.state(self.out), "away")
+        self.refused(f"{names[2]} was edited since[\\s\\S]*git's own version in its place", "back")
+        self.git("checkout", "-q", "--", names[2])
+        self.run_it("back")
+        self.assertEqual({(self.root / name).read_bytes() for name in names}, {b"mine\n"})
+
     def test_it_says_so_if_the_checkout_didn_t_come_back_as_it_was(self):
         self.edit()
         self.run_it("aside")
@@ -373,31 +394,99 @@ class EditsTest(Checkout):
 class MergeTest(Checkout):
     """What the owner edited and the release changed too: merged before the release, or refused before it."""
     TALK, FAR, BOOTH = (f"mind/leeroy_mind/{name}.py" for name in ("talk", "far", "booth"))
-    LINES = b"".join(b"line %d\n" % number for number in range(12))
-    # Stands for pytest: `python -m pytest` in mind/ finds it there first.
-    PYTEST = b"""import json, os, pathlib, sys
-talk = pathlib.Path("leeroy_mind/talk.py")
+    LINES = b"".join(b"# line %d\n" % number for number in range(12))
+    # Stands for pytest where there is none: `python -m pytest` in mind/ finds it there first. It runs the tests, and
+    # says what the real one would, as far as the script reads it. RealMergeTest has the same tests on the real one.
+    PYTEST = b"""import functools, importlib.util, json, pathlib, sys, traceback, types
+from xml.sax.saxutils import quoteattr
+class Skipped(Exception): pass
+class Exit(Exception): pass
+def skip(why, allow_module_level=False): raise Skipped(why)
+def exit(why, returncode): raise Exit(returncode)
+def parametrize(name, values, ids):
+    return lambda test: setattr(test, "cases", dict(zip(ids, values))) or test
+mark = types.SimpleNamespace(parametrize=parametrize)
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+def run(test, file):
+    try:
+        test()
+        return "passed", ""
+    except Skipped:
+        return "skipped", ""
+    except Exit: raise
+    except Exception as error:
+        last = traceback.extract_tb(error.__traceback__)[-1]
+        place = pathlib.Path(last.filename).resolve().relative_to(pathlib.Path.cwd()).as_posix()
+        print(f"FAILED {file} - {error}")
+        return "failure", f"E   {error}\\n\\n{place}:{last.lineno}: {type(error).__name__}"
+def main():
+    sys.modules["pytest"] = sys.modules["__main__"]
+    load(pathlib.Path("tests/conftest.py"))
+    options = dict(arg.split("=", 1) for arg in sys.argv[1:] if "=" in arg and "::" not in arg)
+    rows, code = [], 0
+    try:
+        for asked in (arg for arg in sys.argv[1:] if arg.partition("::")[0].endswith(".py")):
+            file, _, only = asked.partition("::")
+            try:
+                module = load(pathlib.Path(file))
+            except Skipped:
+                rows.append((file, "", "skipped", ""))
+                continue
+            for name, test in list(vars(module).items()):
+                if name.startswith("test_"):
+                    cases = {f"{name}[{case}]": functools.partial(test, value)
+                             for case, value in getattr(test, "cases", {}).items()} or {name: test}
+                    rows += [(file, case, *run(does, file)) for case, does in cases.items() if only in ("", case)]
+    except Exit as error:
+        code = error.args[0]
+    failed = {f"{file}::{case}": True for file, case, how, _ in rows if how == "failure"}
+    kept = pathlib.Path(options["cache_dir"], "v/cache/lastfailed")
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps(failed))
+    if "--junitxml" in options:
+        pathlib.Path(options["--junitxml"]).write_text("<testsuites><testsuite>" + "".join(
+            f"<testcase file={quoteattr(file)} name={quoteattr(case)}>"
+            + (f"<{how} message={quoteattr(text)}>{quoteattr(text)[1:-1]}</{how}>" if how != "passed" else "")
+            + "</testcase>" for file, case, how, text in rows) + "</testsuite></testsuites>", encoding="utf-8")
+    counts = [(word, sum(row[2] == how for row in rows)) for word, how in
+              (("failed", "failure"), ("passed", "passed"), ("skipped", "skipped"))]
+    print(", ".join(f"{n} {word}" for word, n in counts if n) + " in 0.1s" if rows else "no tests ran in 0.1s")
+    sys.exit(code or bool(failed) or 5 * (not rows))
+if __name__ == "__main__": main()
+"""
+    # What each run was asked and saw, for the tests here.
+    CONFTEST = b"""import json, os, pathlib, sys
 here = [path for path in pathlib.Path(".").rglob("*") if path.is_file()]
 files = {path.as_posix(): path.read_bytes().decode("latin-1") for path in here}
-pathlib.Path(os.environ["SEEN"]).write_text(json.dumps([sys.argv[1:], files, os.environ.get("PYTEST_ADDOPTS")]))
-text, failed = talk.read_bytes(), {}
-for word, test in ((b"broken", "[broken - so]"), (b"cracked", "[cracked - so]"), (b"worse", "[broken - so]_more"),
-                   (b"quoted", "[her private words]")):
-    if word in text:
-        failed["tests/test_talk.py::test_it" + test] = True
-        print(f"FAILED tests/test_talk.py::test_it{test} - AssertionError: assert 'her private words'")
-# As the real one keeps them: each failed test by its whole name, and nothing of what it said.
-for folder in [arg.partition("=")[2] for arg in sys.argv if arg.startswith("cache_dir=")]:
-    kept = pathlib.Path(folder, "v/cache/lastfailed")
-    kept.parent.mkdir(parents=True)
-    kept.write_text(json.dumps(failed))
-print("INTERNALERROR> her private words" if b"halted" in text else "2 passed in 0.1s")
-sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
+seen = pathlib.Path(os.environ["SEEN"])
+runs = json.loads(seen.read_text()) if seen.exists() else []
+seen.write_text(json.dumps([*runs, [sys.argv[1:], files, os.environ.get("PYTEST_ADDOPTS")]]))
+"""
+    TEST_TALK = b"""import os, pathlib
+import pytest
+# from leeroy_mind import talk
+TALK = pathlib.Path("leeroy_mind/talk.py").read_bytes()
+if b"halted" in TALK:
+    print("her private words", flush=True)
+    os._exit(2)
+@pytest.mark.parametrize("word", [b"broken", b"cracked", b"worse", b"quoted"],
+                         ids=["broken - so", "cracked - so", "broken - so]_more", "her private words"])
+def test_it(word):
+    assert word not in TALK, "her private words"
+def test_fine():
+    if b"stopped" in TALK:
+        pytest.exit("her private words", returncode=2)
 """
     COMMITTED = {TALK: LINES, FAR: LINES, BOOTH: LINES, "mind/leeroy_mind/__init__.py": b"", "mind/pytest.py": PYTEST,
-                 "mind/tests/test_talk.py": b"from leeroy_mind import talk\n",
-                 "mind/tests/test_many.py": b"from leeroy_mind import (\n    booth,\n    talk,\n)\n",
-                 "mind/tests/test_far.py": b"from leeroy_mind import far, talker\n",
+                 "mind/pyproject.toml": b"[tool.pytest.ini_options]\n", "mind/tests/conftest.py": CONFTEST,
+                 "mind/tests/test_talk.py": TEST_TALK,
+                 "mind/tests/test_many.py": b"# from leeroy_mind import (\n    # booth,\n    # talk,\n# )\n"
+                                            b"def test_many(): pass\n",
+                 "mind/tests/test_far.py": b"# from leeroy_mind import far, talker\ndef test_far(): pass\n",
                  "README.md": LINES, ".gitignore": b"release/\n"}
     MINE, THEIRS = LINES.replace(b"line 1\n", b"mine\n"), LINES.replace(b"line 9\n", b"theirs\n")
     BOTH = MINE.replace(b"line 9\n", b"theirs\n")
@@ -435,6 +524,10 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.write(self.root, files)
         self.git("add", "-A")
         self.git("commit", "-qm", "Released")
+
+    def asked(self, run=0):
+        """What one run of the tests was asked, the files it saw, and the setting it may not see."""
+        return json.loads(self.seen.read_text(encoding="utf-8"))[run]
 
     def check(self, *more, rc=0):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -474,7 +567,7 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         before, commit = self.state(), self.git_at(self.clone, "rev-parse", "HEAD")
         said = self.check()
         self.assertRegex(said, rf"{self.TALK}: .*owner \+1 -1.*release \+1 -1")
-        self.assertRegex(said, r"(?s)WILL: .+WAY BACK: .+2 passed")
+        self.assertRegex(said, r"(?s)WILL: .+WAY BACK: .+6 passed")
         self.assertEqual(self.state(), before)
         self.assertEqual(self.git("stash", "list"), "")
         self.assertEqual(self.git_at(self.clone, "status", "--porcelain"), "")
@@ -485,7 +578,7 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
                                self.BOOTH: None})
         self.rehearse({self.TALK: self.THEIRS, "mind/leeroy_mind/brought.py": b"brought\n"})
         self.check()
-        asked, files, _ = json.loads(self.seen.read_text(encoding="utf-8"))
+        asked, files, _ = self.asked()
         named = ["tests/test_many.py", "tests/test_talk.py"]
         self.assertEqual(sorted(arg for arg in asked if arg.endswith(".py")), named)
         self.assertEqual(files["leeroy_mind/talk.py"].encode("latin-1"), self.BOTH)
@@ -493,22 +586,61 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
                          ("mine too\n", "new\n", "brought\n"))
         self.assertNotIn("leeroy_mind/booth.py", files)
         kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))["tests"]
-        self.assertEqual(kept["mind"], {"files": named, "said": "2 passed in 0.1s", "known": []})
+        said = kept["mind"].pop("said")
+        self.assertRegex(said, r"^6 passed in [\d.]+s$")
+        self.assertEqual(kept["mind"], {"files": named, "known": [], "passed": named})
 
     def test_a_merged_test_is_run_itself(self):
         name = "mind/tests/test_far.py"
-        self.write(self.root, {name: self.COMMITTED[name] + b"mine\n"})
-        self.rehearse({name: b"theirs\n" + self.COMMITTED[name]})
+        self.write(self.root, {name: self.COMMITTED[name] + b"# mine\n"})
+        self.rehearse({name: b"# theirs\n" + self.COMMITTED[name]})
         self.check()
-        asked, _, _ = json.loads(self.seen.read_text(encoding="utf-8"))
+        asked, _, _ = self.asked()
         self.assertIn("tests/test_far.py", asked)
 
-    def test_a_merged_file_that_no_test_names_is_named(self):
+    def test_a_merged_file_that_no_test_names_needs_a_reader(self):
+        """Its name is asked for, so nobody can miss it in the log."""
+        self.write(self.root, {"README.md": self.MINE, self.TALK: self.MINE})
+        self.rehearse({"README.md": self.THEIRS, self.TALK: self.THEIRS})
+        self.refused_check("no test names README.md: read it .*--read README.md")
+        self.assertFalse(self.seen.exists(), "the tests ran for minutes before it said so")
+        self.refused_check("--read mind/other.py: no such file is merged", "--read", "README.md",
+                           "--read", "mind/other.py")
+        self.assertIn("read by a person: README.md", self.check("--read", "README.md"))
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["read"], ["README.md"])
+        self.assertIn("read by a person: README.md", self.run_it("aside", "--merge", self.plan))
+
+    def test_the_merged_file_can_be_read_before_anybody_says_so(self):
         self.write(self.root, {"README.md": self.MINE})
         self.rehearse({"README.md": self.THEIRS})
-        self.assertIn("no test names README.md", self.check())
-        self.assertFalse(self.seen.exists())
-        self.assertIn("no test names README.md", self.run_it("aside", "--merge", self.plan))
+        said = self.check(rc=1)
+        where = self.plan / "read/README.md"
+        self.assertIn(str(where), said)
+        self.assertEqual(where.read_bytes(), self.BOTH)
+
+    def test_a_test_that_was_skipped_proves_nothing(self):
+        """On the owner's machine a whole test file says `9 skipped`, for want of a browser."""
+        skips = {"one test": b"def test_talk(): pytest.skip('no browser')\n",
+                 "the whole file": b"pytest.skip('no browser', allow_module_level=True)\n"}
+        for what, test in skips.items():
+            for other in (b"", b"def test_another_file(): pass\n"):
+                with self.subTest(what, other=bool(other)):
+                    names = {"mind/tests/test_talk.py": b"import pytest\n# from leeroy_mind import talk\n" + test,
+                             "mind/tests/test_many.py": b"def test_nobody(): pass\n",
+                             "mind/tests/test_far.py": b"# from leeroy_mind import far\n" + other
+                             + b"def test_far(): pass\n"}
+                    self.write(self.root, {self.TALK: self.MINE, self.FAR: self.MINE})
+                    self.rehearse({**names, self.TALK: self.THEIRS, self.FAR: self.THEIRS})
+                    self.refused_check(f"no test that names {self.TALK} passed.*--read {self.TALK}")
+                    self.assertIn(f"read by a person: {self.TALK}", self.check("--read", self.TALK))
+                    self.remove(self.plan)
+
+    def test_a_file_that_is_the_release_s_own_needs_no_reader(self):
+        self.write(self.root, {"README.md": self.THEIRS, self.FAR: b"# mine\n"})
+        self.rehearse({"README.md": self.THEIRS})
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
 
     def refused_check(self, words, *more):
         before = self.state()
@@ -538,10 +670,33 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.rehearse({self.TALK: self.THEIRS})
         self.refused_check(f"{self.TALK}: .*index")
 
+    def test_conflict_marks_in_either_file_refuse(self):
+        """Git merges around them and reports success."""
+        for mark in (b"<<<<<<< HEAD\n", b">>>>>>> theirs\n", b"<<<<<<<\n"):
+            for whose in ("mine", "theirs", "both"):
+                with self.subTest(mark, whose=whose):
+                    mine, theirs = (
+                        text.replace(b"# line 5\n", b"# line 5\n" + mark) if whose in (who, "both") else text
+                        for who, text in (("mine", self.MINE), ("theirs", self.THEIRS)))
+                    if whose == "both":
+                        theirs = mine
+                    self.write(self.root, {self.TALK: mine})
+                    self.rehearse({self.TALK: theirs})
+                    self.refused_check(f"{self.TALK}: .*conflict marks")
+        self.write(self.root, {self.TALK: self.MINE + b"# <<<<<<< is a mark\n# =======\n"})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+
+    def test_a_file_that_git_would_no_longer_see_refuses_before_the_release(self):
+        """`back` would find it missing among the edits, after the release."""
+        self.write(self.root, {"mind/new.py": b"new\n"})
+        self.rehearse({".gitignore": b"release/\nmind/new.py\n"})
+        self.refused_check("mind/new.py: .*git wouldn't see it")
+
     def test_tests_that_fail_on_the_merged_tree_refuse(self):
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
-        self.refused_check("tests of mind fail on the merged tree: 2 passed")
+        self.refused_check(r"tests of mind fail on the merged tree: 1 failed, 5 passed")
 
     def test_what_a_test_said_stays_out_of_the_release_s_log(self):
         """An assertion on a prompt or a persona holds its text."""
@@ -553,9 +708,9 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
                 self.assertNotIn("private", said)
                 self.assertIn("tests of mind fail", said)
         quoted = "tests/test_talk.py::test_it[her private words]"
-        self.assertNotIn("private", self.check("--known", quoted, rc=1))
+        self.assertNotIn("private", self.check("--known", quoted, self.WHY, rc=1))
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"quoted\n")})
-        self.assertNotIn("private", self.check("--known", quoted))
+        self.assertNotIn("private", self.check("--known", quoted, self.WHY))
         self.assertNotIn("private", self.run_it("aside", "--merge", self.plan))
         self.run_it("back")
         self.plan, self.out = self.root / "release/another", self.root / "release/more"
@@ -571,7 +726,7 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.rehearse({self.TALK: self.THEIRS})
         with patch.dict(os.environ, PYTEST_ADDOPTS="-x"):
             self.check()
-        asked, _, more = json.loads(self.seen.read_text(encoding="utf-8"))
+        asked, _, more = self.asked()
         self.assertIsNone(more)
         self.assertIn("--maxfail=0", asked)
 
@@ -588,20 +743,115 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.aside_refused(f"{self.TALK} was edited since the check", "--merge", self.plan)
         self.assertEqual((self.root / self.TALK).read_bytes(), newer)
 
+    WHY = "its subject is gone here, and I read the rest of the test"
+
     def test_a_failure_that_a_person_knows_is_named_and_kept(self):
         """Live's own edits may have taken away what a new test on main is about."""
         broken, cracked = (f"tests/test_talk.py::test_it[{word} - so]" for word in ("broken", "cracked"))
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
-        self.refused_check(r"test_it\[...\] fails", "--known", cracked)
+        self.refused_check(r"test_it\[...\] fails", "--known", cracked, self.WHY)
         self.assertEqual(self.failed(), [broken])
-        self.refused_check(r"test_it\[...\] doesn't fail", "--known", broken, "--known", cracked)
-        self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]", self.check("--known", broken))
+        self.refused_check(r"test_it\[...\] doesn't fail", "--known", broken, self.WHY, "--known", cracked, self.WHY)
+        self.refused_check("a reason", "--known", broken, " ")
+        said = self.check("--known", broken, self.WHY)
+        self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]", said)
         self.assertFalse((self.plan / "failed.json").exists())
         kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
-        self.assertEqual(kept["tests"]["mind"]["known"], [broken])
+        line = 1 + self.TEST_TALK.split(b"\n").index(b'    assert word not in TALK, "her private words"')
+        self.assertEqual(kept["tests"]["mind"]["known"],
+                         [dict(test=broken, reason=self.WHY, place=f"tests/test_talk.py:{line}: AssertionError",
+                               fails_too=["the release alone"])])
         self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]",
                       self.run_it("aside", "--merge", self.plan))
+
+    def test_tests_that_never_end_are_stopped(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS, "mind/tests/test_talk.py":
+                       b"# from leeroy_mind import talk\nimport time\ndef test_talk(): time.sleep(40)\n"})
+        with patch.object(self.script, "HOUR", 5):
+            self.refused_check("the tests of mind didn't end within an hour")
+
+    def test_a_known_failure_is_no_proof_for_the_merged_file(self):
+        test = b"# from leeroy_mind import talk\ndef test_talk(): assert False\n"
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS, "mind/tests/test_talk.py": test, "mind/tests/test_many.py": b""})
+        known = "--known", "tests/test_talk.py::test_talk", self.WHY
+        self.refused_check(f"no test that names {self.TALK} passed", *known)
+        self.check(*known, "--read", self.TALK)
+
+    USE, HELP, TEST = "mind/leeroy_mind/use.py", "mind/leeroy_mind/help.py", "mind/tests/test_use.py"
+    PAD = b"".join(b"# pad %d\n" % number for number in range(8))
+
+    def known_case(self, base, released, mine):
+        self.real({"mind/tests/test_proof.py": b"# from leeroy_mind import use\ndef test_proof(): pass\n", **base})
+        self.write(self.root, mine)
+        self.rehearse(released)
+        return "--known", "tests/test_use.py::test_use", self.WHY
+
+    def test_what_fails_in_the_release_alone_is_no_fault_of_the_merge(self):
+        use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
+        known = self.known_case(
+            {self.USE: use, self.TEST: b"def test_use(): pass\n"},
+            {self.USE: use.replace(b"b(): return 1", b"b(): return 2"),
+             self.TEST: b"from leeroy_mind import use\ndef test_use():\n    assert use.b() == 3\n"},
+            {self.USE: use.replace(b"a(): return 1", b"a(): return 5")})
+        self.check(*known)
+
+    def test_what_fails_on_the_owner_s_tree_of_today_is_no_fault_of_the_merge(self):
+        use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
+        known = self.known_case(
+            {self.USE: use, self.HELP: b"def gate(): return 'no'\n",
+             self.TEST: b"from leeroy_mind import help, use\ndef test_use():\n    assert help.gate() == 'no'\n"},
+            {self.USE: use.replace(b"b(): return 1", b"b(): return 2")},
+            {self.USE: use.replace(b"a(): return 1", b"a(): return 5"), self.HELP: b"def gate(): return 'yes'\n"})
+        self.check(*known)
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["tests"]["mind"]["known"][0]["fails_too"], ["the owner's tree of today"])
+
+    def test_what_only_the_meeting_of_both_breaks_is_never_known(self):
+        """An edit over two files is torn apart where the release has one of them: a failure there excuses nothing."""
+        use = b"from leeroy_mind import help\ndef a(): return help.h(1)\n" + self.PAD + b"def end(): pass\n"
+        test = b"from leeroy_mind import use\ndef test_use():\n    assert use.a() == 1\n"
+        known = self.known_case(
+            {self.USE: use, self.HELP: b"def h(x): return x\n", self.TEST: test},
+            {self.USE: use.replace(b"end(): pass", b"end(): return help.h(1)"),
+             self.TEST: test + b"    assert use.end() == 1\n"},
+            {self.USE: use.replace(b"help.h(1)", b"help.h(1, 2)"), self.HELP: b"def h(x, y): return x\n"})
+        self.refused_check("test_use fails neither in the release alone nor on the owner's tree of today", *known)
+
+    def test_a_merged_test_that_only_fails_merged_is_never_known(self):
+        test = b"from leeroy_mind import help\nN = 1\n" + self.PAD + b"def test_use():\n    assert help.h() == N\n"
+        known = self.known_case(
+            {self.HELP: b"def h(): return 1\n", self.TEST: test}, {self.TEST: test + b"    assert N == 1\n"},
+            {self.HELP: b"def h(): return 2\n", self.TEST: test.replace(b"N = 1", b"N = 2")})
+        self.refused_check("test_use fails neither", *known, "--read", self.TEST)
+
+    def test_a_fault_in_front_of_a_known_one_is_not_known(self):
+        use = b"def a(): return 10\ndef b(): return a()\n" + self.PAD + b"def end(): pass\n"
+        test = b"from leeroy_mind import help, use\ndef test_use():\n    assert help.gate() == 'no'\n"
+        known = self.known_case(
+            {self.USE: use, self.HELP: b"def gate(): return 'no'\n", self.TEST: test},
+            {self.USE: use.replace(b"end(): pass", b"end(): return a()"),
+             self.TEST: test.replace(b"    assert", b"    assert use.end() == 10\n    assert")},
+            {self.USE: use.replace(b"return 10", b"return 20").replace(b"return a()", b"return a() // 2"),
+             self.HELP: b"def gate(): return 'yes'\n"})
+        self.refused_check("test_use fails at another place without the merge", *known)
+
+    def test_a_test_that_passes_alone_or_never_ran_is_not_known(self):
+        use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
+        both = ({self.USE: use.replace(b"b(): return 1", b"b(): return 2")},
+                {self.USE: use.replace(b"a(): return 1", b"a(): return 5")})
+        base = b"import pathlib\nfrom leeroy_mind import use\n"
+        for words, test in (("passes alone on the merged tree", b"import sys\n"
+                             b"def test_use(): assert any('::' in arg for arg in sys.argv)\n"),
+                            ("doesn't fail with the merged files as the release has them",
+                             b"import pytest\ndef test_use():\n    if use.a() == 1:\n        pytest.skip('no')\n"
+                             b"    assert False\n")):
+            with self.subTest(words):
+                known = self.known_case({self.USE: use, self.TEST: base + test}, *both)
+                self.refused_check(words, *known)
+            self.git("checkout", "-q", "--", ".")
 
     def failed(self):
         """The exact names, for --known: in the plan's folder, since a test can have a text in its name."""
@@ -609,19 +859,20 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
 
     def test_one_known_failure_hides_no_other(self):
         self.write(self.root, {self.TALK: self.MINE})
-        for name, more in (("test_it[cracked - so]", b"cracked"), ("test_it[broken - so]_more", b"worse")):
+        for name, more in (("test_it[cracked - so]", b"cracked"), ("test_it[broken - so]_more]", b"worse")):
             with self.subTest(more):
                 self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % more)})
-                self.refused_check(r"test_it\[...\] fails", "--known", "tests/test_talk.py::test_it[broken - so]")
+                self.refused_check(r"test_it\[...\] fails", "--known", "tests/test_talk.py::test_it[broken - so]",
+                                   self.WHY)
                 self.assertEqual(self.failed(), [f"tests/test_talk.py::{name}"])
 
     def test_a_run_that_was_cut_short_is_no_known_failure(self):
         self.write(self.root, {self.TALK: self.MINE})
-        for how, words in ((b"halted", "no count, exit 2"), (b"stopped", "2 passed")):
+        for how, words in ((b"halted", "no count, exit 2"), (b"stopped", r"1 failed, \d passed")):
             with self.subTest(how):
                 self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n%s\n" % how)})
                 self.refused_check(f"tests of mind fail on the merged tree: {words}",
-                                   "--known", "tests/test_talk.py::test_it[broken - so]")
+                                   "--known", "tests/test_talk.py::test_it[broken - so]", self.WHY)
 
     def test_a_temporary_folder_in_the_checkout_refuses_at_once(self):
         """The mind's own tests refuse to write into a checkout, and would say so only after minutes."""
@@ -680,15 +931,57 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.git("commit", "-q", "--allow-empty", "-m", "Live moved")
         self.aside_refused("live has moved", "--merge", self.plan)
 
-    def test_an_edit_the_release_doesn_t_touch_may_go_on_after_the_check(self):
-        self.write(self.root, {self.TALK: self.MINE})
+    def test_any_edit_after_the_check_asks_for_another(self):
+        """The tests saw the old ones, whether the release touches them or not."""
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: b"# mine\n"})
         self.rehearse({self.TALK: self.THEIRS})
         self.check()
-        self.put(self.root / self.FAR, b"newer\n")
+        for name, data in ((self.FAR, b"# newer\n"), (self.FAR, self.LINES), (self.FAR, None), (self.BOOTH, b"# new\n"),
+                           ("mind/new.py", b"new\n")):
+            with self.subTest(name, data=data):
+                old = (self.root / name).read_bytes() if (self.root / name).exists() else None
+                self.write(self.root, {name: data})
+                self.aside_refused(f"{name} was edited since the check: .*another check", "--merge", self.plan)
+                self.write(self.root, {name: old})
+        self.git("add", self.FAR)
+        self.aside_refused(f"{self.FAR} was edited since the check", "--merge", self.plan)
+        self.git("reset", "-q")
         self.run_it("aside", "--merge", self.plan)
-        self.real({self.TALK: self.THEIRS})
-        self.run_it("back")
-        self.assertEqual(self.bytes_of(self.TALK, self.FAR), {self.TALK: self.BOTH, self.FAR: b"newer\n"})
+
+    def saving(self, name, data, after):
+        """Somebody saves this file when the copying reaches `after`."""
+        copyfile = shutil.copyfile
+
+        def saves(source, target):
+            if Path(source) == self.root / after:
+                self.put(self.root / name, data)
+            return copyfile(source, target)
+        return patch.object(self.script.shutil, "copyfile", saves)
+
+    def test_a_save_while_the_copies_are_made_stops_it(self):
+        """The copy would be of the newer file, and `back` would bring the merged one without that save."""
+        newer = self.MINE + b"# one more\n"
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: b"# mine\n", self.BOOTH: b"# mine\n"})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        for name in (self.TALK, self.FAR):
+            with self.subTest(name):
+                old = (self.root / name).read_bytes()
+                with self.saving(name, newer, after=self.BOOTH):  # the first of the three
+                    self.refused(f"{name} was saved just now", "aside", "--merge", self.plan)
+                self.assertEqual((self.root / name).read_bytes(), newer)
+                self.assertEqual(self.git("stash", "list"), "")
+                self.put(self.root / name, old)
+        self.run_it("aside", "--merge", self.plan)
+
+    def test_a_save_while_a_rollback_makes_its_copies_stops_it(self):
+        self.merged(self.EDITS, self.RELEASED)
+        first, self.out = self.out, self.root / "release/undo"
+        newer, stashes = self.BOTH + b"# one more\n", self.git("stash", "list")
+        with self.saving(self.TALK, newer, after=self.BOOTH):
+            self.refused(f"{self.TALK} was saved just now", "aside", "--undo", first)
+        self.assertEqual((self.root / self.TALK).read_bytes(), newer)
+        self.assertEqual(self.git("stash", "list"), stashes)
 
     def test_another_release_than_the_checked_one_gets_nothing(self):
         self.write(self.root, {self.TALK: self.MINE})
@@ -700,6 +993,15 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.refused(f"the release changed {self.TALK}", "back")
         self.assertEqual(self.state(), clean)
         self.assertEqual(self.script.state(self.out), "away")
+
+    def test_it_says_how_to_release_only_what_was_checked(self):
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        self.assertIn(f"ac-release.sh --edits {self.out}", self.run_it("aside", "--merge", self.plan))
+        kept = json.loads((self.out / "edits.json").read_text(encoding="utf-8"))
+        self.assertEqual((kept["head"], kept["onto"]["tree"]), (  # what ac-release-git.py compares
+            self.git("rev-parse", "HEAD").strip(), self.git_at(self.clone, "rev-parse", "HEAD^{tree}").strip()))
 
     def test_a_damaged_result_refuses_before_anything_is_written(self):
         self.write(self.root, {self.TALK: self.MINE, self.FAR: b"mine\n"})
@@ -821,6 +1123,23 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
                 self.assertEqual((self.state(), self.git("stash", "list")), (before, stashes))
                 self.put(self.root / name, old)
 
+    def test_a_rollback_asks_for_the_release_it_was_merged_onto(self):
+        self.merged(self.EDITS, self.RELEASED)
+        first, self.out = self.out, self.root / "release/undo"
+        self.git("commit", "-q", "-m", "Another release", "--", self.BOOTH)
+        self.refused("doesn't hold the release", "aside", "--undo", first)
+
+    def test_a_rollback_after_half_a_way_home_says_to_finish_it(self):
+        self.write(self.root, {self.TALK: self.MINE, self.FAR: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS, self.FAR: self.THEIRS})
+        self.check()
+        self.run_it("aside", "--merge", self.plan)
+        self.real({self.TALK: self.THEIRS, self.FAR: self.THEIRS})
+        with self.dying(1), self.assertRaises(KeyboardInterrupt):
+            self.run_it("back")
+        first, self.out = self.out, self.root / "release/undo"
+        self.refused("haven't come home whole: finish `back` from it first", "aside", "--undo", first)
+
     def test_a_rollback_keeps_what_was_edited_since_elsewhere(self):
         self.merged(self.EDITS, self.RELEASED)
         first, self.out = self.out, self.root / "release/undo"
@@ -836,6 +1155,12 @@ sys.exit(2 if b"halted" in text or b"stopped" in text else bool(failed))
         self.run_it("back")
         first, self.out = self.out, self.root / "release/undo"
         self.refused("nothing was merged", "aside", "--undo", first)
+
+
+@unittest.skipUnless(importlib.util.find_spec("pytest"), "no pytest here: MergeTest has its stand-in")
+class RealMergeTest(MergeTest):
+    """The same with the real pytest. CI's job for these scripts has none, so run it with the mind's own Python."""
+    COMMITTED = {name: data for name, data in MergeTest.COMMITTED.items() if name != "mind/pytest.py"}
 
 
 if __name__ == "__main__":

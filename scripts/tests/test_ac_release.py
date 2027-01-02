@@ -304,6 +304,25 @@ class ReleaseTests(Installation):
         self.assertEqual(self.db.read_bytes(), before)
         self.original()
 
+    def test_only_the_release_that_the_edits_were_merged_onto(self):
+        folder = self.root / "mind-data/edits"
+        both = self.git("rev-parse", f"{self.single}^{{tree}}")
+        for record, commits, words in (
+                (dict(head=self.base, onto=dict(tree=both)), [self.merge, self.single], None),
+                (dict(head=self.base), [self.merge], None),
+                (dict(head=self.base, onto=dict(tree=both)), [self.merge], "another release than the one"),
+                (dict(head=self.merge, onto=dict(tree=both)), [self.merge, self.single], "isn't where it was"),
+                (dict(onto=dict(tree=both)), [self.merge, self.single], "no set-aside edits that can be read")):
+            with self.subTest(words, commits=len(commits)):
+                self.write(folder / "edits.json", json.dumps(record))
+                output = self.run_release("--edits", folder.as_posix(), "--dry-run", *commits, rc=int(bool(words)))
+                self.assertIn(words or "the release fits the edits set aside", output)
+        self.write(folder / "edits.json", json.dumps(dict(head=self.base, onto=dict(tree=both))))
+        self.assertIn("another release", self.run_release("--edits", folder.as_posix(), self.merge, rc=1))
+        self.assertEqual(self.actions(), "")
+        self.original()
+        self.assertIn("--edits requires the folder", self.run_release("--edits", "nowhere", self.merge, rc=1))
+
     def test_owner_refusals(self):
         for env in ({"OWNER_ONLINE": "1"}, {"MYSQL_FAIL": "1"}, {"OWNER_ONLINE": ""}):
             self.assertIn("FAIL: owner", self.run_release(self.single, rc=1, **env))
