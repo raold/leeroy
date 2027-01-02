@@ -410,9 +410,9 @@ def _deciding(report: dict | None, folder: Path, key: str, said: dict) -> list[s
 
 def _had(folder: Path, records: dict[str, dict]) -> tuple[int, bool, str]:
     """How many worlds a run that keeps no state had, whether it may have had one more, and until when they began: a
-    later one is somebody else's. Its report names the logs that it kept. A runner that was stopped before that leaves
-    only the logs themselves, and it keeps each when its world has ended. So it had one more, unless it was stopped
-    between two, where it may wait for hours."""
+    later one is somebody else's. Its report names the logs that it kept. A stimulus runner that was stopped before that
+    leaves its progress.json, which names none, and the logs themselves, and it keeps each when its world has ended. So
+    it had one more, unless it was stopped between two, where it may wait for hours."""
     report, logs = records.get("report.json"), [*folder.glob("*/Server.log")]
     native = (report or records.get("progress.json") or {}).get("native_logs") or {}
     if strange := [name for name, of in native.items()
@@ -420,7 +420,7 @@ def _had(folder: Path, records: dict[str, dict]) -> tuple[int, bool, str]:
         raise ValueError(f"nobody knows which logs its report means by {', '.join(strange)}")
     named = sum("Server.log" in of if isinstance(of, dict) else name == "Server.log" for name, of in native.items())
     last = folder / ("progress.json" if report is None else "report.json")
-    return (max(named, len(logs)), report is None and any(folder.iterdir()),
+    return (max(named, len(logs)), report is None and "progress.json" in records,
             worlds.stamp(last.stat().st_mtime) if last.is_file() else "9")
 
 

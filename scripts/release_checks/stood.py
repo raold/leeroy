@@ -8,9 +8,10 @@ simpler rule goes through them all by itself and asks each one here.
 
 What this can't know: a run whose folder is gone, one in the data folder of another realm, and whether a world that no
 run claims hung. Nobody looks at the worlds between two runs of other builds, though this one may have been started
-there too. A server that lost its database ends like one that crashed: it says ">> ABORTED" and leaves a dump. So that
-refuses as well. And for the order of the runs a damaged state's folder names no build, also if the whole report of
-rounds or of a control run beside it does."""
+there too. Of a run that left no record at all nobody knows how many worlds it had, only what its logs and the outputs
+say. A server that lost its database ends like one that crashed: it says ">> ABORTED" and leaves a dump. So that refuses
+as well. And for the order of the runs a damaged state's folder names no build, also if the whole report of rounds or of
+a control run beside it does."""
 from __future__ import annotations
 
 from contextlib import suppress

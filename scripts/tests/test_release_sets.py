@@ -881,6 +881,13 @@ class WorldTest(JudgedCase):
                 (self.runs / run / "before-restart" / "Server.log").unlink()
                 self.refused(unknown)
 
+    def test_one_that_wrote_its_report_had_no_more_than_that_says(self):
+        """What it wrote down as it went stays beside it."""
+        for run in (THRONE, OLDER):
+            report = self.stim(run)
+            records.stim.save_progress(report.parent, json.loads(report.read_text(encoding="utf-8")))
+        self.goes_on()
+
     def test_a_list_of_logs_that_says_nothing_of_one_refuses(self):
         for name, of in (("before-restart", None), ("before-restart", "0" * 64), ("Server.log", None)):
             with self.subTest(name=name, of=of):
