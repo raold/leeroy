@@ -18,8 +18,11 @@ KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
 STEPS = "steps.txt"  # what the test wrote down as it went
-KILL = re.compile(rf"(?m)^({worlds.TIME}) .*: the process is killed\b")
+# its lines, each world's with its name in front
+UP = re.compile(rf"{worlds.TIME} (\S+): up, (\S+)")
+KILL = re.compile(rf"({worlds.TIME}) (\S+) .*: the process is killed\b")
 STOP = re.compile(rf"({worlds.TIME}) (\S+) .*: (server shutdown \d+)")
+CALLED_OFF = re.compile(rf"{worlds.TIME} (\S+) \S+ s: called off: ")
 GONE = re.compile(rf"({worlds.TIME}) not running")
 CLEAR_LOG = "DungeonClear.log"  # what dungeon-clear writes as its groups play
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
@@ -53,31 +56,52 @@ def _named(text: str, case: str) -> set[str]:
             for name in worlds.OUTPUT.finditer(line)}
 
 
-def _steps(files: Files, folder: Path, text: str) -> tuple[str, datetime]:
-    """How long each world took from the order to stop until its process was gone, and when the one was killed, by the
-    test's own record. The core writes down neither the last tick of a world nor its shutdown, so a hang there shows
-    only here (PM, 2027-01-01). Refuses for a record that lacks a piece of it."""
+def _stops(lines: list[str]) -> tuple[list[tuple[re.Match, str]], list[re.Match]]:
+    """Each order to stop with the time when its world was gone, and the orders after which nobody knows that. One that
+    was called off is none: the next pull does that, and the test stops the world after the next boss (PM, 2027-01-01).
+    The test watches on while a world stops, so a slow tick or a hold may stand in between."""
+    done, lost, order = [], [], None
+    for line in lines:
+        stop = STOP.fullmatch(line)
+        if order and (gone := GONE.fullmatch(line)):
+            done.append((order, gone[1]))
+            order = None
+        elif order and (off := CALLED_OFF.match(line)) and off[1] == order[2]:
+            order = None
+        elif stop or KILL.match(line) or UP.fullmatch(line):
+            lost += [order] if order else []
+            order = stop
+    return done, lost + ([order] if order else [])
+
+
+def _steps(files: Files, folder: Path, text: str) -> tuple[str, str, datetime]:
+    """How long each world took from the order to stop until its process was gone, and the output of the one that was
+    killed, and when, by the test's own record. The core writes down neither the last tick of a world nor its shutdown,
+    so a hang there shows only here (PM, 2027-01-01). Refuses for a record that lacks a piece of it."""
     try:
         said = files.read(folder / STEPS).decode("utf-8", "replace")
     except OSError as error:
         raise Refused([f"{folder.name}/{STEPS}: it can't be read whole ({type(error).__name__})"]) from error
-    lines, kills = said.splitlines(), KILL.findall(said)
-    stops = [(stop, GONE.fullmatch(after)) for line, after in zip(lines, [*lines[1:], ""])
-             if (stop := STOP.fullmatch(line))]
-    named = set().union(*(_named(text, case) for case in CASES))
-    lacks = [f"when {stop[2]} was gone after `{stop[3]}`" for stop, gone in stops if not gone]
+    lines, named = said.splitlines(), {case: _named(text, case) for case in CASES}
+    stops, lost = _stops(lines)
+    kills = [kill for line in lines if (kill := KILL.match(line))]
+    came = {up[1]: up[2] for line in lines if (up := UP.fullmatch(line))}
+    lacks = [f"when {stop[2]} was gone after `{stop[3]}`" for stop in lost]
     if len(kills) != 1:
         lacks.append(f"one kill, not {len(kills)}")
-    if len(stops) + len(kills) < len(named):
-        lacks.append(f"the end of each of the {len(named)} worlds that {FILE} names")
+    lacks += [f"a kill of the world that its {KILLED} line names, not of {kill[2]}" for kill in kills
+              if came.get(kill[2]) not in named[KILLED]]
+    lacks += [f"the start of {name}" for name in sorted(set().union(*named.values()) - {*came.values()})]
+    ended = {its[2] for its in [*(stop for stop, _ in stops), *lost, *kills]}
+    lacks += [f"the end of {world}" for world in came if world not in ended]
     if said and not said.endswith("\n"):
         lacks.append("the end of its last line")
     if lacks:
         raise Refused([f"{folder.name}/{STEPS}: it can't be read whole, it lacks {'; '.join(lacks)}"])
-    took = (f"{stop[2]} {(datetime.fromisoformat(gone[1]) - datetime.fromisoformat(stop[1])).total_seconds():.0f} s "
+    took = (f"{stop[2]} {(datetime.fromisoformat(gone) - datetime.fromisoformat(stop[1])).total_seconds():.0f} s "
             f"after `{stop[3]}`" for stop, gone in stops)
     return (f"from the order to stop until the process was gone, by its {STEPS}: {', '.join(took)}",
-            datetime.fromisoformat(kills[0]))
+            came[kills[0][2]], datetime.fromisoformat(kills[0][1]))
 
 
 def _signs(files: Files, realm: Path, name: str, at: datetime) -> list[tuple[datetime, str]]:
@@ -95,15 +119,14 @@ def _signs(files: Files, realm: Path, name: str, at: datetime) -> list[tuple[dat
     return found
 
 
-def _silent(files: Files, realm: Path, text: str, at: datetime) -> str:
+def _silent(files: Files, realm: Path, name: str, at: datetime) -> str:
     """For how long the world that was killed on purpose had written nothing by then. If it hung, nothing else shows it,
-    so a person gets the number to read (PM, 2027-01-01). Nothing if its line doesn't name the one output: then the
-    test lacks that."""
-    names = [name for name in _named(text, KILLED) if (realm / name).is_file()]
-    if len(names) != 1:
+    so a person gets the number to read (PM, 2027-01-01). Nothing if its output is gone: then the test lacks that."""
+    if not (realm / name).is_file():
         return ""
-    last, where = max(_signs(files, realm, names[0], at), key=lambda sign: sign[0])
-    return f"killed on purpose at {at}, {(at - last).total_seconds():.0f} s after its last sign of life, in {where}"
+    last, where = max(_signs(files, realm, name, at), key=lambda sign: sign[0])
+    silent = max(0, (at - last).total_seconds())  # the test notes the kill just before it kills
+    return f"killed on purpose at {at}, {silent:.0f} s after its last sign of life, in {where}"
 
 
 def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
@@ -200,8 +223,8 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
             text = files.read(newest / FILE).decode("utf-8", "replace")
             told = text.splitlines()
             try:
-                stops, killed = _steps(files, newest, text)
-                told += [stops, _silent(files, realm, text, killed)]
+                stops, *killed = _steps(files, newest, text)
+                told += [stops, _silent(files, realm, *killed)]
             except Refused as error:
                 found.bad.extend(error.reasons)
             found.rests.extend(f"restart test: {line.strip()}" for line in told if line.strip())
@@ -209,4 +232,20 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
             _lacks, files, source, realm, newest, before))
         found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
                                                               reason="what became of it") for path in older})
+    return found
+
+
+def read(files: Files, folder: Path, of: Path) -> Found:
+    """What the release will say of this finished test, by the same code. `of` is a run of the same build whose report
+    names it and the realm. A hang in one of its worlds isn't asked for here, since that takes the signed lines."""
+    if not (name := re.fullmatch(r"\d{8}_\d{6}-([a-z0-9]+)-restart", folder.name)):
+        raise Refused([f"{folder.name}: a restart test's folder is <date>_<time>-<dungeon>-restart"])
+    try:
+        report = files.record(of / "report.json")
+        realm = worlds.logs(report)
+    except UNREAD as error:
+        raise Refused([f"{of.name}: no report that names its realm ({type(error).__name__}: {error})"]) from error
+    found = since(files, folder.parent, realm, report.get("source"), name[1], of.name[:15], of.name[:15], of.name)
+    if lacks := found.needs.pop(("restart",)).proves(folder / FILE, files.read(folder / FILE)):
+        found.bad.append(f"{folder.name}/{FILE}: it lacks {lacks}")
     return found

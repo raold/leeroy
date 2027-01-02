@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What refuses the release of a judged dungeon: its sets' report, Strand of the Ancients' own test, the worlds that
-both ran in and what the PM signed (`report`), and patch numbers below an installed one (`numbers`). The checks are in
-release_checks/.
+both ran in and what the PM signed (`report`), and patch numbers below an installed one (`numbers`). `restart` reads
+only a restart test, right after it ended. The checks are in release_checks/.
 
 A dungeon can also go live by a simpler rule, if the PM signs it: then `report` gets the stimuli's report, and
 release_checks/simple.py asks for three cleared full runs in the place of the sets' verdict and the readings. For any
@@ -92,6 +92,18 @@ def _report(args: argparse.Namespace) -> None:
         print(f"  used: {line}\n    for: {why}")
 
 
+def _restart(args: argparse.Namespace) -> None:
+    files, folder = approvals.Files(), Path(args.run).resolve()
+    found = restart.read(files, folder, Path(args.of).resolve())
+    if found.bad:
+        raise Refused(found.bad)
+    files.unchanged()
+    print("\n".join(found.rests))
+    for key, need in found.needs.items():
+        print(f"needs its line too: {' '.join(key)} {need.rest} ({need.why})")
+    print(f"nothing lacks in it; its line: restart {folder} {files.sha(folder / restart.FILE)}")
+
+
 def _numbers(args: argparse.Namespace) -> None:
     for module, names in numbers.check_journal(Path(args.repo), Path(args.journal), args.build, args.live).items():
         count = f"{len(names)} patch{'es go' if len(names) > 1 else ' goes'} in: {', '.join(names)}"
@@ -107,6 +119,8 @@ COMMANDS = {
         sql_out="by the simpler rule: the folder with what the rows' installers write with their own --sql-out today",
         live="by the simpler rule: the folder of the release that put this build onto live, or "
              f"{lives.BUILDS} if this release builds it")),
+    "restart": (_restart, "a finished restart test, as `report` will read it: what lacks in it", dict(
+        run="the restart test's folder", of="a run of the same build with a report, the stimuli's or the sets'"), {}),
     "numbers": (_numbers, "the planned patches", dict(
         repo="the repository that holds main", journal="the plan of ac-release-patches.py",
         build="the judged build's commit", live="live's commit before the import"), {})}
