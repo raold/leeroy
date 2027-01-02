@@ -297,35 +297,35 @@ class LogTest(HangCase):
     """A log that nobody can go by is no word that nothing hung."""
     def setUp(self):
         super().setUp()
-        self.log = self.realm.logs / "Ticks.log"
+        self.ticks_log = self.realm.logs / "Ticks.log"
         self.first, self.second, *_, self.last = sorted(path.name for path in self.realm.logs.glob("worldserver-*.out"))
 
-    def lines(self):
-        return self.log.read_text(encoding="utf-8").splitlines(keepends=True)
+    def log_lines(self):
+        return self.ticks_log.read_text(encoding="utf-8").splitlines(keepends=True)
 
     def torn(self, world):
         return f"{re.escape(world)}: whether it hung can't be told: claude-brc's Ticks.log isn't whole at its line "
 
     def test_one_that_is_gone_refuses(self):
-        self.log.unlink()
+        self.ticks_log.unlink()
         self.refused("claude-brc: whether a world of it hung can't be told from its Ticks.log [(]FileNotFoundError")
 
     def test_one_that_isn_t_whole_refuses_by_the_world_that_ran_then(self):
-        lines = self.lines()
+        lines = self.log_lines()
         whole = "".join(lines)
         for text, world in ((whole[:-1], self.last), (whole[:-20], self.last), ("".join(lines[:-1]), self.last),
                             (whole + lines[-5][:30], self.last), ("".join(lines[1:]), self.first),
                             ("a word\n" + whole, self.first), ("".join(lines[:5] + lines[7:]), self.second),
                             ("".join(lines[5:10] + lines[:5] + lines[10:]), self.first)):
             with self.subTest(text=text[:30] + text[-30:]):
-                self.log.write_text(text, encoding="utf-8")
+                self.ticks_log.write_text(text, encoding="utf-8")
                 self.refused(self.torn(world))
 
     def test_one_line_that_is_gone_in_a_world_s_time_refuses_by_its_name(self):
         self.realm.tick("12:20:00", 300)
-        lines = self.lines()
+        lines = self.log_lines()
         lines.remove("2026-12-20 12:20:00 |- Mean: 279ms\n")
-        self.log.write_text("".join(lines), encoding="utf-8")
+        self.ticks_log.write_text("".join(lines), encoding="utf-8")
         self.refused(self.torn(WORLD) + r"\d+, at 2026-12-20 12:20:00")
 
     def older(self):
@@ -333,7 +333,7 @@ class LogTest(HangCase):
         self.another(OLDER)
         for minute in (10, 12):
             self.realm.tick(DAY - timedelta(hours=9) + timedelta(minutes=minute), 300)
-        return self.lines()
+        return self.log_lines()
 
     def test_a_place_from_before_this_build_s_first_world_is_only_named(self):
         """Or one power cut would stand in the way of every later release."""
@@ -348,31 +348,31 @@ class LogTest(HangCase):
                 (lines[5:10] + lines[:5] + lines[10:], f"6, {between}"),
                 (lines[1:], f"1, between its beginning and {day} 15:03:12")):
             with self.subTest(place=place):
-                self.log.write_text("".join(change), encoding="utf-8")
+                self.ticks_log.write_text("".join(change), encoding="utf-8")
                 self.assertIn(f"claude-brc's Ticks.log isn't whole at its line {place}: no world of this build ran "
                               "then\n", self.goes_on())
 
     def test_one_that_may_reach_into_a_world_s_time_refuses(self):
         lines = self.older()
         self.assertIn("2026-12-19 15:12:00 |- Percentiles", lines[14])
-        self.log.write_text("".join(lines[:14] + ["\0\0\0\n"] + lines[15:]), encoding="utf-8")
+        self.ticks_log.write_text("".join(lines[:14] + ["\0\0\0\n"] + lines[15:]), encoding="utf-8")
         first = lines[15][:19]
         self.assertNotEqual(first[:10], "2026-12-19")
         self.refused(self.torn(self.first) + f"15, between 2026-12-19 15:12:00 and {first}")
 
     def test_a_long_tick_whose_entry_isn_t_whole_is_asked_all_the_same(self):
         self.realm.tick("12:20:00", 23832)
-        lines = self.lines()
+        lines = self.log_lines()
         lines.remove("2026-12-20 12:20:00 |- Mean: 279ms\n")
-        self.log.write_text("".join(lines), encoding="utf-8")
+        self.ticks_log.write_text("".join(lines), encoding="utf-8")
         self.refused(f"hang: no signed line for {LINE[5:]}")
 
     def test_two_in_the_same_second_are_fine(self):
-        self.log.write_text("".join(self.lines()) + REAL, encoding="utf-8")
+        self.ticks_log.write_text("".join(self.log_lines()) + REAL, encoding="utf-8")
         self.goes_on()
 
     def test_windows_line_ends_are_fine(self):
-        self.log.write_bytes(self.log.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.ticks_log.write_bytes(self.ticks_log.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         self.goes_on()
 
     def first_line(self, *tick):
@@ -402,7 +402,7 @@ class LogTest(HangCase):
         self.goes_on()
 
     def test_a_log_that_begins_after_a_world_came_up_refuses(self):
-        self.log.write_text("".join(self.lines()[5:]), encoding="utf-8")
+        self.ticks_log.write_text("".join(self.log_lines()[5:]), encoding="utf-8")
         self.refused(f"{re.escape(self.first)}: whether it hung can't be told: Ticks.log has nothing from before it "
                      "came up, so it may be cut")
 
