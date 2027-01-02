@@ -8,6 +8,7 @@ its part alone: without them the same command would take out all the spells, or 
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -16,12 +17,48 @@ import subprocess
 import sys
 from typing import Callable
 
-from .approvals import Refused
+from .approvals import again, Refused
 from .rows import STAYS
+try:
+    import fcntl
+except ImportError:  # Windows, where a release runs
+    fcntl = None
 
 OPEN = "--go would refuse: "
 ONLINE = ("a server that died leaves them marked as online until one has started again: start the servers and stop "
           "them, then the same command")
+
+
+@contextlib.contextmanager
+def holding(path: Path):
+    """What an installer gets as its input: an empty file, which it has open from its first moment to its last. So one
+    that outlives a killed release is seen, and no note of it can be missing."""
+    with path.open("ab+") as file:
+        if fcntl:
+            fcntl.flock(file, fcntl.LOCK_SH)  # the lock is the open file's, so it goes on with the installer
+        yield file
+
+
+def is_open(path: Path) -> bool:
+    """Whether a program has this file open, and not only for a moment, as one that looks through every file does.
+    Windows deletes none that somebody has open."""
+    try:
+        again(lambda: _nobody_has(path))
+    except BlockingIOError:
+        return True
+    except PermissionError as error:
+        if getattr(error, "winerror", None) != 32:  # not because of another program
+            raise
+        return True
+    return False
+
+
+def _nobody_has(path: Path) -> None:
+    if fcntl is None:
+        path.unlink(missing_ok=True)
+    elif path.exists():
+        with path.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def _sha(path: Path) -> str:
