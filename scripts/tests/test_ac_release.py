@@ -1239,11 +1239,12 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
 class SuiteTest(unittest.TestCase):
     def test_ci_runs_every_file_of_these_tests(self):
         """One that nobody names passes in silence."""
-        named = re.search(r"(?ms)^files=\((.*?)^\)", (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))[1]
+        named = re.findall(r"(?ms)^(?:scripts|checks|sets)=\((.*?)^\)",
+                           (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))
         steps = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         there = {path.name for path in (SCRIPTS / "tests").glob("test_*release*.py")}
         self.assertEqual(there - {name for name in there if f"run: python3 scripts/tests/{name}" in steps},
-                         set(named.split()))
+                         set(" ".join(named).split()))
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ import main_red  # noqa: E402
 import suites  # noqa: E402
 
 ALL = set(suites.SUITES)
-RELEASE = {"release-tests", "release-sets"}  # the tests of the release scripts, in two jobs
+RELEASE = {"release-tests", "release-checks", "release-sets"}  # the tests of the release scripts, in three jobs
 ON_A_RUNNER = {"GITHUB_ACTIONS": "true"}
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 TRACKED = suites.tracked(ROOT)
@@ -524,40 +524,42 @@ def jobs():
 
 class Passed(unittest.TestCase):
     """The release jobs are no required checks. One that is fails for them, by this command."""
-    BOTH = "[release-tests][release-sets]"
+    JOBS = "release-tests", "release-checks", "release-sets"
+    ALL_THREE = "[release-tests][release-checks][release-sets]"
 
     def passes(self, needs):
         with mock.patch.dict(os.environ, NEEDS=json.dumps(needs)), contextlib.redirect_stdout(io.StringIO()) as out:
-            code = suites.main(["passed", "release-tests", "release-sets"])
+            code = suites.main(["passed", *self.JOBS])
         self.assertIn(code, (0, 1), "it gave no answer")
         self.assertEqual("::error::" in out.getvalue(), code == 1)
         return code == 0
 
     def test_each_of_them_passed_or_a_plan_that_ended_well_left_it_out(self):
         """Every combination of what GitHub may say, and of what it never should."""
+        def some(jobs):
+            return [part for n in range(len(jobs) + 1) for part in itertools.combinations(jobs, n)]
         results = ("success", "failure", "cancelled", "skipped", "", "another", None)
-        skips = ("", "[release-tests]", "[release-sets]", self.BOTH, "[mind]", None)
-        fine = {said for said in itertools.product(results, skips, results, results) if self.passes({
+        skips = {"".join(f"[{job}]" for job in left_out): left_out for left_out in some(self.JOBS)}
+        self.assertIn(self.ALL_THREE, skips)
+        fine = {said for said in itertools.product(results, [*skips, "[mind]", None], *[results] * 3) if self.passes({
             "plan": {"result": said[0], "outputs": {"skip": said[1]}},
-            "release-tests": {"result": said[2], "outputs": {}}, "release-sets": {"result": said[3], "outputs": {}}})}
-        self.assertEqual(fine, {*(("success", skip, "success", "success") for skip in skips),
-                                ("success", "[release-tests]", "skipped", "success"),
-                                ("success", "[release-sets]", "success", "skipped"),
-                                ("success", self.BOTH, "skipped", "success"),
-                                ("success", self.BOTH, "success", "skipped"),
-                                ("success", self.BOTH, "skipped", "skipped")})
+            **{job: {"result": result, "outputs": {}} for job, result in zip(self.JOBS, said[2:])}})}
+        self.assertEqual(fine, {("success", skip, *("skipped" if job in skipped else "success" for job in self.JOBS))
+                                for skip, left_out in {**skips, "[mind]": (), None: ()}.items()
+                                for skipped in some(left_out)})
 
     def test_a_job_that_is_missing_has_not_passed(self):
-        whole = {"plan": {"result": "success", "outputs": {"skip": self.BOTH}},
-                 "release-tests": {"result": "success"}, "release-sets": {"result": "success"}}
+        whole = {"plan": {"result": "success", "outputs": {"skip": self.ALL_THREE}},
+                 **{job: {"result": "success"} for job in self.JOBS}}
         self.assertTrue(self.passes(whole))
         for job in whole:
             with self.subTest(job=job):
                 self.assertFalse(self.passes({name: said for name, said in whole.items() if name != job}))
         whole["plan"] = {"result": "success", "outputs": {}}  # it wrote no list
         self.assertTrue(self.passes(whole))
-        whole["release-sets"] = {"result": "skipped"}
-        self.assertFalse(self.passes(whole))
+        for job in self.JOBS:
+            with self.subTest(skipped=job):
+                self.assertFalse(self.passes({**whole, job: {"result": "skipped"}}))
 
     def test_it_answers_only_for_suites(self):
         with mock.patch.dict(os.environ, NEEDS="{}"), contextlib.redirect_stdout(io.StringIO()):
@@ -613,7 +615,7 @@ name: the release jobs passed, or the plan left them out
         if: ${{ always() && github.event_name == 'pull_request' }}
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/suites.py passed release-tests release-sets""")
+        run: python3 scripts/ci/suites.py passed release-tests release-checks release-sets""")
 
     def test_a_push_to_main_runs_and_no_run_is_cancelled(self):
         self.assertIn("  push:\n    branches: [main]\n", WORKFLOW)
@@ -678,23 +680,24 @@ class ScriptTests(unittest.TestCase):
                "release_simple_pages.txt": "the pages that test_release_simple.py compares"}
     # A line that starts one, in a workflow or in a script of that folder. A filter or a comment only names it.
     STARTS = re.compile(r'(?m)^(?! *#).*?(?:(?:\bbash|\bpython3|\bpwsh -NoProfile -File) (?:leeroy/)?scripts/tests/'
-                        r'|-s scripts/tests -p |" "\$scripts/tests/)([\w.-]+)(?: (only|but) ([\w.-]+))?')
-    LISTED = re.compile(r"(?ms)^files=\((.*?)^\)")  # what ac-release.sh runs: all, `only` one of them, or all `but` one
+                        r'|-s scripts/tests -p |" "\$scripts/tests/)([\w.-]+)(?: (\w+))?')
+    # The parts of ac-release.sh, which runs all of them, or only the one that it is told.
+    LISTED = re.compile(r"(?ms)^(scripts|checks|sets)=\((.*?)^\)")
 
-    def started(self, text, how="", which=""):
+    def started(self, text, only=""):
         """Each as often as this text starts it, by itself or by a script that it starts."""
-        found = Counter(name for name in " ".join(self.LISTED.findall(text)).split()
-                        if not how or (name == which) == (how == "only"))
-        for name, *part in self.STARTS.findall(text):
+        found = Counter(name for part, names in self.LISTED.findall(text) if only in ("", part)
+                        for name in names.split())
+        for name, part in self.STARTS.findall(text):
             found[name] += 1
             if name.endswith(".sh"):
-                found += self.started((ROOT / "scripts/tests" / name).read_text(encoding="utf-8"), *part)
+                found += self.started((ROOT / "scripts/tests" / name).read_text(encoding="utf-8"), part)
         return found
 
-    def test_one_of_the_two_release_jobs_runs_each_release_test_once(self):
+    def test_one_of_the_three_release_jobs_runs_each_release_test_once(self):
         by_job = {job: self.started(text) for job, text in jobs().items()}
         release = {Path(path).name for path in TRACKED if re.match(r"scripts/tests/test_\w*release\w*\.py", path)}
-        self.assertLess({"test_release_sets.py", "test_ac_release_patches.py"}, release)
+        self.assertLess({"test_release_sets.py", "test_release_beside.py", "test_ac_release_patches.py"}, release)
         for name in sorted(release):
             with self.subTest(name=name):
                 ran = {job: names[name] for job, names in by_job.items() if names[name]}
@@ -723,7 +726,8 @@ class ScriptTests(unittest.TestCase):
                            ("          python3 leeroy/scripts/tests/a.py one \\", {"a.py"}),
                            ("        run: python3 -m unittest discover -s scripts/tests -p a.py", {"a.py"}),
                            ('exec "$python" "$scripts/tests/a.py"', {"a.py"}),
-                           ("files=(\n  a.py b.py\n  c.py\n)\n", {"a.py", "b.py", "c.py"}),
+                           ("scripts=(\n  a.py b.py\n)\nsets=(\n  c.py\n)\n", {"a.py", "b.py", "c.py"}),
+                           ("expected=(\n  a.py\n)\n", set()),
                            ("    paths: ['scripts/tests/a.py']", set()), ("      - 'scripts/tests/a.py'", set()),
                            ("        # run: python3 scripts/tests/a.py", set()),
                            ("        run: shellcheck scripts/tests/*.sh", set())):
