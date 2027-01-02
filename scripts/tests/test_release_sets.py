@@ -679,6 +679,40 @@ class WorldTest(JudgedCase):
                 self.sessions(folder, ends=(ENDED, ">> ABORTED"), source=other)
                 self.goes_on()  # another build's
 
+    def test_a_world_that_hung_in_any_run_of_the_build_needs_its_line(self):
+        """It ends in order all the same, so nothing else asks about it (PM, 2027-01-01)."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for at, out, source in (("12:20:00", "worldserver-20261220_120100.out", None),
+                                ("10:04:00", "worldserver-20261220_100100.out", None),
+                                ("07:10:00", "worldserver-20261220_070100.out", None),
+                                ("07:10:00", "worldserver-20261220_070100.out", other)):
+            with self.subTest(out=out, other=bool(source)):
+                self.setUp()
+                self.sessions(ELSEWHERE, source=source)
+                self.assertRegex(self.goes_on(), r"(?m)^ticks above 1 s in the \d+ worlds of this build: none$")
+                self.realm.tick(at, 23832)
+                if source is None:
+                    self.refused(f"hang: no signed line for {out} 2026-12-20 {at} 23832ms [(]a tick of 23.8 s")
+                    self.approvals = [f"hang {out} 2026-12-20 {at} 23832ms a setting that live has off"]
+                self.goes_on()
+
+    def test_ticks_nobody_can_read_refuse(self):
+        self.refused("claude-brc: whether a world of it hung can't be told from its Ticks.log [(]FileNotFoundError",
+                     change=(self.realm.logs / "Ticks.log").unlink)
+
+    def test_what_the_guard_held_is_no_hang(self):
+        """By a copy of its own events, which a signed line names."""
+        events = self.data / "events.jsonl"
+        events.write_text("".join(json.dumps(dict(
+            t=(began(SETS) + timedelta(minutes=minute)).timestamp(), at=f"12:{minute}:00", event=what, reason="a game",
+            procs=[dict(pid=1, instance="claude-brc", kind="world", name="a.exe")])) + "\n"
+            for minute, what in ((10, "suspend"), (20, "resume"))), encoding="utf-8")
+        self.realm.tick("12:20:01", 601000)
+        self.refused("hang: no signed line for worldserver-20261220_120100.out 2026-12-20 12:20:01 601000ms")
+        self.approvals = [f"holds {events} {sha(events)}"]
+        self.assertIn("ticks above 5 s that the guard's hold explains: 2026-12-20 12:20:01 601 s in worldserver-"
+                      "20261220_120100.out\n", self.goes_on())
+
     def test_a_run_of_any_kind_that_nobody_can_read_may_be_the_build_s(self):
         run = self.sessions(ELSEWHERE)
         self.goes_on()
