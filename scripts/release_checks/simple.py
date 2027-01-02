@@ -11,7 +11,8 @@ by the server's own lines and by dungeon-clear's record, and dungeon-clear calls
 clear. The owner's rule names no time, so there the runner's own limit counts, and a clear above the judge's, which is
 for sets, is marked. A folder of a kind that isn't known here refuses, or the next new command would play full runs that
 nobody asks for. What counts as cleared is the judge's own code to say, as in the sets (`judge`). A run whose folder was
-copied counts once.
+copied counts once. One whose party regrouped is none, whatever the judge says: one that is older than dungeon-clear's
+word for it doesn't know.
 
 What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
 from __future__ import annotations
@@ -35,6 +36,7 @@ WON, LAB_WON, NEVER_BEGAN = "success", "goal", "setup_failed"
 NOBODY_INSIDE = ("spawning_bots", "provisioning", "grouping")
 # What a report of the sets says for a no that isn't its bars'.
 OWN_WORDS = ("error", "void_error", "judge_error", "settle_error", "shutdown_error", "paused", "stopped_early", "left")
+REGROUPS = 15  # from this form of its record on dungeon-clear says whether the party regrouped
 STOPPED = "its runner stopped before it wrote down how it ended"
 REST = {"live-rest": beside.LIVE_REST, "judged-rest": beside.JUDGED_REST}  # the word behind `simple`
 WHY = "a release without the sets' verdict"
@@ -137,6 +139,7 @@ class Full(NamedTuple):
     counts: bool = False
     level: int | None = None
     needs: tuple[str, ...] = ()  # the line that it lacks otherwise
+    blind: bool = False  # its record is older than dungeon-clear's word on a regroup
 
 
 class Played(NamedTuple):
@@ -310,6 +313,23 @@ def _not_proven(result: dict) -> str:
             f"{record}; ")
 
 
+def _blind(record: dict) -> bool:
+    form = record.get("schema")
+    return "regroups" not in record and (form is None or type(form) is int and form < REGROUPS)
+
+
+def _regrouped(record: dict) -> str:
+    """Why it is no clear whatever the judge says: the party began again at the entrance, or nobody can read whether it
+    did (PM, 2027-01-01)."""
+    if _blind(record):
+        return ""
+    its = record.get("regroups")
+    if not isinstance(its, list) or any(not isinstance(of, dict) or type(of.get("t")) is not int for of in its):
+        return "; nobody can read whether its party regrouped, so it is no clear"
+    at = ", ".join(f"{of['t']} s" for of in its)
+    return f"; the party regrouped at {at}, so it is no clear" if its else ""
+
+
 def _crashed(entry: dict, its: Played) -> bool:
     """Whether a world of its session didn't end in order. That world's own line says why."""
     starts = [f"{of.start:{worlds.STAMP}}" for of in its.sessions if of.name == entry["session"]]
@@ -346,8 +366,8 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
                     + "; nobody checked what its group wore and how it rested" * won)
         else:
             text = (STOPPED if entry in stopped else "it left no record") + f", and {its.torn}" * bool(its.torn)
-        if at := ", ".join(f"{_plain(of.get('t'))} s" for of in record.get("regroups") or []):
-            text += f"; the party regrouped at {at}" + ", so it is no clear" * (not (result and result["cleared"]))
+        text += (against := _regrouped(record))
+        clear = won and not against
         if why := _plain(record.get("failReason")):
             text += f"; {why}"
         if entry.get("manual"):
@@ -356,21 +376,21 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
         if plan in held or "void" in entry:
             began = word != NEVER_BEGAN or record.get("setupStage") not in NOBODY_INSIDE
             full = full._replace(what="held", text=f"by the guard ({by}), {text}",
-                                 needs=full.needs if (record or its.torn) and not won and began else ())
+                                 needs=full.needs if (record or its.torn) and not clear and began else ())
         elif entry in stopped and not record and not its.torn:
             full = full._replace(what="broken off", needs=(), text=STOPPED)
         elif (entry.get("crashed") or entry.get("gone") and not own) and _crashed(entry, its):
             full = full._replace(text="its world crashed", needs=())
         elif lab or not own:  # no record that the judge reads
-            full = full._replace(what="cleared", needs=()) if won else full
-        elif result and result["cleared"] and not unsaid:
+            full = full._replace(what="cleared", needs=()) if clear else full
+        elif result and result["cleared"] and not unsaid and not against:
             ended = f"{sets._played(record) + timedelta(seconds=record['durationS']):{worlds.STAMP}}"
             why = ("on other rows" if its.elsewhere else
                    "a reading, or a run for a person to read" if its.beside else
                    "not on the stimuli's server, commits and rows" if its.other else
                    f"its own report is no result ({its.no_result})" if its.no_result else
                    "after the restart test had begun" if ended >= until else "")
-            full = full._replace(what="cleared", counts=not why, needs=(),
+            full = full._replace(what="cleared", counts=not why, needs=(), blind=_blind(record),
                                  text=f"{why}, {text}" if why and not its.elsewhere else text)
         found.append(full)
     for entry in state.get("faults", []):
@@ -571,6 +591,8 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
         "live's rest settings and of a clash" if dungeon == FIRST else
         f"NOT asked: whether sets would pass ({', '.join(said['unasked'].get('said') or ['nobody knows which bars'])})",
         f"NOT known: how often a group wins. {clears} cleared and {many['lost']} lost says little about that",
+        *["NOT known: whether the party of a cleared run regrouped. This build doesn't record it"] * any(
+            full.counts and full.blind for full in here),
         f"NOT measured by anybody on this build: "
         + "; ".join(_not_measured(files, mine, here, dungeon, said["levels"].get("said") or [])),
         *(line + (f": {bars}, by the judge {by}; they are the build's last ones"

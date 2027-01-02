@@ -1,17 +1,21 @@
 """Whether a world of the build hung: a tick of more than 5 seconds counts like a crash of the server (PM, 2027-01-01).
 
 One that hung may end in order all the same, so nothing else asks about it (the restart test of 2027-01-01, 14:31). The
-core writes each tick of 100 ms and more into the realm's `Ticks.log` once it is over, and nothing of a shorter one. So
-silence there is no gap, but every world writes one of about half a second as it comes up: a world without that line has
-a log that nobody can go by.
+core writes each tick above 100 ms into the realm's `Ticks.log`, and nothing of a shorter one, so silence there is no
+gap. It writes it as the next one begins: a world's last tick and its shutdown are never in that log, and the page says
+so. As a world comes up it writes one as a rule, 119 to 947 ms long in the real ones. A world without that line may have
+been quicker, or its log lacks it, so it needs a `no_tick` line with a reason. A place of the log that isn't whole
+refuses if a world of the build may have run then, and is named if none did.
 
 A world that was killed in the middle of a hang leaves no line of it here. It didn't end in order, so it needs a `crash`
 line with its cause. Only the world that the newest restart test killed needs none: for that one the page says how long
-its output had been silent by then, and a person reads it.
+its logs had been silent by then, and a person reads it.
 
 The machine's guard holds a world while the owner plays, and then a tick lasts as long as the hold. That is no hang if
 no more than 5 seconds of it are left without the hold, and if the world's own process was held. A signed line names a
-copy of the guard's events. A hang needs a line of its own for each tick, with its cause."""
+copy of the guard's events. A hang needs a line of its own for each tick, with its cause.
+
+Only the simpler rule asks this so far. The sets' own rule doesn't yet."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -31,14 +35,18 @@ FIRST = timedelta(minutes=2)  # by then a world that came up has its first line;
 # is back under SLOW_S, for as long again.
 BEHIND_S, LONG_S, BACK_S = 60, 600, 120
 STAMP = rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) "
-TICK = re.compile(STAMP + rb"Update time diff: (\d+)ms with \d+ players online")
-REST = [re.compile(STAMP + line) for line in (
-    rb"Last \d+ diffs summary:", rb"\|- Mean: \d+ms", rb"\|- Median: \d+ms",
-    rb"\|- Percentiles \(95, 99, max\): \d+ms, \d+ms, \d+ms")]
-GOES_ON = {"suspend-late", "adopt", "void-not-written", "nothing-open", "not-resumed", "still-suspended"}
+# The five lines that the core writes of a tick, each whole only with its end.
+FORMS = [re.compile(STAMP + line + rb"\r?\n") for line in (
+    rb"Update time diff: (\d+)ms with \d+ players online", rb"Last \d+ diffs summary:", rb"\|- Mean: \d+ms",
+    rb"\|- Median: \d+ms", rb"\|- Percentiles \(95, 99, max\): \d+ms, \d+ms, \d+ms")]
+# What the guard writes while a hold goes on, and what it writes of one realm as that one's is over.
+DURING = ("void-not-written", "nothing-open", "still-suspended", "shutdown-put-off")
+OF_ONE = ("resume-to-stop", "shut-down", "stuck")
 WHY = ("signed only if it was shown that a setting which live has off causes it, or for one right behind a hold if the "
-       "PM's four conditions are met. The last two nobody can read here: that the hold itself is the cause was shown, "
-       "with the code that is busy then, and the owner has read how long and how often")
+       "PM's four conditions are met. The last two nobody can read here: it was measured again at a later long hold, "
+       "and the code that is busy in those seconds is named, so the hold itself is the cause; and the owner has read "
+       "on the page, before the go for this dungeon, how long it was and how often, and that their server is never "
+       "held")
 
 
 Seen = list[tuple[Path, list[worlds.World]]]  # the logs folder of a realm, and worlds of it
@@ -57,6 +65,19 @@ class Tick(NamedTuple):
         return self.end - timedelta(milliseconds=self.ms)
 
 
+class Gap(NamedTuple):
+    """A place where the log isn't whole. What it lacks there was written between the lines beside it."""
+    line: int
+    start: datetime
+    end: datetime
+
+    def __str__(self) -> str:
+        if self.start == self.end:
+            return f"{self.line}, at {self.start}"
+        start = "its beginning" if self.start == datetime.min else self.start
+        return f"{self.line}, between {start} and {'its end' if self.end == datetime.max else self.end}"
+
+
 class Hold(NamedTuple):
     start: datetime
     end: datetime
@@ -66,39 +87,63 @@ class Hold(NamedTuple):
         return (self.end - self.start).total_seconds()
 
 
-def ticks(data: bytes) -> list[Tick]:
-    """Every tick in the log. Raises for one that is cut or holds anything else: then nobody knows what it lacks."""
-    lines, found = data.replace(b"\r\n", b"\n").split(b"\n"), []
-    if lines.pop():
-        raise ValueError("its last line is cut")
-    forms = [TICK, *REST]
-    for n, line in enumerate(lines):
-        fits = forms[n % len(forms)].fullmatch(line)
-        if fits is None:
-            raise ValueError(f"line {n + 1} isn't the one that belongs there")
-        at = fits[1].decode()
-        if n % len(forms) == 0:
-            if found and at < found[-1].at:
-                raise ValueError(f"line {n + 1} is from before the line above it")
-            found.append(Tick(at, int(fits[2])))
-    if len(lines) % len(forms):
-        raise ValueError("its last entry is cut")
-    return found
+def _line(line: bytes) -> tuple[int, re.Match, datetime] | None:
+    """Which of the five it is, and its time; None for one that isn't whole."""
+    for n, form in enumerate(FORMS):
+        if fits := form.fullmatch(line):
+            try:
+                return n, fits, datetime.fromisoformat(fits[1].decode())
+            except ValueError:
+                return None
+    return None
+
+
+def ticks(data: bytes) -> tuple[list[Tick], list[Gap]]:
+    """Every tick in the log, and every place where it is cut, holds something else or goes back in time."""
+    lines, found, gaps = data.splitlines(keepends=True), [], []
+    at, due, torn = datetime.min, 0, None  # the last whole line's time, the form that comes next, the first torn line
+    for n, line in enumerate(lines, 1):
+        if (its := _line(line)) is None:
+            torn = torn or n
+            continue
+        form, fits, now = its
+        if torn or form != due or now < at:
+            gaps.append(Gap(torn or n, min(at, now), max(at, now)))
+        if form == 0:
+            found.append(Tick(fits[1].decode(), int(fits[2])))
+        at, due, torn = now, (form + 1) % len(FORMS), None
+    if torn or due:
+        gaps.append(Gap(torn or len(lines) + 1, at, datetime.max))
+    return found, gaps
+
+
+def _word(event: dict, realm: str) -> str:
+    """What this event says of a hold of the realm's world: it begins, goes on or is over. Or only that the guard never
+    wrote when it was over: nobody knows since when the world ran then. A word that isn't known here says no more."""
+    what = event["event"]
+    its = any(one["instance"] == realm and one["kind"] == "world" for one in event["procs"])
+    if what in ("suspend", "suspend-late") and its:
+        return "begins"
+    if what in DURING or what == "suspend-late" or what in ("adopt", "not-resumed") and its:
+        return "goes on"  # `not-resumed` names those that it couldn't wake
+    if what == "died":
+        return "is over" if its else "goes on"
+    if what in OF_ONE:
+        return "is over" if event.get("instance", realm) == realm else "goes on"
+    return "is over" if what in ("resume", "not-resumed") else "nobody knows"
 
 
 def holds(data: bytes, realm: str) -> list[Hold]:
     """From when to when the guard held this realm's world, by its own events. Raises for a file that isn't whole. A
-    hold is over at the first event that may have ended it; one without an end explains nothing."""
+    hold is over at the first event that may have ended it; one whose end was never written explains nothing."""
     found, since = [], None
     for line in data.decode("utf-8").splitlines():
         event = json.loads(line)
-        at, what = datetime.fromtimestamp(event["t"]), event["event"]
-        held = any(one["instance"] == realm and one["kind"] == "world" for one in event["procs"])
-        if what in ("suspend", "suspend-late") and held and since is None:
-            since = at
-        elif what not in GOES_ON and since is not None:
+        at, word = datetime.fromtimestamp(event["t"]), _word(event, realm)
+        if word == "is over" and since is not None:
             found.append(Hold(since, at))
-            since = None
+        if word != "goes on":
+            since = at if word == "begins" else None
     return found
 
 
@@ -126,9 +171,14 @@ def _after(tick: Tick, its: list[Tick], of: list[Hold], last: datetime) -> str:
     stays = until + timedelta(seconds=BACK_S)
     back = last >= stays and not any(other.start < stays and until < other.end and _own(other, of) > SLOW_S
                                      for other in its)
+    again = next((hold.start for hold in of if tick.end <= hold.start < until), None)
+    own = "" if again is None else (
+        f" of its own time (held again after {(again - tick.end).total_seconds():.0f} s, for "
+        f"{_held(tick.end, until, of):.0f} s" + ", and not back before that" * any(
+            other.start < again < other.end and _own(other, of) > SLOW_S for other in its) + ")")
     return (f", began {gap:.0f} s after a hold of {before[-1].length:.0f} s: within {BEHIND_S} s of one of "
             f"{LONG_S // 60} minutes or more: {'yes' if soon else 'NO'}; back under {SLOW_S:.0f} s within "
-            f"{BACK_S // 60} minutes, for {BACK_S // 60} more, and it ran on: {'yes' if back else 'NO'}")
+            f"{BACK_S // 60} minutes{own}, for {BACK_S // 60} more, and it ran on: {'yes' if back else 'NO'}")
 
 
 def _events(_path: Path, data: bytes) -> str | None:
@@ -149,47 +199,87 @@ def _named(files: Files, signed: Path, realm: str) -> list[Hold] | None:
     return None
 
 
+class Ran(NamedTuple):
+    """What the log has of one world."""
+    world: worlds.World
+    start: datetime
+    up: datetime
+    until: datetime  # when the next world of its realm began
+    ticks: list[Tick]
+    holds: list[Hold]
+    first: float | None  # the seconds of the line that it wrote as it came up, without what it was held for
+
+
+def _ran(world: worlds.World, began: list[str], log: list[Tick], held: list[Hold]) -> Ran:
+    start, _ = world.span
+    until = next((datetime.strptime(name, worlds.STAMP) for name in began if name > world.began), datetime.max)
+    its = [tick for tick in log if start <= tick.end < until]
+    of = [hold for hold in held if start <= hold.start < until]  # one before it held another world
+    up = start + timedelta(seconds=world.load)
+    first = next((_own(tick, of) for tick in its[:1] if (tick.end - up).total_seconds() - _held(
+        up, tick.end, of) <= FIRST.total_seconds()), None)
+    return Ran(world, start, up, until, its, of, first)
+
+
+def _silent(of: Ran, others: list[float], blind: bool) -> Need:
+    """What a person has to know of a world that came up and wrote no line then."""
+    took = (f"and the first line of the build's {len(others)} other worlds in that log says "
+            f"{min(others) * 1000:.0f} to {max(others) * 1000:.0f} ms" if others else
+            "and no other world of the build has a first line in that log")
+    hold = (f"; if the guard held it just then, a `{EVENTS}` line that names the guard's events shows it") * blind
+    return Need(f"{FILE} has no line of it within {FIRST.seconds // 60} minutes after it came up, so nobody can say "
+                f"whether it hung; it was up for {of.world.stood.total_seconds():.0f} s. The server writes down only "
+                f"what lasts more than 100 ms, {took}{hold}", reason="why it didn't hang")
+
+
 def check(files: Files, seen: Seen, signed: Path) -> Found:
     """Every long tick of these worlds."""
     found = Found([], {(EVENTS,): Need("the guard's own events, a copy, for the ticks in which it held the world",
                                        required=False, proves=_events)}, [])
-    slow, held, every = [], [], {(logs, world.file): world for logs, its in seen for world in its}
+    slow, held, torn, every = [], [], [], {(logs, world.file): world for logs, its in seen for world in its}
+    without = ""
     for logs in sorted({logs for logs, _ in every}):
         realm = logs.parent.name
         try:
-            log = ticks(files.read(logs / FILE))
-        except (OSError, ValueError) as error:
+            log, gaps = ticks(files.read(logs / FILE))
+        except OSError as error:
             found.bad.append(f"{realm}: whether a world of it hung can't be told from its {FILE} "
                              f"({type(error).__name__}: {error})")
             continue
-        named = _named(files, signed, realm)
+        if (named := _named(files, signed, realm)) is not None:
+            without = ", without what the guard held"
         began = sorted(name[1] for path in logs.glob("worldserver-*.out")
                        if (name := worlds.OUTPUT.fullmatch(path.name)))
-        for world in (world for (where, _), world in sorted(every.items()) if where == logs):
-            start, last = world.span
-            until = next((datetime.strptime(name, worlds.STAMP) for name in began if name > world.began), datetime.max)
-            its = [tick for tick in log if start <= tick.end < until]
-            of = [hold for hold in named or [] if start <= hold.start < until]  # one before it held another world
-            up = start + timedelta(seconds=world.load)
-            if world.up and not any((tick.end - up).total_seconds() - _held(up, tick.end, of) <= FIRST.total_seconds()
-                                    for tick in its[:1]):
-                found.bad.append(f"{world.file}: whether it hung can't be told: {FILE} has no line of it within "
-                                 f"{FIRST.seconds // 60} minutes after it came up, and every world writes one")
-            if many := sum(tick.ms > SLOW_S * 1000 for tick in its):
-                slow.append(f"{many} in {world.file}")
-            for tick in (tick for tick in its if tick.ms > HANG_S * 1000):
-                own = _own(tick, of)
+        its = [_ran(world, began, log, named or []) for (where, _), world in sorted(every.items()) if where == logs]
+        for gap in gaps:
+            ran = [of.world.file for of in its if gap.start < of.until and of.start <= gap.end]
+            found.bad.extend(f"{file}: whether it hung can't be told: {realm}'s {FILE} isn't whole at its line {gap}"
+                             for file in ran)
+            torn += [f"{realm}'s {FILE} isn't whole at its line {gap}: no world of this build ran then"] * (not ran)
+        for of in its:
+            file = of.world.file
+            if of.world.up and of.first is None:
+                if not any(tick.end < of.up for tick in log):
+                    found.bad.append(f"{file}: whether it hung can't be told: {FILE} has nothing from before it came "
+                                     "up, so it may be cut")
+                found.needs["no_tick", file] = _silent(of, [one.first for one in its if one.first is not None],
+                                                       named is None)
+            if many := sum(_own(tick, of.holds) > SLOW_S for tick in of.ticks):
+                slow.append(f"{many} in {file}")
+            for tick in (tick for tick in of.ticks if tick.ms > HANG_S * 1000):
+                own = _own(tick, of.holds)
                 if own <= HANG_S:
-                    held.append(f"{tick.at} {tick.ms / 1000:.0f} s")
+                    held.append(f"{tick.at} {tick.ms / 1000:.0f} s in {file}")
                     continue
                 part = f", {own:.0f} s of them its own and the rest held by the guard" * (tick.ms / 1000 - own >= 1)
                 blind = "" if named is not None else (
                     f"; no `{EVENTS}` line names the guard's events, so nobody can say here whether it held the world")
-                found.needs["hang", world.file, *tick.at.split(), f"{tick.ms}ms"] = Need(
-                    f"a tick of {tick.ms / 1000:.1f} s{part}{_after(tick, its, of, last)}{blind}; a hang counts like a "
-                    f"crash of the server; {WHY}", reason="the cause")
-    found.rests.append(f"ticks above {SLOW_S:.0f} s in the {len(every)} worlds of this build: "
+                found.needs["hang", file, *tick.at.split(), f"{tick.ms}ms"] = Need(
+                    f"a tick of {tick.ms / 1000:.1f} s{part}{_after(tick, of.ticks, of.holds, of.world.span[1])}"
+                    f"{blind}; a hang counts like a crash of the server; {WHY}", reason="the cause")
+    found.rests.append(f"ticks above {SLOW_S:.0f} s in the {len(every)} worlds of this build{without}: "
                        + (", ".join(slow) or "none"))
     if held:
         found.rests.append(f"ticks above {HANG_S:.0f} s that the guard's hold explains: {', '.join(held)}")
+    found.rests.extend([*torn, "NOT in that log: each world's last tick, and how long its shutdown took"])
     return found

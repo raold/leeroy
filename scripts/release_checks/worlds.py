@@ -24,7 +24,8 @@ TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
 WATCHED = re.compile(rf"watched from ({TIME}) to ({TIME}): (.+)")
 SOON = timedelta(minutes=10)  # a world begins by then if its start isn't held; in the real runs in 2 to 135 seconds
 CAUSE = ("signed only with a cause that was found and that lies outside the code that goes live: the PC restarted or "
-         "the world was killed on purpose; never for a crash of the server")
+         "the world was killed on purpose, and not because it hung, of which no log has a word; never for a crash of "
+         "the server")
 
 
 class World(NamedTuple):

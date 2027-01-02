@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 import re
 
-from . import worlds
+from . import hangs, worlds
 from .approvals import Files, Found, Need, Refused
 from .dungeons import BEFORE_ANY_BOSS
 
@@ -18,7 +18,10 @@ KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
 STEPS = "steps.txt"  # what the test wrote down as it went
-KILL = re.compile(r"(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*: the process is killed\b")
+KILL = re.compile(rf"(?m)^({worlds.TIME}) .*: the process is killed\b")
+STOP = re.compile(rf"({worlds.TIME}) (\S+) .*: (server shutdown \d+)")
+GONE = re.compile(rf"({worlds.TIME}) not running")
+CLEAR_LOG = "DungeonClear.log"  # what dungeon-clear writes as its groups play
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
        "twice, {way}, and whether a world was held: that time isn't taken off its 15 minutes")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -50,17 +53,56 @@ def _named(text: str, case: str) -> set[str]:
             for name in worlds.OUTPUT.finditer(line)}
 
 
+def _stops(files: Files, folder: Path) -> str:
+    """How long each world took from the order to stop until its process was gone. The core writes down neither the last
+    tick of a world nor its shutdown, so a hang there shows only here (PM, 2027-01-01)."""
+    head = "from the order to stop until the process was gone, by its"
+    try:
+        lines = files.read(folder / STEPS).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return f"NOT known is how long each world took {head} own record: it has no {STEPS}"
+    took, unknown = [], 0
+    for line, after in zip(lines, [*lines[1:], ""]):
+        if (stop := STOP.fullmatch(line)) is None:
+            continue
+        if gone := GONE.fullmatch(after):
+            seconds = (datetime.fromisoformat(gone[1]) - datetime.fromisoformat(stop[1])).total_seconds()
+            took.append(f"{stop[2]} {seconds:.0f} s after `{stop[3]}`")
+        else:
+            unknown += 1
+    return f"{head} {STEPS}: {', '.join(took) or 'none'}" + f"; NOT known for {unknown} more" * bool(unknown)
+
+
+def _signs(files: Files, realm: Path, name: str, at: datetime) -> list[tuple[datetime, str]]:
+    """When the world of this output last wrote something before it was killed, and where. dungeon-clear's log isn't one
+    of the files that have to stay the same: the next world writes on in it."""
+    found = [(datetime.fromtimestamp(int((realm / name).stat().st_mtime)), "its output")]
+    try:
+        ticks, _ = hangs.ticks(files.read(realm / hangs.FILE))
+        found += [(tick.end, hangs.FILE) for tick in ticks if tick.end <= at][-1:]
+    except OSError:
+        pass  # the hang check says so
+    try:
+        with open(realm / CLEAR_LOG, encoding="utf-8", errors="replace") as log:
+            last = max((line[:19] for line in log if re.match(worlds.TIME, line) and line[:19] <= str(at)), default="")
+        found += [(datetime.fromisoformat(last), CLEAR_LOG)] if last else []
+    except FileNotFoundError:
+        pass
+    return found
+
+
 def _silent(files: Files, folder: Path, realm: Path, text: str) -> str:
     """For how long the world that was killed on purpose had written nothing by then. If it hung, nothing else shows it,
     so a person gets the number to read (PM, 2027-01-01)."""
     try:
         [at] = KILL.findall(files.read(folder / STEPS).decode("utf-8", "replace"))
         [name] = _named(text, KILLED)
-        silent = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp() - int((realm / name).stat().st_mtime)
+        last, where = max(_signs(files, realm, name, datetime.fromisoformat(at)), key=lambda sign: sign[0])
     except (OSError, ValueError):
         return (f"NOT known is how long the killed world had been silent by then: that takes the one time of the kill "
                 f"in its {STEPS} and the one output in its {KILLED} line")
-    return f"killed on purpose at {at}, its output's last line {silent:.0f} s before"
+    silent = (datetime.fromisoformat(at) - last).total_seconds()
+    return f"killed on purpose at {at}, {silent:.0f} s after its last sign of life, in {where}"
 
 
 def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
@@ -156,7 +198,7 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
         if (newest / FILE).is_file():
             text = files.read(newest / FILE).decode("utf-8", "replace")
             found.rests.extend(f"restart test: {line.strip()}" for line in [
-                *text.splitlines(), _silent(files, newest, realm, text)] if line.strip())
+                *text.splitlines(), _stops(files, newest), _silent(files, newest, realm, text)] if line.strip())
         found.needs["restart",] = Need(_why(dungeon), file=FILE, proves=partial(
             _lacks, files, source, realm, newest, before))
         found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
