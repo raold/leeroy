@@ -865,6 +865,15 @@ class WorldTest(JudgedCase):
         (self.realm.logs / "worldserver-20261220_064000.out").unlink()
         self.refused(f"crash: no signed line for {THRONE} none ")
 
+    def test_a_boot_that_was_refused_had_no_world(self):
+        """As the first one of 20261224_135519-tjs-stim-3e7f985c."""
+        path = self.stim(THRONE)
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["native_logs"]["refused"] = {}
+        path.write_text(json.dumps(report), encoding="utf-8")
+        records.dated(path, began(THRONE) + timedelta(minutes=30))
+        self.goes_on()
+
     def test_an_older_kind_of_run_names_its_one_world_s_logs_alone(self):
         self.stim(THRONE, ends=(ENDED,), native_logs={"Server.log": "0" * 64, "Ticks.log": "1" * 64})
         self.goes_on()
@@ -997,12 +1006,41 @@ class WorldTest(JudgedCase):
         self.assertIn(self.free(f"{dump.name} (a crash without an output)"), self.goes_on())
         self.realm.dump(-8.78, "two.dmp")  # 15:13, when the run's own world was up
         self.goes_on()
+        self.realm.world(began(BEFORE) + timedelta(minutes=25), minutes=6)
+        records.dated(self.realm.dump(0, "three.dmp"), began(BEFORE) + timedelta(minutes=31, seconds=5))
+        self.goes_on()  # its last world crashed as it was stopped, after the report
+
+    def test_a_dump_is_the_world_s_that_was_up(self):
+        self.another(BEFORE)
+        first = self.realm.world(began(BEFORE) + timedelta(hours=7)).name
+        second = self.realm.world(began(BEFORE) + timedelta(hours=7, minutes=5, seconds=30)).name
+        records.dated(self.realm.dump(0), began(BEFORE) + timedelta(hours=7, minutes=5, seconds=50))
+        self.approvals = ["between 1 the older build, its own first lines say so"]
+        self.assertIn(self.free(f"{first} (in order)", f"{second} (CRASHED)"), self.goes_on())
+
+    def test_a_run_that_was_judged_anew_was_over_by_its_first_report(self):
+        run = self.another(BEFORE)
+        out = self.realm.world(began(BEFORE) + timedelta(hours=7), ">> ABORTED")
+        for name, hours in (("report.20261219_153000.json", 0.5), ("report.json", 8), ("state.json", 8)):
+            if name != "state.json":
+                (run / name).write_text((run / "state.json").read_text(encoding="utf-8"), encoding="utf-8")
+            records.dated(run / name, began(BEFORE) + timedelta(hours=hours))
+        self.refused(self.whose(1, out.name))
 
     def test_a_run_s_own_session_is_its_own_after_its_report_too(self):
         """As 20261223_083856-tott-sets-49ef6247 had one."""
         run = self.another(BEFORE, ends=(ENDED, CRASHED))
         (run / "report.json").write_text((run / "state.json").read_text(encoding="utf-8"), encoding="utf-8")
         records.dated(run / "report.json", began(BEFORE) + timedelta(minutes=17))
+        self.assertNotIn("no run claims", self.goes_on())
+        state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        held = began(BEFORE) + timedelta(minutes=40)  # a game held its start
+        state["sessions"].append(dict(state["sessions"][0], name="s3", native_logs={}, started_at=held.timestamp()))
+        state["runs"].append(dict(state["runs"][0], session="s3", record=dict(
+            instance=8, startedAtMs=int((held + timedelta(minutes=17)).timestamp()) * 1000)))
+        (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        records.dated(run / "state.json", held + timedelta(minutes=30))
+        self.realm.world(held + timedelta(minutes=15))
         self.assertNotIn("no run claims", self.goes_on())
         self.realm.world(began(BEFORE) + timedelta(hours=1), ">> ABORTED")
         self.refused("between: no signed line for 1 ")
@@ -1033,6 +1071,8 @@ class WorldTest(JudgedCase):
         self.assertIn(self.free(f"{out.name} (CRASHED)"), self.sign_between())
         out.unlink()
         self.assertIn(self.free(f"{dump.name} (a crash without an output)"), self.sign_between())
+        early = self.realm.world(began(BEFORE), ">> ABORTED")
+        self.refused(self.whose(2, early.name, dump.name))
         records.dated(report, began(SETS) + timedelta(hours=11))  # this build's run wasn't over
         self.approvals = []
         self.refused(against)
