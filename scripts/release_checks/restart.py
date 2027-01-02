@@ -4,7 +4,7 @@ It kills a world on purpose, and a world belongs to the last run's folder before
 kind, made before its first world starts, or that world would be one of the sets' or of Strand's (PM, 2026-12-31)."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 import re
@@ -17,6 +17,8 @@ CASES = ("R1", "R2", "R3", "R4")
 KILLED = "R3"  # the case whose world is killed
 STOOD, STARTS = timedelta(minutes=15), 4  # for how long a world stands after each start, and how many starts there are
 FILE = "restart.txt"
+STEPS = "steps.txt"  # what the test wrote down as it went
+KILL = re.compile(r"(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*: the process is killed\b")
 WHY = ("the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded "
        "twice, {way}, and whether a world was held: that time isn't taken off its 15 minutes")
 UNREAD = (OSError, ValueError, KeyError, TypeError, AttributeError)
@@ -42,13 +44,31 @@ def _cases(text: str) -> str | None:
     return None
 
 
+def _named(text: str, case: str) -> set[str]:
+    """The outputs in the line of this case."""
+    return {name[0] for line in text.splitlines() if line.startswith(f"{case} ")
+            for name in worlds.OUTPUT.finditer(line)}
+
+
+def _silent(files: Files, folder: Path, realm: Path, text: str) -> str:
+    """For how long the world that was killed on purpose had written nothing by then. If it hung, nothing else shows it,
+    so a person gets the number to read (PM, 2027-01-01)."""
+    try:
+        [at] = KILL.findall(files.read(folder / STEPS).decode("utf-8", "replace"))
+        [name] = _named(text, KILLED)
+        silent = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp() - int((realm / name).stat().st_mtime)
+    except (OSError, ValueError):
+        return (f"NOT known is how long the killed world had been silent by then: that takes the one time of the kill in "
+                f"its {STEPS} and the one output in its {KILLED} line")
+    return f"killed on purpose at {at}, its output's last line {silent:.0f} s before"
+
+
 def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     """What stands against its worlds: only the one that was killed didn't end in order, and one came up after it. Each
     case names its own, since an output that is gone may have been a crash. A world that nobody names came later. Each
     start of the test, all but the first world's, is watched for 15 minutes."""
     its = worlds.of(files, folder, realm)
-    named = {case: {name[0] for line in text.splitlines() if line.startswith(f"{case} ")
-                    for name in worlds.OUTPUT.finditer(line)} for case in CASES}
+    named = {case: _named(text, case) for case in CASES}
     said = named[KILLED]
     killed = [world for world in its if world.file in said]
     if len(killed) != 1 or not killed[0].up or killed[0].ended:
@@ -134,8 +154,9 @@ def since(files: Files, runs: Path, realm: Path, source, dungeon: str, stimuli: 
     if tests := [path for path in there if path.name[:15] > last]:
         *older, newest = tests
         if (newest / FILE).is_file():
-            found.rests.extend(f"restart test: {line.strip()}" for line in files.read(newest / FILE).decode(
-                "utf-8", "replace").splitlines() if line.strip())
+            text = files.read(newest / FILE).decode("utf-8", "replace")
+            found.rests.extend(f"restart test: {line.strip()}" for line in [
+                *text.splitlines(), _silent(files, newest, realm, text)] if line.strip())
         found.needs["restart",] = Need(_why(dungeon), file=FILE, proves=partial(
             _lacks, files, source, realm, newest, before))
         found.needs.update({("restart_run", path.name): Need(f"another restart test since {before}",
