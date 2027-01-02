@@ -99,6 +99,11 @@ class Checkout(unittest.TestCase):
         self.assertEqual(self.state(), before)
         file.write_bytes(kept)
 
+    def to_come(self, record):
+        """What a script after this one may write: another version, and the right sum over it."""
+        record["version"] = 3
+        record["sum"] = self.script.records.total(record)
+
     def release(self, name="modules/mod-leeroy/src/a.cpp", data=b"released\n"):
         self.put(self.root / name, data)
         self.git("commit", "-qm", "Released", "--", name)
@@ -469,7 +474,7 @@ class EditsTest(Checkout):
                              "another index": lambda record: record["files"][0].update(index="0"),
                              "no stash": lambda record: record.update(stash=None),
                              "the first version": lambda record: record.update(version=1),
-                             "a version to come": lambda record: record.update(version=3)}.items():
+                             "a version to come": self.to_come}.items():
             with self.subTest(what):
                 self.damaged(self.out / "edits.json", change, "no edits that can be read", "back")
         self.run_it("back")
@@ -1164,7 +1169,7 @@ def test_fine():
                 "another file's proof": lambda plan: plan["tests"]["mind"].update(passed=["tests/test_far.py"]),
                 "a known failure without its name": lambda plan: plan["tests"]["mind"].update(known=[{}]),
                 "no tests": lambda plan: plan.pop("tests"),
-                "a version to come": lambda plan: plan.update(version=3)}.items():
+                "a version to come": self.to_come}.items():
             with self.subTest(what):
                 self.damaged(self.plan / "merge.json", change, "no plan that can be read", "aside", "--merge",
                              self.plan)
