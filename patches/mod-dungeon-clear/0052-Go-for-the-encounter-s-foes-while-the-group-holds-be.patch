@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 05:54:18 -0500
+Subject: [PATCH] Go for the encounter's foes while the group holds beside them
+
+The Lorewalker's trial wakes two foes beside the group. They look for a target
+only when somebody moves, and the group holds its spot, so both sides waited
+until the run ended. A garrison step can now name its encounter's foes, and the
+leader goes for the nearest that can be attacked while nobody fights.
+---
+ .../Data/DungeonEventRegistry.cpp             | 10 +++
+ .../DungeonClear/Data/DungeonEventRegistry.h  | 31 +++++++
+ t/TestTempleOfTheJadeSerpentEvents.cpp        | 89 +++++++++++++++++++
+ 3 files changed, 130 insertions(+)
+
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+index 4f8f1433..7e6ad5b2 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
+@@ -348,6 +348,16 @@ EventBuilder& EventBuilder::WhileHolding(uint32 hookId)
+     return *this;
+ }
+ 
++EventBuilder& EventBuilder::EngageWhileHolding(std::vector<uint32> /*entries*/)
++{
++    return *this;
++}
++
++int32 PickHoldFoe(EventStep const& /*step*/, bool /*partyFights*/, std::vector<HoldFoe> const& /*foes*/)
++{
++    return -1;
++}
++
+ EventBuilder& EventBuilder::UseGO(uint32 goEntry, float searchRadius,
+                                   float x, float y, float z)
+ {
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
+index 2d43f761..693b4719 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h
+@@ -489,6 +489,11 @@ struct EventStep
+     // tell which is running is which cast member the curtain summons: Dorothee,
+     // Grandmother or Julianne. See EventStepGateEntries.
+     std::vector<uint32> orEntries;
++
++    // Garrison MoveTo only: the encounter's foes, which the leader goes for while
++    // the step holds and nobody of the party fights (see
++    // EventBuilder::EngageWhileHolding and PickHoldFoe).
++    std::vector<uint32> holdFoes;
+ };
+ 
+ // One bit per EncounterState value (InstanceScript.h: NOT_STARTED 0,
+@@ -514,6 +519,18 @@ inline BossStateGateVerdict DecideBossStateGate(uint32 state, uint32 clearMask,
+     return BossStateGateVerdict::Hold;
+ }
+ 
++// One creature near a garrison, as its leader sees it.
++struct HoldFoe
++{
++    uint32 entry{0};
++    bool   attackable{false};
++    float  distance{0.0f};
++};
++
++// Which of `foes` the leader of a garrison goes for now, or -1 for none. Pure: see
++// EventBuilder::EngageWhileHolding.
++int32 PickHoldFoe(EventStep const& step, bool partyFights, std::vector<HoldFoe> const& foes);
++
+ // Every creature entry an EventStep's spawn gate accepts: creatureEntry followed
+ // by orEntries, zeros dropped. Pure, so the any-of contract is unit-testable.
+ inline std::vector<uint32> EventStepGateEntries(EventStep const& step)
+@@ -924,6 +941,20 @@ public:
+     // the start hook from inside the hold closes that: it is a no-op while the
+     // encounter is live and re-fires the real trigger once it isn't.
+     EventBuilder& WhileHolding(uint32 hookId);
++    // While the PRECEDING garrison step holds and nobody of the party fights, the
++    // leader goes for the nearest creature of `entries` that can be attacked. Chain
++    // it right after the step it arms:
++    //   .MoveToHoldUntilBossState(x, y, z, r, SLOT, mask).EngageWhileHolding({FOE_A, FOE_B})
++    //
++    // For an encounter whose foes wake beside the party and then wait: an idle
++    // creature looks for a target only when it or the other one moves, and a
++    // garrison stands still. The Lorewalker's trial is the case it exists for: his
++    // two foes stood 24 and 28yd from the party, both sides waited, and the run
++    // ended ten minutes later with nobody hurt.
++    //
++    // Not a WhileHolding hook: a hook takes the tank's rest away from the camp (see
++    // DcObjectiveArriveAction), and it has no walk-in of its own.
++    EventBuilder& EngageWhileHolding(std::vector<uint32> entries);
+     EventBuilder& UseGO(uint32 goEntry, float searchRadius = 0.0f,
+                         float x = 0.0f, float y = 0.0f, float z = 0.0f);
+     // Skip the LAST-added UseGO's click when the map's InstanceScript already
+diff --git a/t/TestTempleOfTheJadeSerpentEvents.cpp b/t/TestTempleOfTheJadeSerpentEvents.cpp
+index 00539a9f..8e8bf8d8 100644
+--- a/t/TestTempleOfTheJadeSerpentEvents.cpp
++++ b/t/TestTempleOfTheJadeSerpentEvents.cpp
+@@ -374,6 +374,95 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
+         EXPECT_LE(Dist3d(hold.x, hold.y, hold.z, p.x, p.y, p.z) + 2.0f, hold.radius) << p.x << ", " << p.y;
+ }
+ 
++// The story's own foes. They wake beside the group and wait for it, so the group has to go for them itself: seed 102 of
++// the first played runs stood 24 to 30 yd from the trial's two for ten minutes, nobody hurt (2027-01-02).
++namespace
++{
++    constexpr std::uint32_t STRIFE = 59051;
++    constexpr std::uint32_t PERIL = 59726;
++    constexpr std::uint32_t SUN = 56915;            // five, rooted in the air
++    constexpr std::uint32_t SUNS_SHA = 58856;       // the Haunting Sha a dead sun lets out
++    constexpr std::uint32_t ZAO = 58826;
++    constexpr std::uint32_t OSONG = 56872;          // on the group's side, fights Peril
++
++    EventStep StoryHold()
++    {
++        std::vector<DungeonBossInfo> const route = Route();
++        DungeonEvent const* ev = route.size() > kScroll ? EventOf(route[kScroll]) : nullptr;
++        return ev && ev->steps.size() == 2 ? ev->steps[1] : EventStep{};
++    }
++}
++
++TEST(TempleOfTheJadeSerpentEvents, TheStoryHoldNamesItsFoesAndKeepsTheRest)
++{
++    EventStep const hold = StoryHold();
++    std::vector<std::uint32_t> foes(hold.holdFoes.begin(), hold.holdFoes.end());
++    std::sort(foes.begin(), foes.end());
++    std::vector<std::uint32_t> all = { STRIFE, PERIL, SUN, SUNS_SHA, ZAO };
++    std::sort(all.begin(), all.end());
++    EXPECT_EQ(foes, all);
++    EXPECT_EQ(hold.hookId, 0u) << "a hook on a garrison takes the tank's rest away";
++}
++
++TEST(TempleOfTheJadeSerpentEvents, TheTrialIsStartedFromWhereSeed102Stood)
++{
++    EXPECT_EQ(PickHoldFoe(StoryHold(), false, { { STRIFE, true, 27.9f }, { PERIL, true, 24.3f } }), 1);
++}
++
++// 21yd is their own sight at the group's level, and it opens only when somebody moves: a group that stands inside it
++// has to attack all the same.
++TEST(TempleOfTheJadeSerpentEvents, TheTrialIsStartedByAGroupThatStandsInsideTheirSight)
++{
++    EXPECT_EQ(PickHoldFoe(StoryHold(), false, { { STRIFE, true, 12.1f }, { PERIL, true, 12.6f } }), 0);
++    EXPECT_EQ(PickHoldFoe(StoryHold(), false, { { PERIL, true, 3.0f } }), 0);
++}
++
++TEST(TempleOfTheJadeSerpentEvents, AFoeThatCannotBeAttackedYetIsLeftAlone)
++{
++    EventStep const hold = StoryHold();
++    EXPECT_EQ(PickHoldFoe(hold, false, { { STRIFE, false, 12.1f }, { PERIL, false, 12.6f } }), -1);
++    EXPECT_EQ(PickHoldFoe(hold, false, { { ZAO, false, 11.0f }, { SUN, true, 22.5f } }), 1)
++        << "Zao is the group's friend until he turns";
++}
++
++// Somebody of the group fights already, a person who leads it for one: the fight is theirs, and nothing else is started.
++TEST(TempleOfTheJadeSerpentEvents, NothingIsStartedBesideAFight)
++{
++    EventStep const hold = StoryHold();
++    EXPECT_EQ(PickHoldFoe(hold, true, { { STRIFE, true, 5.0f }, { PERIL, true, 12.6f } }), -1);
++    EXPECT_EQ(PickHoldFoe(hold, false, { { STRIFE, true, 5.0f }, { PERIL, true, 12.6f } }), 0) << "the same without it";
++}
++
++TEST(TempleOfTheJadeSerpentEvents, OnlyTheStorysOwnFoesAreAttacked)
++{
++    EventStep const hold = StoryHold();
++    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { LOREWALKER, true, 5.0f }, { SCROLL, true, 6.0f } }), -1);
++    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { PERIL, true, 24.3f } }), 1);
++}
++
++// The suns are left to ranged damage dealers by playerbots' own rule (TjsRules::SunsRank), and nobody else starts them:
++// a group of melee stands below them for good. So the leader goes for each, whoever is in the group, the highest too.
++TEST(TempleOfTheJadeSerpentEvents, TheSunsAreStartedWithoutARangedDamageDealer)
++{
++    EventStep const hold = StoryHold();
++    std::vector<HoldFoe> suns = { { SUN, true, 26.7f }, { SUN, true, 21.8f }, { SUN, true, 22.3f },
++                                  { SUN, true, 18.7f }, { SUN, true, 22.6f } };
++    for (int const next : { 3, 1, 2, 4, 0 })
++    {
++        ASSERT_EQ(PickHoldFoe(hold, false, suns), next);
++        suns[next].attackable = false;  // dead
++    }
++    EXPECT_EQ(PickHoldFoe(hold, false, { { SUNS_SHA, true, 20.0f } }), 0);
++    EXPECT_EQ(PickHoldFoe(hold, false, { { ZAO, true, 11.0f } }), 0) << "he has turned";
++}
++
++TEST(TempleOfTheJadeSerpentEvents, AHoldWithoutFoesStartsNothing)
++{
++    EventStep hold;
++    hold.kind = EventStepKind::MoveTo;
++    EXPECT_EQ(PickHoldFoe(hold, false, { { STRIFE, true, 5.0f }, { 0, true, 1.0f } }), -1);
++}
++
+ // Liu comes at the courtyard's seventeenth death, three Minions and fourteen lesser sha: the event kills them all from
+ // the courtyard's middle and holds until she is in the world.
+ TEST(TempleOfTheJadeSerpentEvents, TheCourtyardBringsLiu)
+-- 
+2.56.0.windows.2
+
