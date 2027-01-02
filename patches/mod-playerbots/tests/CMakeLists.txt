@@ -279,6 +279,14 @@ extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position
 extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0125: Karsh's tank lets his armour run out from 9 stacks on.
+extract_method("${brc}/BRCTriggers.cpp" "Creature* KarshTankedBy(Player* bot)" BrcKarshTankedBy)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)"
+    BrcKarshTankPlan)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsKarsh(Player* bot)" BrcHoldsKarsh)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshTankMove(Player* bot, Position& to)" BrcKarshTankMove)
+add_executable(brc_karsh_wiring_test BrcKarshWiring.cpp)
+target_include_directories(brc_karsh_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
 # that takes a bot off one.
 extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
@@ -1139,6 +1147,7 @@ add_test(NAME brc_defenses_test COMMAND brc_defenses_test)
 add_test(NAME brc_defense_wiring_test COMMAND brc_defense_wiring_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_karsh_wiring_test COMMAND brc_karsh_wiring_test)
 add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
 add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)
 add_test(NAME brc_beauty_wiring_test COMMAND brc_beauty_wiring_test)

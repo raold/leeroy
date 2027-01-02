@@ -62,12 +62,16 @@ int main()
     check(!Reaches({ 4.0f, 5.0f }, { 2.9f, 5.0f }), "a way cut 1.1 yards short does not");
 
     // Karsh: the tank takes him into the lava until 5 stacks, and back in when under 5 s are left.
-    check(KarshStep(0, 0) == LavaStep::Enter, "enters at 0 stacks");
-    check(KarshStep(3, 16000) == LavaStep::Enter, "stays in while heating");
-    check(KarshStep(5, 17000) == LavaStep::Hold, "holds at 5 stacks");
-    check(KarshStep(5, 4999) == LavaStep::Enter, "enters again at 4,999 ms");
-    check(KarshStep(5, 5000) == LavaStep::Hold, "holds at 5,000 ms");
-    check(KarshStep(9, 4000) == LavaStep::Enter, "more stacks still need a refresh");
+    check(KarshStep(0, 0, false) == LavaStep::Enter, "enters at 0 stacks");
+    check(KarshStep(3, 16000, false) == LavaStep::Enter, "stays in while heating");
+    check(KarshStep(5, 17000, false) == LavaStep::Hold, "holds at 5 stacks");
+    check(KarshStep(5, 4999, false) == LavaStep::Enter, "enters again at 4,999 ms");
+    check(KarshStep(5, 5000, false) == LavaStep::Hold, "holds at 5,000 ms");
+    check(KarshStep(8, 4999, false) == LavaStep::Enter, "8 stacks still get a refresh");
+    // Patch 0125: from 9 stacks on the armour has to run out first. Heroic keeps the old rule.
+    check(KarshStep(9, 4999, false) == LavaStep::Hold, "9 stacks get none");
+    check(KarshStep(10, 1, false) == LavaStep::Hold, "nor do 10 in their last moment");
+    check(KarshStep(9, 4999, true) == LavaStep::Enter, "on heroic more stacks still get a refresh");
 
     // Into the lava: 2 yards past the middle away from him, then the middle, then 2 yards out turned 45 and 90 degrees
     // each way. Wherever the tank stands, he stops inside the 5 yards that heat his armour.
