@@ -550,7 +550,7 @@ class _Parsed:
         return p
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -654,7 +654,7 @@ class _Parsed:
             raise Malformed(f"dungeon-clear's hook 77 {what}")
         if damaged:
             raise Malformed("a hook line of dungeon-clear's that can't be read")
-        g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
+        g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE, ENTRIES)
         if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
             raise Malformed("not one opening line")
         if self.moved("corborus") is None:
@@ -810,8 +810,8 @@ class _Parsed:
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable. The done mask is read on
-        its own, so a bad field elsewhere never hides a non-clear."""
-        if self.run.crashed or self.run.manual:
+        its own, so a bad field elsewhere never hides a non-clear. Never True once the party regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         mask = self.done_mask()
         if mask is not None and mask != ALL_DONE:
@@ -872,7 +872,7 @@ class _Parsed:
 
 def cleared(run: Run) -> bool | None:
     """A clear as G2 and G3 count it: all four bosses done in the instance's boss states within the clear limit, never
-    a crashed or manual run; None when the record or the mech line is unusable."""
+    a crashed or manual run nor one whose party regrouped; None when the record or the mech line is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -1097,17 +1097,22 @@ def _stall_note(runs: list[_Parsed], hook: int) -> str:
     return "".join(f"; run {p.number}: stall=hook{hook}" for p in runs if hook in (stalls(p.run) or ()))
 
 
-def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "", out: _Parsed | None = None) -> Gate:
+def _every_run(name: str, runs: list[_Parsed], reading, label: str, closer: str, note: str = "",
+               out: _Parsed | None = None) -> Gate:
     """An every-run bar from a per-run reading (True, False, or None with its reason): a read run that fails it fails
-    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out."""
+    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out. So is
+    one whose party regrouped before the `closer` was dead, and LATE_NEED others have to be there."""
     if len(runs) != SET_84:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    got = [(p,) + reading(p) for p in runs if p is not out]
+    rest, left = g.before_regroup([p for p in runs if p is not out], closer, need=LATE_NEED)
+    got = [(p,) + reading(p) for p in rest]
     unread = [f"run {p.number}: {why}" for p, ok, why in got if ok is None]
     good = sum(1 for _, ok, _ in got if ok)
     bad = sum(1 for _, ok, _ in got if ok is False)
-    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note
-    return Gate(name, "fail" if bad else "no data" if unread else "pass", detail)
+    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note + "".join(
+        f"; {text}" for _, text in left)
+    short = any(ok is None for ok, _ in left)
+    return Gate(name, "fail" if bad else "no data" if unread or short else "pass", detail)
 
 
 def _millhouse(runs: list[_Parsed]) -> Gate:
@@ -1126,7 +1131,8 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
         missing = [why for ok, why in parts if ok is None]
         return (None, missing[0]) if missing else (True, "")
     return _every_run("C1", runs, reading, "Corborus's intro moved, Millhouse and formations 5403002 and 5403075 gone "
-                      f"within {GONE_MS // 1000} s, no party kill of the last group in", _stall_note(runs, 76))
+                      f"within {GONE_MS // 1000} s, no party kill of the last group in", "corborus",
+                      _stall_note(runs, 76))
 
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
@@ -1152,7 +1158,8 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
             id(p), f"{len(early)} runs ended before it, at most 1 is left out") + ")"
     out = early[0] if len(early) == 1 else None
     note = f", not run {out.number}, which ended before it" if out else ""
-    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", note + _stall_note(runs, 77), out)
+    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", "slabhide",
+                      note + _stall_note(runs, 77), out)
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1169,14 +1176,17 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
     fifth at once is the wipe, above 0 once in the build, and holding what dungeon-clear recorded."""
     if len(runs) != SET_84:
         return Gate("C4", "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    read = [p for p in runs if "mech" not in p.bad and _m(p, "fol_engaged") > 0]
+    rest, left = g.before_regroup(runs)
+    read = [p for p in rest if "mech" not in p.bad and _m(p, "fol_engaged") > 0]
     unread = [f"run {p.number}: {p.bad['mech']}" if "mech" in p.bad else f"run {p.number}: no follower engaged"
-              for p in runs if p not in read]
+              for p in rest if p not in read]
+    out = {id(p) for p in runs} - {id(p) for p in rest}  # of the ten, and none of the nine without a wipe
     deaths = [_m(p, "fol_deaths") for p in read]
-    median = (None, "median deaths in the pack's pull: needs every run") if unread else (
+    median = (None, "median deaths in the pack's pull: needs every run") if unread or not read else (
         statistics.median(deaths) <= FOLLOWER_DEATHS,
         f"median deaths in the pack's pull {statistics.median(deaths):g} (max {FOLLOWER_DEATHS})")
-    wipes = g.ratio(read, lambda p: _m(p, "fol_wipe") == 0, FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
+    wipes = g.ratio(read + [p for p in runs if id(p) in out], lambda p: id(p) not in out and _m(p, "fol_wipe") == 0,
+                    FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
     for p in read:
         try:
             if p.follower_deaths() > _m(p, "fol_deaths"):
@@ -1184,7 +1194,7 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
         except Malformed as why:
             unread.append(f"run {p.number}: {why}")
     parts = [g.shown(part, most, "fol_deaths") for part in (median, wipes)]
-    return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []), fail_first=True)
+    return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []) + left, fail_first=True)
 
 
 def _summons(runs: list[_Parsed], unread: list[_Parsed]):

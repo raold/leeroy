@@ -429,18 +429,63 @@ attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 
 ### A run whose party regrouped
 
-The PM's rule of 2026-12-24, in all five judges (`gates.after_regroups`). With dungeon-clear 0028 a party gives
+The PM's rule of 2026-12-24, in all five judges (`gates.after_regroups`). With dungeon-clear 0048 a party gives
 up raising its dead beside a boss and starts again at the entrance; its record holds when, and at which boss
 (`regroups`, from schema 15 on). From that second on nothing helps a bar: a kill is none of the needed ones and
-carries no median, and the clear is no clean one. A line that breaks a bar still fails it. So the bars are read
-twice, as if no run had regrouped and without what came after a regroup, and the worse verdict stands, so no fail
-becomes `no data`; what was left out is printed beside every bar that it changes. A kill left out was seen, so
-its lines aren't lost. A kill that the record doesn't time is late once the run regrouped. A record of schema 15
-without the field leaves the run unread, and an older one could not regroup. Such a run is never left out as one
+carries no median, and the clear is no clear, here and for the three full runs that the shorter release rule asks
+for (`cleared()`; PM, 2027-01-01). A line that breaks a bar still fails it. So the bars are read twice, as if no run
+had regrouped and without what came after a regroup, and the worse verdict stands, so no fail becomes `no data`;
+what was left out is printed beside every bar that it changes. A kill left out was seen, so its lines aren't lost. A
+kill that the record doesn't time is late once the run regrouped. A record leaves its run unread if it is of schema
+15 and lacks the field, if it lacks it and its schema is no number, or if it names a regroup at a creature that is
+no boss of the dungeon or more than 60 s after the run's end. Those 60 s (`CLOCKS_APART_S`; PM, 2027-01-01) are there
+because the run's length is the PC's clock and every time in the record adds up the world's ticks: two of 171 kept
+records have an event 3 and 5 s after their own end. Whether a kill is late doesn't hang on it, for kills and regroups
+lie on the same clock. One of an older schema could not regroup. A run that did is never left out as one
 that ended before the first boss, for a party regroups only at a boss. And a regroup at a boss says that the run
 got to him: without a line of his pull, the run is unread in his bars and in those of the bosses before him that
 it didn't kill (`gates.unsaid`). Blackrock's C1 reads a run with five kills after a regroup as it reads a clear
 over the time limit: its breaches count, it isn't one of the nine.
+
+**Numbers of the whole run** (PM, 2027-01-01; `gates.before_regroup`). Many bars read a number that the observer
+writes once, at the run's end, and nobody can tell what of it came after the regroup. For these:
+1. A number that can only grow (a count, a sum, a longest time) broke nothing before the regroup if it broke nothing
+   in the whole run. So the run breaks the bar by its whole number or not at all, and it never helps: it is none of
+   the good ones and shows nothing.
+2. Any other number (a share, an average, a median within the run, a minimum, "at least so much of the time") can
+   hide a bad first part behind a good second one. It leaves the run unread.
+3. In "at least N of ten" the run is one of the ten and not a good one. In a bar over every run it is left out like a
+   lost run, and the bar needs as many others as it does beside a lost run, never fewer: nine of set A's ten.
+4. If the boss whose death ends the count was killed before the regroup, the run counts as usual, but only with a
+   readable time for both.
+5. A run whose regroups are missing or can't be read is unread in all of these bars.
+6. The report names the run, with the time of the regroup, at each bar that left it out ("not read here, the party
+   regrouped: A3 at 1000 s").
+
+| Bars over numbers of the whole run | Ends with the death of | Kind |
+|---|---|---|
+| Blackrock C3 | Obsidius | one reading, at his first engage |
+| Blackrock C4, C5 | Corla; Corla and Karsh | grows |
+| Throne C1, C3 | nobody, the run's end | grows |
+| Throne C2, C5 | Ul'thok; Ghur'sha | grows |
+| Throne G7, the longest Enslave | Ghur'sha | grows up to 20 s; over that see below |
+| Jade Serpent C1 | Mari; Mari and the Lorewalker; the Sha | grows, or one reading |
+| Jade Serpent C2, C6, C8 | Liu; Mari; the Sha | grows |
+| Jade Serpent C5, a pull stuck in the bubble | Mari | grows |
+| Stonecore C1, C2 | Corborus; Slabhide | grows, or one reading |
+| Stonecore C4 | nobody, the run's end | grows; the median is one over the runs |
+| Vortex Pinnacle C1, C2, C10, and C7 at the run's end | nobody, the run's end | grows; C7's is one reading, at the end |
+| Vortex Pinnacle C3 | Altairus | grows |
+
+**One regrouped run can leave the Throne's G7, and so its whole set, without a verdict** (PM, 2027-01-01: rather that
+than a hidden Enslave that lasted too long). It takes three things at once: the party regrouped, Ghur'sha wasn't dead
+before it, and the run's longest Enslave lasted over 20,000 ms, within what its update interval allows. That interval
+is the longest one's alone, so a shorter Enslave with a smaller interval could have been over its own limit before the
+regroup, and nobody would see it. At 20,000 ms or less none can.
+
+Every other bar reads kills, pulls or single lines, each with its own place in the run. That a counter counts at all
+(gate rule H) may be shown by any run of the build, one that regrouped too: that says something of the observer and
+nothing of the party.
 
 ### One full run
 

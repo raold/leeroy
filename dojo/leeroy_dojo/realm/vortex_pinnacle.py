@@ -787,7 +787,7 @@ class _Parsed:
         return g.rows(self.run.lines, tag, schema, BOSSES)
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -971,8 +971,9 @@ class _Parsed:
         return lost
 
     def cleared(self) -> bool | None:
-        """True or False for a judged run, None when its record or its mech line is unusable."""
-        if self.run.crashed or self.run.manual:
+        """True or False for a judged run, None when its record or its mech line is unusable. Never True once the party
+        regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         mask = None if self.mask_suspect or self.run.no_lines is not None else self.raw_mask()
         if mask is not None and mask != ALL_DONE:
@@ -987,7 +988,7 @@ class _Parsed:
 
 def cleared(run: Run) -> bool | None:
     """A clear as G2 and G3 count it: all three bosses done in the instance's boss states within the clear limit, never
-    a crashed or manual run; None when the record or the mech line is unusable."""
+    a crashed or manual run nor one whose party regrouped; None when the record or the mech line is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -1147,7 +1148,7 @@ def _every(runs: list[_Parsed], reading, label: str):
 def _reached(a: list[_Parsed], there, label: str):
     """A run that never got as far as a bar reads is left out of it, so at least nine of set A's must have."""
     n = sum(1 for p in a if there(p))
-    return True if n >= REACHED_NEED else None, f"{label} in {n}/{len(a)} of set A (needs {REACHED_NEED})"
+    return True if n >= REACHED_NEED else None, f"{label} in {n}/{SET_84} of set A (needs {REACHED_NEED})"
 
 
 def _killed(a: list[_Parsed], bosses: tuple[str, ...] = BOSSES):
@@ -1159,6 +1160,15 @@ def _over_both(name: str, a: list[_Parsed], b: list[_Parsed], parts_of, reached)
     if _sizes(a, b):
         return Gate(name, "no data", _sizes(a, b))
     return g.gate(name, parts_of(a + b) + reached(a), fail_first=True)
+
+
+def _over_whole(name: str, a: list[_Parsed], b: list[_Parsed], parts_of, reached) -> Gate:
+    """The same over what the runs did in all of it, so without one whose party regrouped (gates.before_regroup). Nine
+    others of set A have to be there, whatever `reached` asks of them."""
+    if _sizes(a, b):
+        return Gate(name, "no data", _sizes(a, b))
+    (a, left), (b, more) = g.before_regroup(a, need=REACHED_NEED), g.before_regroup(b)
+    return g.gate(name, parts_of(a + b) + reached(a) + left + more, fail_first=True)
 
 
 def _three(fails: list[str], missing: list[str]):
@@ -1244,11 +1254,12 @@ def _gales(runs: list[_Parsed]) -> Gate:
         else:
             missing += [f"{k} below its floor" for k in ("gale_casts", "gale_quiets") if p.mech[k] < 1]
         return _three(fails, missing)
-    got = [(p,) + reading(p) for p in runs]
+    rest, left = g.before_regroup(runs, "altairus")
+    got = [(p,) + reading(p) for p in rest]
     good, unread = (sum(1 for _, ok, _ in got if ok is want) for want in (True, None))
     detail = (f"both gales crossed with nobody caught {good}/{len(runs)} (needs {ROW_NEED})"
               + "".join(f"; run {p.label}: {why}" for p, ok, why in got if not ok))
-    return g.gate("C3", [(_counted(good, unread, ROW_NEED), detail)])
+    return g.gate("C3", [(_counted(good, unread, ROW_NEED), detail), *left])
 
 
 def _kill_part(runs: list[_Parsed], boss: str, kinds: tuple[str, ...], fails_of, short_of, label: str,
@@ -1316,13 +1327,14 @@ def _trash(runs: list[_Parsed], stimuli: dict):
 
     rows, why = _stim(stimuli, "restart")
     due, made = (sum(r[name] for r in rows or ()) for name in ("late_due", "late_dead"))
-    late = made + sum(max(0, _late(p) or 0) for p in runs)
+    rest, left = g.before_regroup(runs)  # the end comes after every regroup
+    late = made + sum(max(0, _late(p) or 0) for p in rest)
     seen = f"{late} died after their boss, {made} of them in S5" + (f" ({why})" if why else "")
     return [_kill_part(runs, boss, ("back",), fails(boss),
                        lambda p, k=f"trash_dead_{boss}": [k] if p.mech[k] < 1 else [],
                        f"none of {boss}'s trash back after the done") for boss in BOSSES] + [
-        _every(runs, at_the_end, "none of it due back at the run's end"),
-        (False, f"{seen}, {due} due back") if due else (True if late else None, seen)]
+        _every(rest, at_the_end, "none of it due back at the run's end"),
+        (False, f"{seen}, {due} due back") if due else (True if late else None, seen), *left]
 
 
 def _air(runs: list[_Parsed]):
@@ -1356,6 +1368,7 @@ def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
     nine of set A's runs cross each leg."""
     if _sizes(a, b):
         return Gate("C10", "no data", _sizes(a, b))
+    (a, left), (b, more) = g.before_regroup(a), g.before_regroup(b)
     named = [p for p in a + b if p.fallbacks]
     try:
         turned = bool(_blocked(stimuli.get("followers", [])))
@@ -1386,9 +1399,10 @@ def _crossings(a: list[_Parsed], b: list[_Parsed], stimuli: dict) -> Gate:
              (len(named) <= FALLBACK_RUNS, f"{len(named)} runs with a fallback (max {FALLBACK_RUNS})"
               + "".join(f"; run {p.label}: {len(p.fallbacks)}" for p in named)),
              (True if both >= CROSSED_NEED else None,
-              f"a crossing on each leg in {both}/{len(a)} of set A (needs {CROSSED_NEED}), members across "
+              f"a crossing on each leg in {both}/{SET_84} of set A (needs {CROSSED_NEED}), members across "
               + _members(a + b, lambda w: w.crossed, "to")),
-             (True if turned else None, f"a slipstream turned somebody away: {'yes' if turned else 'never seen'}")]
+             (True if turned else None, f"a slipstream turned somebody away: {'yes' if turned else 'never seen'}"),
+             *left, *more]
     return g.gate("C10", parts, fail_first=True)
 
 
@@ -1537,8 +1551,8 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
             "G6": _set_gate("G6", a, ("encounter", "fight"), lambda r, _: g.not_trivial(r, BOSSES, TOUGH_NEED), False),
             "G7": _mechanics(a),
             "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(c), "G11": stim["G11"],
-            "C1": _over_both("C1", a, b, _legs, _stood),
-            "C2": _both(_over_both("C2", a, b, lambda runs: _catches(runs, stimuli), lambda _: []), stim["C2"]),
+            "C1": _over_whole("C1", a, b, _legs, _stood),
+            "C2": _both(_over_whole("C2", a, b, lambda runs: _catches(runs, stimuli), lambda _: []), stim["C2"]),
             "C3": _both(_gales(a), stim["C3"]), "C4": stim["C4"], "C5": _over_both("C5", a, b, _summons, _summons_read),
             "C6": _loot(a, b, items), "C7": _over_both("C7", a, b, lambda runs: _trash(runs, stimuli), _killed),
             "C8": _over_both("C8", a, b, _air, lambda runs: _killed(runs, ("altairus",))),

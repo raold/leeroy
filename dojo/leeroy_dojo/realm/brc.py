@@ -294,7 +294,7 @@ class _Parsed:
         return p
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -343,8 +343,8 @@ class _Parsed:
         self.flats = _rows(self.run.lines, "dojo_brc_flat", FLAT)
 
     def cleared(self) -> bool | None:
-        """True or False for a judged run, None when its record is unusable."""
-        if self.run.crashed or self.run.manual:
+        """True or False for a judged run, None when its record is unusable. Never True once the party regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         if "record" in self.bad:
             return None
@@ -354,7 +354,7 @@ class _Parsed:
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before the
         first boss: the pools' lines, which open a run, and the mech line whole, every count of a fight 0, and no line
         but those of the way to him."""
-        g.met_no_boss(self.run, BEHIND_ROMOGG, 0)
+        g.met_no_boss(self.run, BEHIND_ROMOGG, 0, ENTRIES)
         if "pool" in self.bad or len(self.pools) != POOL_COUNT:
             raise Malformed(f"not its {POOL_COUNT} pool lines")
         if "mech" in self.bad:
@@ -614,8 +614,8 @@ def xp_lines(runs: list[Run], cap: int) -> tuple[list[str], str]:
 
 
 def cleared(run: Run) -> bool | None:
-    """A clear as G2 and G3 count it: all five bosses within the clear limit, never a crashed or manual run; None when
-    the record is unusable."""
+    """A clear as G2 and G3 count it: all five bosses within the clear limit, never a crashed or manual run nor one
+    whose party regrouped; None when the record is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -675,6 +675,7 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
         released(rs)])
 
     def wardens(rs, unread):
+        rs, left = g.before_regroup(rs, "obsidius")
         read, torn, shown, missing = [], [], [], []
         for p in rs:
             dead, traced = m(p, "wardens_dead_at_engage"), p.traced("obsidius")
@@ -696,10 +697,13 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
         return [_reached(len(read), "Obsidius reached in {}", missing),
                 _every(read + shown, lambda dead: dead >= 7, "seven wardens dead before Obsidius",
                        unread + len(torn) - len(shown)),
-                *((None, why) for why in torn)]
+                *((None, why) for why in torn), *left]
     gates["C3"] = _late_gate("C3", runs, ("encounter", "mech"), wardens)
 
     def beams(rs, unread):
+        everyone = rs
+        rs, out = g.before_regroup(rs, "corla")
+
         def longest(field):
             return max((m(p, field) for p in rs), default=0)
         left = [p for p in rs if m(p, "beam_left")]
@@ -707,7 +711,8 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
                  SHARED if p.plans_shared() else g.TORN)
                 for p in rs if not m(p, "beam_left") and (p.left_a_post() or p.plans_shared() or p.torn)]
         slow = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") > UNBEAMED_S)
-        idle = sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") <= UNBEAMED_S and not m(p, "post_turns"))
+        idle = len(everyone) - len(rs) + sum(1 for p in rs if m(p, "zealot_unbeamed_s_max") <= UNBEAMED_S
+                                             and not m(p, "post_turns"))
         instant = sum(1 for p in left if not m(p, "beam_return_s_max"))  # it rounds up: 0 means that nobody read it
         back, detail = _every([p for p in rs if m(p, "beam_return_s_max")],
                               lambda p: m(p, "beam_return_s_max") <= BEAM_BACK_MS // 1000, "back in a beam within 20 s",
@@ -719,12 +724,13 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
                 *((None, f"run {n}: {why}") for n, why in torn),
                 (back, detail),
                 g.shown((False if slow > SLOW_RUNS else None if slow + idle + unread > SLOW_RUNS else True,
-                         f"a zealot unbeamed over {UNBEAMED_S} s in {slow}/{len(rs)} runs (max {SLOW_RUNS}), "
+                         f"a zealot unbeamed over {UNBEAMED_S} s in {slow}/{len(everyone)} runs (max {SLOW_RUNS}), "
                          f"{idle} more without a post turn"), most, "zealot_unbeamed_s_max"),
                 (True, f"left at 70 from a post {sum(m(p, 'beam_left') for p in rs)}, longest "
                        f"{longest('beam_return_s_max')} s; others {sum(m(p, 'beam_left_other') for p in rs)}, longest "
                        f"{longest('beam_return_other_s_max')} s"),
-                (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in rs)), (True, _late_returns(rs))]
+                (True, "post turns a run " + " ".join(str(m(p, "post_turns")) for p in everyone)),
+                (True, _late_returns(everyone)), *out]
     gates["C4"] = _late_gate("C4", runs, ("mech",), beams)
 
     def flicker(rs):
@@ -736,12 +742,13 @@ def _checklist(runs: list[_Parsed], most: dict, both: list[_Parsed], told: dict 
         for i, p in enumerate(rs, 1):
             if any(m(p, k) is None for k in ("flicker_max_10s", "beam_plans", "karsh_plans")):
                 return [(None, f"run {i}: a second instance was open, so its plans are nobody's")]
-        heard = [p for p in rs if {"corla", "karsh"} <= p.engaged and m(p, "beam_plans") and m(p, "karsh_plans")]
+        rest, left = g.before_regroup(rs, "corla", "karsh")
+        heard = [p for p in rest if {"corla", "karsh"} <= p.engaged and m(p, "beam_plans") and m(p, "karsh_plans")]
         return [(True if len(heard) >= READ_82 else None,
                  f"{len(heard)}/{len(rs)} runs fought Corla and Karsh with plans heard from both (needs {READ_82})"),
                 (True, f"at most 3 Go/Stuck changes in 10 s {len(rs)}/{len(rs)}"),
                 *([] if told else [(None, "no whole dojo_brc_romogg line of this build has run_bots and stuck_bots above "
-                                          "0")])]
+                                          "0")]), *left]
     gates["C5"] = _set_gate("C5", runs, ("mech",), flicker)
     if not most.get("flicker_max_10s"):
         gates["C5"].detail += f"; {NOT_COUNTED}" + (f"; {ACCEPTED}" if gates["C5"].verdict == "pass" else "")
