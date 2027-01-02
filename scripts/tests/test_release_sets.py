@@ -683,6 +683,7 @@ class StimulusTest(JudgedCase):
             path.write_text(kept, encoding="utf-8")
 
 
+BEFORE, TESTED = records.BEFORE, records.TESTED
 FULL_RUN, ELSEWHERE = "20261220_070000-brc-full-99999999", "20261220_070000-tott-tries-x-1234abcd"
 
 
@@ -804,8 +805,94 @@ class WorldTest(JudgedCase):
         (run / "state.json").write_text("{", encoding="utf-8")
         self.refused(f"{ELSEWHERE}/state.json: it can't be read whole")
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
-        (run / "progress.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
-        self.assertIn(f"{ELSEWHERE} is another build's, and its state.json can't be read", self.goes_on())
+        for name in ("progress.json", "live-report.json", "rounds-report.json", "control-report.json"):
+            with self.subTest(name=name):
+                (run / name).write_text(json.dumps(dict(source=other)), encoding="utf-8")
+                self.assertIn(f"{ELSEWHERE} is another build's, and its state.json can't be read", self.goes_on())
+                (run / name).unlink()
+
+    def test_a_world_of_any_run_whose_output_is_gone_needs_its_line(self):
+        """Nobody knows how it ended any more."""
+        for folder in (FULL_RUN, ELSEWHERE):
+            with self.subTest(folder=folder):
+                self.setUp()
+                self.sessions(folder)
+                (self.realm.logs / "worldserver-20261220_070100.out").unlink()
+                self.refused(f"crash: no signed line for {folder}/s1 none [(]{folder}: s1: no output of its world is "
+                             "there; signed only with a cause")
+                self.approvals = [f"crash {folder}/s1 none somebody cleaned up the disk"]
+                self.goes_on()
+                (self.runs / folder / "s1" / "Server.log").write_text(CRASHED, encoding="utf-8")
+                self.refused(f"{folder}: its s1/Server.log is another one than it kept")
+
+    def test_a_run_whose_state_lacks_its_sessions_refuses(self):
+        """It may have gone on beside later runs."""
+        path = self.sessions(ELSEWHERE) / "state.json"
+        whole = json.loads(path.read_text(encoding="utf-8"))
+        for name in ("runs", "sessions"):
+            with self.subTest(name=name):
+                path.write_text(json.dumps({key: of for key, of in whole.items() if key != name}), encoding="utf-8")
+                self.refused(f"{ELSEWHERE}: its worlds can't be read [(]KeyError: '{name}'[)]")
+
+    def test_a_dump_in_the_time_of_an_empty_folder_refuses(self):
+        """Nothing in it says whose run it was, so it may be this build's."""
+        (self.runs / "20261220_173000-brc-something").mkdir()
+        self.goes_on()
+        dump = self.realm.dump(17.6)
+        self.refused(f"20261220_173000-brc-something: the server crashed, and .* lifts that: {re.escape(dump.name)}")
+
+    def test_another_build_s_restart_test_is_known_by_its_server(self):
+        """A run's record has to name that server beside another commit, and none beside this one: the same commit can
+        be built twice, and its servers have two hashes (PM, 2027-01-02)."""
+        crashed = f"{TESTED}: the server crashed, and no signed line lifts that"
+        self.tested(TESTED, ">> ABORTED")
+        self.refused(crashed)  # nobody knows this server
+        self.another(BEFORE, worldserver_sha256="9" * 64)
+        self.goes_on()
+        for build in (self.source["worldserver_sha256"], "8" * 64, None, ["9" * 64]):
+            with self.subTest(build=build):
+                self.tested(TESTED, ">> ABORTED", build=build)
+                self.refused(crashed)
+        self.tested(TESTED, ">> ABORTED")
+        self.sessions(ELSEWHERE, source=dict(self.source, worldserver_sha256="9" * 64))
+        self.refused(crashed)  # this build's too
+
+    def test_one_that_names_no_server_is_nobody_s(self):
+        self.tested(TESTED, ">> ABORTED", build=None)
+        self.another(BEFORE, worldserver_sha256=None)
+        self.refused(f"{TESTED}: the server crashed, and no signed line lifts that")
+
+    def test_a_folder_that_is_taken_for_another_build_s_is_named(self):
+        """It names no build, and a run of another one came after it, which may be a restart test."""
+        lost = "20261219_170000-brc-something"
+        (self.runs / lost).mkdir()
+        (self.runs / lost / "state.json").write_text("{", encoding="utf-8")
+        self.another(BEFORE, worldserver_sha256="9" * 64)
+        self.refused(f"{lost}/state.json: it can't be read whole")
+        self.tested("20261219_200000-tjs-restart")
+        self.assertIn(f"{lost} names no build that can be read, and it is taken for another one's: a run of that came "
+                      "after it and before this build's first. Nobody asked how its worlds ended\n", self.goes_on())
+
+    def test_a_world_between_two_builds_is_named_and_needs_a_line_if_it_crashed(self):
+        """Somebody started it without a run's folder, and it may have been either build's (PM, 2027-01-02)."""
+        said = f"worlds after {BEFORE}, another build's last run, and before this build's first: no record says whose"
+        self.another(BEFORE, ends=(CRASHED,))
+        self.assertNotIn("no record says whose", self.goes_on())  # the run's own
+        late = began(BEFORE) + timedelta(hours=7)
+        self.realm.world(late + timedelta(hours=1))
+        for end, dump, how in ((ENDED, None, ""), (CRASHED, None, "did not end in order"),
+                               (">> ABORTED", None, "crashed"), (ENDED, -1.95, "crashed")):
+            with self.subTest(end=end[-20:], dump=dump):
+                self.approvals = []
+                out = self.realm.world(late, end)
+                if dump:
+                    self.realm.dump(dump)
+                if how:
+                    self.refused(f"crash: no signed line for {out.name} {sha(out)} [(]a world that {how} after "
+                                 f"{BEFORE}, .*; signed only if it was another build's[)]")
+                    self.approvals = [f"crash {out.name} {sha(out)} the older build, its own first lines say so"]
+                self.assertIn(f"{said}: 2: {out.name}{f' ({how})' * bool(how)}, worldserver-20261219_230000.out\n",
+                              self.goes_on())
 
     def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
         self.realm.server.unlink()

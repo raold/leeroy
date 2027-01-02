@@ -202,6 +202,7 @@ class Realm:
         return folder
 
 
+BEFORE, TESTED = "20261219_150000-brc-control-77777777", "20261220_173000-tjs-restart"  # another build's
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
 LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"} | {"restart-prep": []}  # xp: from S5
@@ -352,6 +353,24 @@ class JudgedCase(unittest.TestCase):
             source=source or self.source, sessions=ran, faults=[], inflight=None,
             runs=[dict(set="corla-human", session="s1", seed=61, plan="tp-1", record=dict(
                 instance=7, startedAtMs=int(ran[0]["started_at"] + 90) * 1000))])), encoding="utf-8")
+        return run
+
+    def another(self, folder, ends=(ENDED,), **more):
+        """A run of another build, with more in its source, and its state as old as it."""
+        source = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40), **more)
+        run = self.sessions(folder, ends, source=source)
+        dated(run / "state.json", began(folder) + timedelta(minutes=30))
+        return run
+
+    def tested(self, folder, end=ENDED, build="9" * 64):
+        """What another dungeon's restart test leaves: a world, and a report that names its server and no commit."""
+        run = self.runs / folder
+        run.mkdir(exist_ok=True)
+        (run / "report.json").write_text(json.dumps(dict(
+            kind="dojo-tjs-restart", format=1, build=build, sets=None, end="passed", proof=[], worlds=[])),
+            encoding="utf-8")
+        dated(run / "report.json", began(folder) + timedelta(minutes=30))
+        self.realm.world(began(folder) + timedelta(minutes=5), end)
         return run
 
     def restarted(self, hour=18, ends=(ENDED, ENDED, CRASHED, ENDED, ENDED), up=()):

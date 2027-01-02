@@ -1048,6 +1048,33 @@ class EvidenceTest(SimpleCase):
         (self.runs / "runs by hand" / "state.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
         self.goes_on()
 
+    def test_another_build_s_restart_test_is_known_by_its_server(self):
+        """As by the rule for passed sets, which has the cases."""
+        crashed = f"{records.TESTED}: the server crashed, and no signed line lifts that"
+        self.tested(records.TESTED, ">> ABORTED")
+        self.refused(crashed)
+        self.another(records.BEFORE, worldserver_sha256="9" * 64)
+        self.goes_on()
+        self.tested(records.TESTED, ">> ABORTED", build="8" * 64)
+        self.refused(crashed)
+
+    def test_what_lies_between_two_builds_is_named(self):
+        lost = "20261219_120000-brc-something"
+        (self.runs / lost).mkdir()
+        self.another(records.BEFORE)
+        out = self.realm.world(began(records.BEFORE) + timedelta(hours=7), ">> ABORTED")
+        self.refused(f"crash: no signed line for {out.name} {sha(out)} [(]a world that crashed after {records.BEFORE}")
+        self.approvals.append(f"crash {out.name} {sha(out)} the older build, its own first lines say so")
+        said = self.goes_on()
+        self.assertIn(f"{lost} names no build that can be read, and it is taken for another one's", said)
+        self.assertIn(f"before this build's first: no record says whose: 1: {out.name} (crashed)\n", said)
+
+    def test_a_run_whose_state_lacks_its_sessions_refuses(self):
+        path = self.sessions("20261220_173000-tott-tries-x-1234abcd") / "state.json"
+        self.goes_on()
+        path.write_text(json.dumps(dict(source=self.source, runs=[])), encoding="utf-8")
+        self.refused("20261220_173000-tott-tries-x-1234abcd: its worlds can't be read [(]KeyError: 'sessions'[)]")
+
     def test_the_worlds_are_counted_and_the_killed_one_is_named(self):
         said = self.goes_on()
         self.assertRegex(said, r"worlds of this build: \d+, in \d+ run folders; not in order: "
