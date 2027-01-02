@@ -377,6 +377,20 @@ class FullRunTest(SimpleCase):
                 self.assertRegex(said, f"  lost {SETS} A 19 tp-19-3: {text}")
                 self.approvals = []
 
+    def test_one_whose_party_regrouped_is_none_of_the_three(self):
+        """PM, 2027-01-01. It is named, and needs a line like any other that wasn't won."""
+        again = good.run()
+        again.record.update(schema=15, regroups=[dict(t=60, entry=39665)])
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, again))
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 1800 s")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the party regrouped at Rom'ogg"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  lost {SETS} A 19 tp-19-3: 5 of 5 bosses dead in 1800 s", said)
+        self.full(SETS, ("A", 17, good.run()), ("A", 19, again))
+        self.approvals = [f"lost_run {SETS} tp-19-2 the party regrouped at Rom'ogg"]
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
         why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
