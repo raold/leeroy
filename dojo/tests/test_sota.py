@@ -1060,10 +1060,10 @@ class RunPlanTest(unittest.TestCase):
         self.assertEqual(plan_names(size=7, matches=1, ab_baseline=False, switch_off=False, led=False),
                          ["sa-normal-1", "sa-negative"])
 
-    def test_the_readme_lists_what_each_of_its_commands_plans(self):
-        """#593 review r2, N5: the README's probe command is a probe-only run, and each of its three commands names
+    def test_the_page_on_raids_lists_what_each_of_its_commands_plans(self):
+        """#593 review r2, N5: the probe command in docs/raids.md is a probe-only run, and each of its three commands names
         the cases the CLI plans for it."""
-        text = re.sub(r"\s+", " ", (REPO / "dojo" / "README.md").read_text(encoding="utf-8"))
+        text = re.sub(r"\s+", " ", (REPO / "dojo" / "docs" / "raids.md").read_text(encoding="utf-8"))
         found = re.findall(r"the (probe|smoke|receipts) `([^`]+)` \(([^)]*)\)", text)
         self.assertEqual([name for name, _, _ in found], ["probe", "smoke", "receipts"])
         parser = argparse.ArgumentParser()

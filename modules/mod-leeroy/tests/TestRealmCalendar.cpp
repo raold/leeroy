@@ -374,9 +374,16 @@ LEEROY_TEST(RealmCalendar_OverflowRotatesNewerInvitesIntoRealObservation)
 
 LEEROY_TEST(RealmCalendar_PacketContractIsExactToEachInstalledEnabledBoundary)
 {
-    std::array<std::string_view, 5> supported = {"PlayerbotsServerScript", "DungeonClearQueueFillProposalScript",
-        "leeroy_realm_speech_receipt", "LeeroyRealmPvpPackets", "LeeroyRealmLfgReceiptPackets"};
+    // All that listen to sent packets on a server with every installed module.
+    std::array<std::string_view, 6> supported = {"PlayerbotsServerScript", "DungeonClearQueueFillProposalScript",
+        "leeroy_realm_speech_receipt", "LeeroyRealmPvpPackets", "LeeroyRealmLfgReceiptPackets",
+        "AutopilotServerScript"};
+    static_assert(supported.size() < kCalendarPacketProviders);
     CHECK(CalendarPacketHooksSupported(CalendarPacketBoundary::Sent, supported));
+    std::array<std::string_view, supported.size() + 1> another;
+    for (std::size_t i = 0; i < supported.size(); ++i) another[i] = supported[i];
+    another.back() = "AnotherModulesServerScript"; // Within the limit, and still nobody has read it.
+    CHECK(!CalendarPacketHooksSupported(CalendarPacketBoundary::Sent, another));
     CHECK(CalendarPacketHooksSupported(CalendarPacketBoundary::CanSend, {}));
     CHECK(!CalendarPacketHooksSupported(CalendarPacketBoundary::CanSend, supported));
     CHECK(CalendarPacketHooksSupported(CalendarPacketBoundary::Sent, {}));
