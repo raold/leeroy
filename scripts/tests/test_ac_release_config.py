@@ -250,6 +250,14 @@ class ConfigTest(Judged):
         with self.assertRaisesRegex(self.config.Refused, "mod_dungeon_clear.conf was edited since"):
             self.config.ready(self.root, self.out)
 
+    def test_a_way_back_asks_nothing_of_configs_that_were_never_written(self):
+        self.run_config("plan")
+        self.put(self.clear, "newer\n")
+        self.refused("edited since", "write")
+        self.config.ready(self.root, self.out, back=True)
+        with self.assertRaisesRegex(self.config.Refused, "mod_dungeon_clear.conf was edited since"):
+            self.config.ready(self.root, self.out)
+
     def test_a_missing_config_or_a_damaged_copy_refuses(self):
         self.run_config("plan")
         copy = next(path for path in (self.out / "config").iterdir() if b"\nLeeroy.BridgeToken" in path.read_bytes())
