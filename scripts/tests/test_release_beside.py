@@ -572,12 +572,35 @@ class RestartTest(BesideCase):
                 self.lacks("restart", "R[1-4] passed")
 
     def test_the_page_says_how_long_the_killed_world_was_silent(self):
-        """One that hung just then leaves nothing else behind. Only the number: what it means a person says."""
-        for minutes, silent in ((18, 8), (17, 68)):
-            with self.subTest(silent=silent):
-                self.stood(2, minutes)
-                self.assertIn("restart test: killed on purpose at 2026-12-20 18:59:08, its output's last line "
-                              f"{silent} s before\n", self.goes_on())
+        """One that hung just then leaves nothing else behind. Only the number: what it means a person says. The newest
+        of its logs counts, since its output may be silent for a while (the world of 2026-12-31, 18:54)."""
+        def said(silent, where):
+            self.assertIn(f"restart test: killed on purpose at 2026-12-20 18:59:08, {silent} s after its last sign of "
+                          f"life, in {where}\n", self.goes_on())
+        said(8, "its output")
+        self.stood(2, 17.5)
+        said(38, "its output")
+        self.realm.tick("18:58:40", 120)
+        self.realm.tick("18:59:09", 120)  # from after the kill
+        said(28, "Ticks.log")
+        (self.realm.logs / "DungeonClear.log").write_text(
+            "2026-12-20 18:12:00 a run before it\n2026-12-20 18:59:06 a run in it\n2026-12-20 19:12:00 one after it\n",
+            encoding="utf-8")
+        said(2, "DungeonClear.log")
+
+    def test_the_page_says_how_long_each_world_took_to_stop(self):
+        """Its last tick and its shutdown are in no log of the core's, so a hang there shows only here."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text, head = steps.read_text(encoding="utf-8"), ("restart test: from the order to stop until the process was "
+                                                         "gone, by its steps.txt: ")
+        took = ["w{} {} s after `server shutdown 30`".format(*of) for of in ((1, 33), (2, 33), (4, 33), (5, 33))]
+        self.assertIn(f"{head}{', '.join(took)}\n", self.goes_on())
+        steps.write_text(text.replace("18:39:00 not running", "18:40:10 not running"), encoding="utf-8")
+        self.assertIn(f"{head}{', '.join(took).replace('w2 33', 'w2 103')}\n", self.goes_on())
+        steps.write_text(text.replace("2026-12-20 18:39:00 not running\n", ""), encoding="utf-8")
+        self.assertIn(f"{head}{', '.join(took[:1] + took[2:])}; NOT known for 1 more\n", self.goes_on())
+        steps.unlink()
+        self.assertIn(f"{head}none\n", self.goes_on())
 
     def test_it_says_so_if_the_time_of_the_kill_is_nowhere(self):
         steps = self.beside_file["restart"].with_name("steps.txt")
