@@ -3,8 +3,8 @@
 
 `rehearse` does it in scratch clones and notes what came of it, `import` does the same on the branch and only if it is
 the same, and `undo` takes it back. Both refuse native code on live that the judged build doesn't have: no set has
-played it. ac-release.sh itself stays as it is: it gets a merge that the import already holds, skips it, and goes on
-because patches are missing. Each command says what it will do, and the way back, before it does it."""
+played it. ac-release.sh gets a merge that the import already holds, skips it, and goes on because patches are missing,
+or because `--build` tells it to. Each command says what it will do, and the way back, before it does it."""
 from __future__ import annotations
 
 import argparse
