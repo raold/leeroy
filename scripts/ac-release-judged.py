@@ -30,7 +30,7 @@ import traceback
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from release_checks import boot, gate, live, machine as machines, running  # noqa: E402
+from release_checks import boot, gate, live, machine as machines, parts, running  # noqa: E402
 from release_checks.approvals import again, Refused  # noqa: E402
 from release_checks.rows import Rows  # noqa: E402
 from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, in_place, state  # noqa: E402
@@ -57,6 +57,7 @@ FIELDS = frozenset((30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628))
 TRIES, APART_S = 3, 5  # a scanner or a crash reporter holds a server's file for a moment
 NOTHING = "none needed: it changes nothing"
 SQL = "modules/mod-leeroy/data/sql/"
+HELD = "ac-release-rows.installer"  # in the mind's data: what each installer of rows has open while it runs
 RECOVERY = re.compile(r"Plan: stop services; snapshot .*/(pre-release-\d{8}-\d{6}-\d+)\.db;")
 
 
@@ -94,6 +95,7 @@ class Release:
         self.root, self.notes, self.log = machine.root, Notes(self.out / "phases.json"), self.out / "release.log"
         self.map_id = machine.rows["map_id"]
         self.unnoted = ""  # why nobody noted the server that runs, for the end
+        self.installers = subprocess.run
 
     # what every step may need
 
@@ -111,8 +113,25 @@ class Release:
         except FAILURES as error:  # the script runs all the same, and a way back mustn't end over a note
             print(f"  the notes can't say which script runs ({type(error).__name__})")
 
+    def _installer(self, argv: list[str], **how) -> subprocess.CompletedProcess:
+        with parts.holding(self.machine.data / HELD) as file:
+            return self.installers(argv, **{**how, "stdin": file})
+
     def alone(self) -> None:
-        """No script of an earlier run still works on live. Only ac-release.sh has a lock that would say so."""
+        """Nothing that an earlier run started still works on live: no script of it, and no installer of any release."""
+        self._no_script()
+        try:
+            still = parts.is_open(held := self.machine.data / HELD)
+        except OSError as error:
+            raise Refused([f"whether an installer of an earlier run still runs can't be said ({type(error).__name__}), "
+                           "and nothing was changed"]) from error
+        if still:
+            raise Refused([f"{held} is still open. An installer that an earlier run started may have it, and may still "
+                           "write; or a program that looks through every file. Nothing was changed: the same command "
+                           "in a moment, and once that python.exe has ended if it says this again"])
+
+    def _no_script(self) -> None:
+        """Only ac-release.sh has a lock that would say so."""
         if not self.notes.holds("script") or not (script := self.notes.kept("script")):
             return
         what, pid, since = script
@@ -151,7 +170,7 @@ class Release:
     def _rows(self) -> Rows:
         named = self.machine.rows
         return Rows(Path(named["installer"]), named["map"], named["creatures"], self.notes.kept("judged")["sql"],
-                    self.out / "rows")
+                    self.out / "rows", self._installer)
 
     def _stopped(self) -> None:
         """Live's two servers and its mind are down."""
@@ -641,8 +660,8 @@ def _run(command: str, release: Release) -> None:
     steps, notes = release.steps(), release.notes
     if command == "after":
         return release.after()
+    release.alone()
     if command == "back":
-        release.alone()
         release.newest()
         release.config_fits()
         now = release.machine.servers()

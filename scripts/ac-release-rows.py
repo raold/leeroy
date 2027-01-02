@@ -20,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -42,7 +41,6 @@ config, native = judged.config, judged.native
 BUSY = (*gate.COMPILERS, "msbuild.exe", "link.exe", "worldserver.exe", "wow.exe")
 WORLD = f"{proof.WORLD}.sql"
 TABLES, RECORDS = "tables-before.sql", "records-now"  # both in the release's folder
-HELD = "ac-release-rows.installer"  # in the mind's data: what each installer has open while it runs
 DOWN = ("client", "machine", "locks")  # the gate's signs that count while no server runs: nobody plays then
 
 
@@ -58,29 +56,12 @@ class Release(judged.Release):
 
     def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
         super().__init__(machine, out, args, wait)
-        self.installers, self.live = subprocess.run, machine.binaries / "Data"
+        self.live = machine.binaries / "Data"
         self.staged = [Path(part["data"]) for part in machine.rows["parts"] if part["data"]]
 
     def _rows(self) -> parts.Parts:
         sql = self.notes.kept("judged")["sql"] if self.notes.holds("judged") else None
         return parts.Parts(self.machine.rows["parts"], sql, self.out / "rows", self._installer)
-
-    def _installer(self, argv: list[str], **how) -> subprocess.CompletedProcess:
-        with parts.holding(self.machine.data / HELD) as file:
-            return self.installers(argv, **{**how, "stdin": file})
-
-    def alone(self) -> None:
-        """An installer of any release without a build counts: each of them writes into live's world."""
-        super().alone()
-        try:
-            still = parts.is_open(held := self.machine.data / HELD)
-        except OSError as error:
-            raise Refused([f"whether an installer of an earlier run still runs can't be said ({type(error).__name__}), "
-                           "and nothing was changed"]) from error
-        if still:
-            raise Refused([f"{held} is still open. An installer that an earlier run started may have it, and may still "
-                           "write; or a program that looks through every file. Nothing was changed: the same command "
-                           "in a moment, and once that python.exe has ended if it says this again"])
 
     def command(self, name: str, out: Path) -> str:
         return judged._line(sys.executable, SCRIPTS / "ac-release-rows.py", name,
