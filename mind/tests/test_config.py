@@ -3,6 +3,7 @@ import tomllib
 
 import pytest
 
+from leeroy_mind import config
 from leeroy_mind.__main__ import main
 from leeroy_mind.config import DEFAULT_TOML, ConfigError, load_config, write_default_config
 
@@ -144,6 +145,32 @@ def test_the_raidplay_table_is_read_by_its_own_module_without_a_warning(tmp_path
     p.write_text("[raidplay]\nrespond = true\n", encoding="utf-8")
     load_config(p)
     assert "unknown section" not in caplog.text
+
+
+SWITCHES = [(section, key) for section in ("talk", "romance")
+            for key, (_, want) in config._RULES[section].items() if want == "a boolean"]
+
+
+@pytest.mark.parametrize("section, key", SWITCHES)
+def test_a_switch_that_is_no_boolean_is_off_and_says_so_once(tmp_path, caplog, monkeypatch, section, key):
+    """Each login reads mind.toml again: one line for a value, which is named by its key and never shown."""
+    monkeypatch.setattr(config, "_WARNED", set())
+    p = tmp_path / "m.toml"
+    p.write_text(f'[{section}]\n{key} = "PRIVATE_VALUE"\n', encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        for _ in range(2):
+            assert getattr(getattr(load_config(p), section), key) is False
+    assert caplog.messages == [f"{section}_{key}_invalid key={key} want=a boolean default=false"]
+
+
+def test_switches_of_the_same_name_in_two_tables_each_say_so(tmp_path, caplog, monkeypatch):
+    assert {("talk", "realism"), ("romance", "realism")} <= set(SWITCHES)
+    monkeypatch.setattr(config, "_WARNED", set())
+    p = tmp_path / "m.toml"
+    p.write_text("[talk]\nrealism = 1\n[romance]\nrealism = 1\n", encoding="utf-8")
+    with caplog.at_level("WARNING"):
+        load_config(p)
+    assert sorted(m.split()[0] for m in caplog.messages) == ["romance_realism_invalid", "talk_realism_invalid"]
 
 
 def test_episodes_switch(tmp_path, caplog):

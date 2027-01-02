@@ -68,12 +68,11 @@ network. The default fetch still downloads only the existing models. FLUX weight
 adapter are pinned by revision and checked like SDXL. The initial download is large: it fetches
 the original weights, then quantizes the transformer and T5 encoder to NF4 during loading.
 It requires a CUDA GPU with BF16 support and the pinned bitsandbytes extra, and uses model CPU
-offload plus VAE slicing/tiling. Measured load time, peak VRAM and identity quality must be
-checked on the intended hardware before release; unit tests do not establish those results.
+offload plus VAE slicing/tiling. Check load time, peak VRAM and identity quality on the
+intended hardware first; the unit tests do not establish them.
 
-After deploying both packages, add `backend = "flux1-dev"` inside the existing `[selfies]`
-table and restart the mind. Remove that key or set `"realvisxl"` to switch back; old images
-and picks remain. Worker startup and render waits are bounded at 600 seconds for FLUX only.
+To use it, add `backend = "flux1-dev"` inside the existing `[selfies]` table and restart the
+mind. Remove that key or set `"realvisxl"` to switch back; old images and picks remain. Worker startup and render waits are bounded at 600 seconds for FLUX only.
 Fresh-photo requests also get a 600-second total work budget, including drain, load, renders
 and judging; SDXL keeps 180 seconds. Login, voice and GPU pause still interrupt immediately,
 and worker teardown finishes before the live chat model reloads.
@@ -92,10 +91,8 @@ appearance and clothing phrases are never silently truncated. The protocol's CFG
 FLUX's native distilled guidance. Its default is 3.5 when the backend is selected in TOML
 without an explicit `guidance`; an existing value is preserved, so set `guidance = 3.5`
 when switching a table that already sets it. Smoke/detail commands default to 3.5 too.
-Negative prompts use a separate true CFG of 1.5 (1 when native guidance is 1). Reusing SDXL's
-5.0 as true CFG in addition to native guidance severely clipped colours and sometimes produced
-a colour blob in the initial GPU test. The corrected setting was compared at the same prompt
-and seed. SDXL parameter rankings need a fresh visual assessment on FLUX.
+Negative prompts use a separate true CFG of 1.5 (1 when native guidance is 1); never reuse
+SDXL's 5.0 there, which clips colours badly. SDXL parameter rankings say nothing about FLUX.
 
 FLUX.1-dev and the adapter use the FLUX.1-dev non-commercial license; the CLIP ViT-L/14
 encoder uses MIT. See the [model card](https://huggingface.co/black-forest-labs/FLUX.1-dev)
@@ -118,8 +115,8 @@ Existing image checks, negative guidance and required prompt budgets still apply
 The mind selects the adapter with `[selfies] lora` and `lora_scale`
 ([guide](../mind/leeroy_mind/selfies/README.md#local-flux-lora)); neither is set by default. The
 option changes no cast settings, stored images or selections. Compare fixed seeds and identical
-prompts before choosing a LoRA or strength for regular use. No migration or native rebuild is
-needed; omit the options to use the previous rendering behavior.
+prompts before choosing a LoRA or strength for regular use. Without the options rendering is
+as it is without a LoRA.
 
 ## Worker protocol
 
@@ -144,17 +141,23 @@ free it) without loading anything twice. The end of stdin ends it at once, mid-r
 `worker --identity` also loads the adapter (a missing adapter file refuses ready with `model`)
 and says `identity: true` in its ready line; it renders requests that carry an `identity`
 reference (a square crop of a JPEG and a scale; the embeds of the last 8 references, each a file
-version and crop, are kept) and, since 2026-11-14, requests without one too (a blank reference at
-scale 0, which adds nothing), so one worker serves a night's profile sets with and without a
+version and crop, are kept) and requests without one too (a blank reference at scale 0, which
+adds nothing), so one worker serves a night's profile sets with and without a
 face; a worker without the adapter answers `identity_unavailable` to a reference.
-The reference face (`face.py`): with the `yunet` pin fetched (`fetch-models --only yunet`, YuNet
+
+### The reference face
+
+`face.py`: with the `yunet` pin fetched (`fetch-models --only yunet`, YuNet
 from OpenCV Zoo, MIT, about 230 KB; needs `opencv-python-headless` from the `gpu` extra) the
 worker finds the face in the reference and cuts a square of 1.8 times its longer side around it,
 preferring a face inside the mind's square, then evens out the crop's colour cast (gray world),
 so a nightclub's purple light does not tint every new scene. Not fetched, no OpenCV, no face
 found or any detector error: the mind's square is cut as it is. `doctor` notes `yunet` as not
 fetched without failing.
-The photo critic (`critic.py`, the mind's `[selfies] critic`): a `critic` request (`id`, `op:
+
+### The photo critic
+
+`critic.py`, for the mind's `[selfies] critic`: a `critic` request (`id`, `op:
 "critic"`, an absolute JPEG `path`, optionally her reference `ref` with its square `crop`) is
 answered by any worker, `--embed-only` too, with numbers and codes only: `faces` (YuNet), `hands`
 and per hand its landmark confidence, `fingers` (fingertips that stand apart from every other tip:
@@ -167,22 +170,18 @@ detector and hand landmarker, OpenCV Zoo's ONNX exports, Apache-2.0, about 4 MB 
 `cv2.dnn`; `fetch-models --only palm,handpose`); not fetched, `doctor` notes them and the critic
 reports hands `unavailable`. The `mediapipe` package was not used: it would install
 `opencv-contrib-python` beside the pinned `opencv-python-headless`. The landmarker always draws
-five fingers, so these are measurements, not verdicts: against the labelled snap-anatomy sheet
-of 2026-11-16 they caught none of its subtle defects; they are there for the gross ones, a
-second face or a third hand. `pytest -m engines tests/test_critic_sheet.py` with
+five fingers, so these are measurements, not verdicts: they miss subtle defects and are there
+for the gross ones, a second face or a third hand. `pytest -m engines tests/test_critic_sheet.py` with
 `LEEROY_CRITIC_SHEET` pointing at that sheet prints their precision and recall.
-**The mind's vision judge is a placeholder; the identity cosine is the useful signal.** On the same
-sheet (9 defective images: merged fingers around a mug, a shoe without a leg, a stray forearm, one
-drifting eye) no judge tried reached a usable call, on the CPU (2026-11-16; the GPU was the live
-mind's): `qwen2.5vl:7b` (the default) flagged 0 of 9 and graded all 72 images 3, with the counting
-prompt too (1 of 9); `gemma3:27b` flagged 0 of 9 on the schema and 1 of 9 counting, and only its
-grade carried signal (overall 2 or less: 6 of 9 defects, but also 5 of 9 clean images, so about
-35 false flags across the sheet's 63 clean ones); `mistral-small3.2:24b` flagged 0 of 9 and graded
-everything 3. The cosine to her reference separates her from the other members (her own min 0.73,
-mean 0.83; others max 0.74, mean 0.46), so best-of-N ranks seeds mostly by her likeness. Swap
-`[selfies] critic_model` when a better local vision model arrives; measure it on the sheet first.
-The detailer (`detail.py`, the mind's `[selfies] detailer` and `detailer_hands`; both on by
-default): SDXL draws a small face or hand with too few pixels (crossed eyes, six fingers), so a
+
+**The mind's vision judge is a placeholder; the identity cosine is the useful signal.** None of
+the three local vision models tried on that sheet (2026-11-16) called its defects usefully, while
+the cosine to her reference tells her from the other members, so best-of-N ranks seeds mostly by
+her likeness. Before changing `[selfies] critic_model`, measure the new model on the sheet.
+
+### The detailer
+
+`detail.py`, for the mind's `[selfies] detailer` and `detailer_hands` (both on by default): SDXL draws a small face or hand with too few pixels (crossed eyes, six fingers), so a
 render request may ask for a second pass over its image with `detail_faces` and `detail_hands`
 (booleans), and optionally `detail_face_denoise` (default 0.35) and `detail_hand_denoise` (0.40),
 each 0.1-0.7, `detail_size` (768, 896 or 1024, default 1024), `detail_face_max` (0.05-0.5,
@@ -227,6 +226,9 @@ identity adapter) and prints one JSON line with the fields above, `nsfw_in`, `ns
 `peak_gib`; an input the gate flags gets no pass. `--boxes` only finds and prints the crops (and
 the faces' ranks) on the CPU and writes nothing. `smoke --detail` renders the smoke image with
 both passes.
+
+### Embeddings, guild grids and captions
+
 `worker --embed-only` loads only the already fetched IP-Adapter image encoder,
 with local files only. It uses the CPU if the VRAM floor is unavailable, and
 falls back to the CPU after a GPU allocation failure. An `embed` request has

@@ -17,7 +17,8 @@ Leaving the conversation stops playback. Hide photos does not hide voice notes.
 
 ## Operator notes
 
-Add to `mind.toml`, then restart the mind and console:
+The feature is on by default. Its settings in `mind.toml`, with their defaults (restart the
+mind and console after a change):
 
 ```toml
 [voice_notes]
@@ -28,21 +29,19 @@ guild_day = 12
 max_words = 40
 ```
 
-The feature defaults on. An invalid table means off. Allowed ranges are share 0–0.5,
+An invalid table means off. Allowed ranges are share 0–0.5,
 member cap 0–10, guild cap 0–50 and word limit 5–60. The caps use the local calendar day,
 share the existing `server:day:<date>` record, and fail closed if its counters are malformed.
 The attachment and its counters commit with the message, including concurrent sends.
 
-For this release, restart **voice, mind and console together**: both wire copies add
-`render`, `rendered`, `transcribe` and `transcript` (20 message types, 11 to voice and 9 to
-mind). `Status.render` independently reports offline rendering readiness; `Status.ok`
+The wire messages are `render`, `rendered`, `transcribe` and `transcript`, in both copies of the
+protocol. `Status.render` independently reports offline rendering readiness; `Status.ok`
 continues to describe room audio. New readers accept an old status without `render`, which
 defaults false. An old voice service cannot handle the new requests: the mind asks only a
 service that reports `render`, so with an old one members' lines go out as typed text at once.
 His notes still need the new service to be transcribed.
 
 Migration **0040_discord_voice.sql** adds the six-column `discord_voice` attachment table.
-No worldserver rebuild is needed. This feature never enables itself or changes live config.
 
 **Audio is retained indefinitely.** Nothing deletes rendered notes, failed-render temporary
 files, uploaded recordings, unposted staged files, or files for deleted messages. Uploads

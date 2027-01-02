@@ -24,7 +24,7 @@ It prints `sandbox: http://127.0.0.1:N` once the mind is up and has been greeted
 Ctrl+C or `POST /stop` stops it. `--online` starts with him in game (else he is out of the game
 and only DMs are possible until `POST /login`). `--reuse` runs on the snapshot already in `OUT`
 instead of copying the live data again: the way to replay a conversation on the same state with
-different code. library.db (about 1.6 GB) is copied once per `OUT`; `--fresh-library` copies it
+different code. library.db (the game library, large) is copied once per `OUT`; `--fresh-library` copies it
 again.
 
 `--fast` waits out no reading delay and no typing time: each line goes out as soon as the model
@@ -140,7 +140,7 @@ there itself (with its own settings over QUIET) and starts `sandbox --lab --reus
 
 ## The GPU
 
-The sandbox uses the GPU through the shared Ollama: the live model (Orion) that the live mind
+The sandbox uses the GPU through the shared Ollama: the live model that the live mind
 keeps loaded, with the same requests and context size, so nothing is reloaded or unloaded, and
 the embedding model, which the live mind pins too. Its requests queue beside the live mind's in
 Ollama's four slots, so a busy sandbox can slow the live guild's answers a little. If the copy

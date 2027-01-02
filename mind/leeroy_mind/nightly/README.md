@@ -1,4 +1,68 @@
-# GPU admission and requested photos
+# The night
+
+The night is the mind's work while the owner is away: it extracts memories, lets the members live
+a little off screen, moves moods and relationships, and evaluates itself once a week. It starts
+once the owner has been offline for 10 minutes, nobody holds a live lease (an offline raid, say) and
+the time since the last night's window ends is at least six hours. The times and every other
+limit are fields of `NightlySettings` (`settings.py`), with a comment where one needs it.
+
+## The stages, in order
+
+"reflection" is the large model that writes the night, "live" the chat model. Stages marked "none"
+use no model. The arbiter swaps models only where two stages differ.
+
+| Stage | Model | What it does |
+|---|---|---|
+| `snapshot` | none | Copies `mind.db` to `snapshots/mind-night-<stamp>.db`, in a thread, before anything is written. If it fails, so does the night |
+| `threads` | live | Turns each closed conversation into memories |
+| `confide` | reflection | Reads confidential whispers again: what was said in confidence, and what it does to her trust |
+| `knows` | none | Who knows what: how each member learned it, who overheard it, and reminders |
+| `nudges` | none | Applies the day's pending relationship changes, within the night's cap |
+| `tier0` | none | Small gains between members who spent time in the same place |
+| `enrich` | reflection | Gives members without an appearance one, a share a night |
+| `reflect` | reflection | Each member thinks about the day: beliefs, insights, what replaces an older belief |
+| `life` | reflection | One invented but grounded beat of her own life per member |
+| `wowlife` | reflection | The slow pull between the game and the rest of her life: hours and talk, never a real absence |
+| `mentors` | none | Once a week: pairs of a veteran and a newer player |
+| `encounters` | reflection | Off-screen scenes between members |
+| `attraction` | none | Attraction toward the owner, from what was really said and done, with a slow decay |
+| `romance` | none | Moves each romance up to planning, and only on nights after he played |
+| `arc` | reflection | The romance from planning on: plans, the weekend and what comes after |
+| `jealousy` | none | Rivalry between members that somebody could really have seen |
+| `human_world` | reflection | Follows the owner's life as he told it, and what each member has learned he likes |
+| `language` | reflection | The guild's own words, jokes and nicknames: born, spread, faded |
+| `mood` | none | Each member's mood and her private feelings |
+| `notes` | reflection | Rewrites the relationship notes of the pairs that moved most |
+| `stories` | reflection | The guild's public stories, and retelling them |
+| `critic` | reflection | Checks members' lines against their cards, for the owner's review only |
+| `forget` | reflection | Once a week: folds small memories into larger ones |
+| `regress` | none | Once a week: lets relationships drift back a little |
+| `eval` | none | The weekly evaluation, on Sunday's night, and on later nights while it is incomplete. It asks its own questions of a scratch copy of the database, with the live model |
+
+Other packages put stages of their own in between with `NightRunner.add_stage` (photos, culture,
+learning, the Realm, day plans and more): each one's `attach.py` or `night.py` says after which
+stage. Table `night_stage` holds what each run's stages did.
+
+## What stops a night, and what happens then
+
+- **His login, an offline raid or the mind's own stop** cancels the run. A unit of work is one
+  transaction together with its receipt, so what is committed stays, and the next run goes on with the
+  first unit that isn't. This costs no attempt. An unfinished night is resumed first, as long as it
+  is one of the last two; an older one is given up.
+- **A unit that fails** is counted in `night_run.error`, and the night goes on.
+- **A stage that raises**, or a reflection model that isn't there, fails the night. It is tried again
+  an hour later, three times at most.
+- **A night that stalls again and again without committing anything** is marked failed
+  (`nightly_stalled`), not run again.
+- **Too little time before 06:00** cuts optional work in a fixed order (`budget.py`). The budget is set
+  before the first stage, from what each stage has measured.
+- **An image stage** needs the whole GPU. If a live lease refuses it, tonight's images end
+  (`nightly_image_refused`), and the night itself doesn't fail.
+
+`python -m leeroy_mind nightly --data-dir "$D" status` shows the last nights; `run`, `ledger`, `undo`,
+`enrich` and `veto` are its other commands.
+
+## GPU admission and requested photos
 
 The arbiter keeps live leases in event order and serializes model administration under one
 lock. Ordinary nightly image stages still require no live leases. Requested-photo borrowing
@@ -41,13 +105,12 @@ time to copied deadlines. The credit covers safe cleanup/reload as well as the b
 image work, and does not extend unrelated queue waits. The off path attaches no borrow gate
 or credit tokens and keeps the ordinary deadline behavior.
 
-# Slang and `lexicon clean-junk`
+## Slang and `lexicon clean-junk`
 
 The `slang` stage (`vocab.py`) promotes a word that three public speakers used within 14 days
-of its first public use. The first night read the whole history at once, so every word then
-looked new, and ordinary words ("you", "now", "the") became slang: each adopter got a
-"Picked up 'X' from Y." memory, and the guard's gag ration then rewrote any draft holding the
-word. A word is now slang only when `vocab.junk_reason` finds none of:
+of its first public use. Newness alone is not enough: on a first night over a whole history every word
+looks new, and an ordinary word as slang makes the guard ration it. So a word is slang only when
+`vocab.junk_reason` finds none of:
 
 - `common`: an everyday word (`talk/everyday.py`): about 45,000 English words from SCOWL
   levels 10 to 40, capitalised ones lowercased (weekdays, months, holidays, nationalities, "tv";
@@ -69,7 +132,7 @@ Coined words and game slang stay possible ("zugzug", "gank", "kekw"). Each night
 met). `spread` never revives or spreads a retired slang term or an everyday or typo one, and
 the guard never rations a one-word everyday or typo slang term (a running joke it rations).
 
-Stored junk from before the fix is retired by a data step, never deleted:
+Stored junk terms are retired by a data step, never deleted:
 
 ```bash
 python -m leeroy_mind lexicon clean-junk --data-dir "$D"            # dry run: counts and a sample
@@ -89,11 +152,10 @@ terms (lexicon's adoption limit) gets no adoption back, nor its copy. Vocab rows
 `slang = 1`, nicknames and jokes are untouched, and member nicknames an old junk term displaced
 from their 8 adoption slots are not reactivated.
 
-## Relationship notes (`personas clean-notes`, 2026-11-16)
+### Relationship notes (`personas clean-notes`)
 
-The `notes` stage had already written sentences from those copies into `relationship.notes`
-("I picked up '<word>' and '<word>' from him"; "... hear him say '<word>' to me"), which
-every prompt with the other end in the talk shows. Since then the stage neither reads a slang
+A junk slang copy must not reach `relationship.notes` ("I picked up '<word>' from him"), which
+every prompt with the other end in the talk shows. So the `notes` stage neither reads a slang
 copy whose word is everyday (`relations._everyday_slang`, notes evidence and pins) nor keeps such
 a sentence in what the model writes (`personas/clean_notes.strip`: a sentence citing an
 everyday or typo word as picked up, any word of a quoted list, or as said "to me"). The stored
@@ -111,10 +173,10 @@ rest stays as written; a note of nothing else is left empty) and writes receipt
 `personas:clean-notes:<stamp>` with each changed row's note before and after. `--undo STAMP
 --go` puts back each note still as the run left it and marks the receipt undone.
 
-# Life beats: he lives far away (2026-11-15)
+## Life beats: he lives far away
 
-The night's life beats invented his texts, notes in her flat and visits, and those memories
-surfaced in chat as real. Now every life prompt ends on `life.FAR_AWAY` (after the built-in
+A life beat must never invent contact with him, since its memory surfaces in chat as real. Every
+life prompt ends on `life.FAR_AWAY` (after the built-in
 prompt or the owner's overlay): he lives far away, they only talk in the game and on the guild's
 Discord. Once her romance arc has met him in person (stage weekend or after, an `arc_meetup`
 row) it reads `FAR_AWAY_MET` instead: no "never met", still no invented contact in her everyday
@@ -135,10 +197,10 @@ evidence `beat:<id>`) that meets him (status `archived`, never deleted) and rais
 open life-beat memory that names him or touches her secret to private with him. The night's
 encounters and the romance arc's weekend and visit memories (meetings by design) are never
 touched. Receipts: meta `life_contact:retired:<id>` and `life_contact:rescoped:<id>` with the
-earlier status or scope. Chat and extraction memories that repeated an invented contact ("you
-texted me about my sandwich") stay active: the step does not reach them.
+earlier status or scope. Chat and extraction memories that repeat an invented contact stay active:
+the step does not reach them.
 
-# Structured reflection replies
+## Structured reflection replies
 
 The JSON answer pass starts with 1,024 output tokens. If an invalid answer's
 model diagnostics explicitly report `done_reason=length`, the existing correction
@@ -153,6 +215,5 @@ evidence that exceeds that estimate fails the unit before a model request.
 
 `nightly_json_cut` records attempt number and token/character counts.
 `nightly_json_failed` records failure class and the last reply's termination
-reason and counts. Neither carries the answer, notes or model error text. These
-diagnostics distinguish confirmed truncation from malformed replies; older
-`ReflectionError` records alone do not establish that truncation caused them.
+reason and counts. Neither carries the answer, notes or model error text. Only these lines show a
+truncation; a `ReflectionError` record alone does not.

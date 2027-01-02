@@ -659,26 +659,19 @@ class RestartTest(BesideCase):
                                "twice, the way to Rom'ogg, and whether a world was held: that time isn't taken "
                                "off its 15 minutes")
 
-    def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
-        """What the core leaves of a crash, in the folder that it makes at the first one."""
-        folder = self.realm.logs.parent / "bin" / "Crashes"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(b"MDMP")
-        return records.dated(folder / name, records.DAY + timedelta(hours=at))
-
     def test_a_crash_in_its_time_is_no_kill(self):
         """An access violation has no word in the world's own output (2026-12-24), only its dump."""
         began = 18 + self.AFTER
         for at in (began, began + 50 / 60, began + 3):
             with self.subTest(at=at):
                 self.setUp()
-                self.lacks_a_crash(self.dump(at))
+                self.lacks_a_crash(self.realm.dump(at))
         self.setUp()
-        self.dump(began - 1 / 60)
-        self.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
+        self.realm.dump(began - 1 / 60)
+        self.realm.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
         self.goes_on()
         (self.runs / f"{records.DAY + timedelta(hours=began + 2):{records.STAMP}}-brc-diag-ffffffff").mkdir()
-        self.dump(began + 2)  # the next run's own
+        self.realm.dump(began + 2)  # the next run's own
         self.goes_on()
 
     def lacks_a_crash(self, dump):

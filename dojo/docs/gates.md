@@ -490,9 +490,12 @@ nothing of the party.
 ### One full run
 
 `realm --layout <layout> full-run --dungeon <key> --seed <n>` plays one run of a dungeon of `realm sets`, from its
-entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and never a gate: the
-report says so on its first line, and no gate takes its folder, `<data>/runs/<stamp>-<key>-full-<id>`, for a run of its
-own. **Never delete or rename that folder:** the release check takes its time as the border between two runs' worlds.
+entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and no gate: the report
+says so on its first line, and no set and no gate of a set takes its folder, `<data>/runs/<stamp>-<key>-full-<id>`, for
+a run of its own. Only the release check may count it, and only for the Temple of the Jade Serpent, the Stonecore and
+the Throne of the Tides: as one of the three clears of the owner's shorter rule (2027-01-01), if every boss died and
+dungeon-clear itself calls the run a success. **Never delete or rename that folder:** the release check takes its time
+as the border between two runs' worlds.
 - It runs behind the sets' own checks, so on a stopped realm under `dungeon-gate` with the dungeon's rows loaded, at the
   level and gear of its set A. It asks for no stimuli, refuses no party and forces no story.
 - `LEEROY_DOJO_FG_GAME` has to name the check for a game in the foreground, as for every start of the world; without it

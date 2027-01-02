@@ -122,27 +122,10 @@ activity, wherever a form can (the mind's own count, which never counts below th
 Each prompt carries exactly one `wearing ...` phrase. Expressions are short (no "with a slight
 head tilt": the tilt is a pose of its own).
 
-Kept on the worker's real tokenizers (RealVisXL, its fit at 75 tokens), all 512 templates in
-the longest colour, expressions spread over the twelve, a 30-year-old fixture woman, "parts" =
-bust very large, glutes very large, waist wide, hips very wide:
-
-| Scene | Parts | Setting | Activity | Expression |
-| --- | --- | --- | --- | --- |
-| snapshot, waist-up, dog walk in the park (the review's fixture) | none | 512 | 208 | 512 |
-| same | set | 512 | 0 | 511 |
-| selfie, waist-up, coffee at a cafe | none | 512 | 512 | 512 |
-| same | set | 512 | 148 | 512 |
-| snapshot, three-quarter, walk in the park | none | 512 | 343 | 511 |
-| same | set | 512 | 1 | 145 |
-| request from his words, handheld selfie in the kitchen | none | 512 | 512 | 512 |
-| same | set | 512 | 501 | 512 |
-
-Before (the branch at `55bfb71e`, without #362's poses) the expression was kept in 0 to 57 of
-512 and the setting in 52 to 512. The dog walk's activity ("out on a walk with a dog alongside,
-the dog looking up at the camera") is the longest; where it and the expression do not both fit,
-the expression wins. With the parts set on a three-quarter shot her required set (framing, body,
-hair, skin, the pose and the clothes) leaves the expression no room in most cases; nothing of her
-identity is traded for it.
+The worker's 75 tokens don't hold everything in every scene. The setting is always kept and the
+expression nearly always. A long activity (a dog walk with the dog looking up at the camera) is the
+first to go, and with her body's parts set on a three-quarter shot the expression usually goes too.
+Nothing of her identity is traded for either.
 
 ### Photo preferences and repetition
 
