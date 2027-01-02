@@ -1136,8 +1136,8 @@ class WorldTest(JudgedCase):
                 for day, (its, of) in enumerate(((other, there), (both, there), (both, self.preflight),
                                                  (None, self.preflight)), 15):  # what older runs say of each
                     known = self.another(f"202612{day}_090000-brc-control-88888888", layout_sha256=its)
-                    (known / "report.json").write_text(json.dumps(dict(
-                        source=dict(self.source, layout_sha256=its), preflight=of)), encoding="utf-8")
+                    source = json.loads((known / "state.json").read_text(encoding="utf-8"))["source"]
+                    (known / "report.json").write_text(json.dumps(dict(source=source, preflight=of)), encoding="utf-8")
                 run, second = self.another(BEFORE, layout_sha256=digest), began(BEFORE) + timedelta(minutes=40)
                 state = json.loads((run / "state.json").read_text(encoding="utf-8"))
                 state["sessions"].append(dict(state["sessions"][0], name="s2", native_logs={},
