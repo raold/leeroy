@@ -420,6 +420,17 @@ class FullRunTest(SimpleCase):
         self.assertIn("4 cleared, 0 lost, 0 held, 0 broken off", said)
         self.assertNotIn("NO CLEAR", said)
 
+    def test_a_lost_one_says_when_its_party_regrouped(self):
+        """Every boss may be dead in such a run, and nothing after it counts."""
+        for at, said in (((), ""), ((600,), "; the party regrouped at 600 s, so it is no clear"),
+                         ((600, 1500), "; the party regrouped at 600 s, 1500 s, so it is no clear")):
+            with self.subTest(at=at):
+                lost = good.run(duration=2701)
+                lost.record["regroups"] = [dict(t=t, entry=39665, name="Rom'ogg Bonecrusher") for t in at]
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost))
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 2701 s, 0 deaths, "
+                             f"level 82{said}[)]")
+
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
         why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
