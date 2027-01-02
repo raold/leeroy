@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Git repositories, databases, executables and services below are all synthetic.
+#   ac-release.sh [only FILE | but FILE]   every file, only this one, or all but this one: CI has a job for each part
 set -euo pipefail
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 AC_RELEASE_TEST_BASH="${BASH:-bash}"
@@ -17,6 +18,20 @@ files=(
   test_ac_release_edits.py test_ac_release_config.py test_ac_release_judged.py
   test_ac_release_stopped.py
 )
+if [ $# -gt 0 ]; then
+  part=() known=""
+  for file in "${files[@]}"; do
+    if [ "$file" = "${2:-}" ]; then
+      known=$file
+      if [ "$1" = only ]; then part+=("$file"); fi
+    elif [ "$1" = but ]; then part+=("$file"); fi
+  done
+  if [ $# -ne 2 ] || [ -z "$known" ] || [ ${#part[@]} -eq 0 ]; then
+    echo "usage: ac-release.sh [only FILE | but FILE], FILE one of its own" >&2
+    exit 2
+  fi
+  files=("${part[@]}")
+fi
 one() {  # what a file says in one piece, whatever runs beside it
   local said code=0
   said=$("$python" "$tests/$1" 2>&1) || code=$?
