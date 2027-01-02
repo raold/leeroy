@@ -3,6 +3,7 @@ needs the PM's line, and what its report says decides whether that line is enoug
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -625,11 +626,13 @@ class RestartTest(BesideCase):
                           (text.replace("2026-12-20 18:43:12 Last 2 diffs summary:\n", ""), "it isn't whole at its "
                            r"line \d+, at 2026-12-20 18:43:12")):
             with self.subTest(why=why):
-                log.unlink() if left is None else log.write_text(left, encoding="utf-8")
                 self.refused("(?m)^REFUSED: claude-brc's Ticks.log can't say when the world of 2026-12-20 18:41:00 "
-                             f"last wrote to it: {why}$")
-        log.write_text(text.replace("2026-12-20 18:23:12 Last 2 diffs summary:\n", ""), encoding="utf-8")
-        self.assertIn("killed on purpose at", self.goes_on())  # another world's place
+                             f"last wrote to it: {why}$", change=log.unlink if left is None else partial(
+                                 log.write_text, left, encoding="utf-8"))
+        torn = text.replace("2026-12-20 18:23:12 Last 2 diffs summary:\n", "")
+        self.assertNotEqual(torn, text)
+        _, said = self.answer(change=partial(log.write_text, torn, encoding="utf-8"))
+        self.assertNotIn("can't say when", said)  # another world's place
 
     def test_the_world_it_killed_belongs_to_it_alone(self):
         """Without its folder the same world is the last run's before it."""
