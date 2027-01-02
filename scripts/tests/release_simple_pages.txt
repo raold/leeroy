@@ -12,6 +12,7 @@ full runs on this build and these rows: 3 cleared, 0 lost, 0 held, 0 broken off
 sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: no bar of it failed
 worlds of this build: 32, in 8 run folders; not in order: worldserver-20261220_184100.out, by the restart test
 rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
 ticks above 1 s in the 32 worlds of this build: none
 restart test: The restart test with bots inside, on the judged build <sha256>
 restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out
@@ -52,6 +53,7 @@ sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: G6
 sets 20261220_160000-brc-sets-99999999 <sha256>, whose verdict was NOT asked: no bar of it failed
 worlds of this build: 33, in 9 run folders; not in order: worldserver-20261220_184100.out, by the restart test
 rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
 ticks above 1 s in the 33 worlds of this build: none
 restart test: The restart test with bots inside, on the judged build <sha256>
 restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out

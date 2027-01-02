@@ -585,6 +585,8 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
     if others := [its.folder.name for its in mine
                   if (kind := DUNGEONS[dungeon].kind.fullmatch(its.folder.name)) and kind["other"]]:
         found.rests.append(f"played on this build and NOT read here, but for how its worlds ended: {', '.join(others)}")
+    found.rests.append("crash dumps from the time of this build's runs: none in "
+                       + worlds.no_dumps(home for home, _ in seen))
     for part in (sets._signable(report, said), stimuli._replace(rests=[]), hangs.check(files, seen, signed),
                  restart.since(files, run.parent, realm, source, dungeon, run.name[:15], last, "the stimuli"),
                  *([beside.check(files, run, report, dungeon, signed, simple=True)] if dungeon == FIRST else [])):

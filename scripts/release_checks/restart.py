@@ -79,7 +79,7 @@ def _lacks(files: Files, source, realm: Path, newest: Path, before: str, path: P
     try:
         return _build(source, text) or _cases(text) or _worlds(files, newest, realm, text)
     except UNREAD as error:  # a source that is damaged refuses in the sets' own check too
-        return f"a report of the sets and worlds that can be read ({type(error).__name__})"
+        return f"a report of the sets and worlds that can be read ({type(error).__name__}: {error})"
 
 
 def is_one(folder: Path, dungeon: str) -> bool:
