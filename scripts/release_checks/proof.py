@@ -148,11 +148,21 @@ def _sources(root: Path, rows: dict) -> dict[str, str]:
     return {path.relative_to(root).as_posix(): _sha(path) for path in sorted(found)}
 
 
+def _holds(said):
+    """A record without the tables and keys that hold nothing. A way back leaves them there, and a record that never
+    had them says the same."""
+    if not isinstance(said, dict):
+        return said
+    kept = {name: _holds(of) for name, of in said.items()}
+    return {name: of for name, of in kept.items() if of is not None and of != {}}
+
+
 def _record(path: Path) -> str:
     """What an installer's record says is in, whatever it says of earlier times."""
     said = json.loads(path.read_text(encoding="utf-8"))
-    return hashlib.sha256(json.dumps({name: of for name, of in said.items() if name not in NOT_ITS_OWN} if
-                                     isinstance(said, dict) else said, sort_keys=True).encode()).hexdigest()
+    if isinstance(said, dict):
+        said = {name: of for name, of in said.items() if name not in NOT_ITS_OWN}
+    return hashlib.sha256(json.dumps(_holds(said), sort_keys=True).encode()).hexdigest()
 
 
 def _mirror(machine, tree: Path, server) -> list[dict]:
