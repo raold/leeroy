@@ -1063,11 +1063,28 @@ class EvidenceTest(SimpleCase):
         (self.runs / lost).mkdir()
         self.another(records.BEFORE)
         out = self.realm.world(began(records.BEFORE) + timedelta(hours=7), ">> ABORTED")
-        self.refused(f"crash: no signed line for {out.name} {sha(out)} [(]a world that crashed after {records.BEFORE}")
-        self.approvals.append(f"crash {out.name} {sha(out)} the older build, its own first lines say so")
+        self.refused("between: no signed line for 1 ")
+        self.approvals.append("between 1 the older build, its own first lines say so")
         said = self.goes_on()
         self.assertIn(f"{lost} names no build that can be read, and it is taken for another one's", said)
-        self.assertIn(f"before this build's first: no record says whose: 1: {out.name} (crashed)\n", said)
+        self.assertIn(f"worlds that no run claims, between this build's runs and another's: 1: {out.name} (CRASHED)",
+                      said)
+
+    def test_a_crash_behind_this_build_s_last_run_is_not_its_own_either(self):
+        records.dated(self.runs / STIM / "report.json", began(STIM) + timedelta(minutes=30))
+        out = self.realm.world(began(STIM) + timedelta(minutes=40), ">> ABORTED")
+        self.refused(f"{STIM}: the server crashed, and no signed line lifts that")
+        self.another("20261220_104500-tott-control-88888888")
+        self.refused("between: no signed line for 1 ")
+        self.approvals.append("between 1 the older build, its own first lines say so")
+        self.assertIn(f"{out.name} (CRASHED)\n", self.goes_on())
+
+    def test_the_stimuli_of_another_dungeon_are_asked_for_their_worlds_too(self):
+        """As by the rule for passed sets, which has the cases."""
+        self.stim(records.THRONE)
+        self.goes_on()
+        (self.realm.logs / "worldserver-20261220_073100.out").unlink()
+        self.refused(f"crash: no signed line for {records.THRONE} none ")
 
     def test_a_run_whose_state_lacks_its_sessions_refuses(self):
         path = self.sessions("20261220_173000-tott-tries-x-1234abcd") / "state.json"

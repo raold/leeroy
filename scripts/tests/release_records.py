@@ -203,6 +203,7 @@ class Realm:
 
 
 BEFORE, TESTED = "20261219_150000-brc-control-77777777", "20261220_173000-tjs-restart"  # another build's
+AFTER, THRONE = "20261221_100000-brc-control-88888888", "20261220_073000-tott-stim-99999999"
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
 LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"} | {"restart-prep": []}  # xp: from S5
@@ -362,12 +363,12 @@ class JudgedCase(unittest.TestCase):
         dated(run / "state.json", began(folder) + timedelta(minutes=30))
         return run
 
-    def server_named(self, folder, end=ENDED, build="9" * 64):
+    def server_named(self, folder, end=ENDED, build="9" * 64, worlds=()):
         """What another dungeon's restart test leaves: a world, and a report that names its server and no commit."""
         run = self.runs / folder
         run.mkdir(exist_ok=True)
         (run / "report.json").write_text(json.dumps(dict(
-            kind="dojo-tjs-restart", format=1, build=build, sets=None, end="passed", proof=[], worlds=[])),
+            kind="dojo-tjs-restart", format=1, build=build, sets=None, end="passed", proof=[], worlds=list(worlds))),
             encoding="utf-8")
         dated(run / "report.json", began(folder) + timedelta(minutes=30))
         self.realm.world(began(folder) + timedelta(minutes=5), end)
