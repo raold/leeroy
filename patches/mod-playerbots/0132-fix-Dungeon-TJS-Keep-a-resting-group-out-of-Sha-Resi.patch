@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 2 Jan 2027 10:24:00 -0500
+Date: Sat, 2 Jan 2027 10:27:53 -0500
 Subject: [PATCH] fix(Dungeon/TJS): Keep a resting group out of Sha Residue
 
 A Corrupt Living Water leaves its pool where it dies, in front of Wise Mari
@@ -17,40 +17,41 @@ lies there for 60 s and takes about 1,500 health a second.
 - Each time a bot goes into a pool the log says so, with its count for that
   pool.
 ---
- src/Ai/Base/Actions/MovementActions.cpp |  8 ++++++++
+ src/Ai/Base/Actions/MovementActions.cpp |  9 +++++++++
  src/Ai/Dungeon/TJS/TJSRules.h           | 15 +++++++++++++++
  src/Ai/Dungeon/TJS/TJSStrategy.cpp      | 10 ++++++++++
  src/Ai/Dungeon/TJS/TJSStrategy.h        |  4 ++++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp      |  9 +++++++++
- src/Ai/Dungeon/TJS/TJSTriggers.h        |  4 ++++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp      | 14 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSTriggers.h        |  6 ++++++
  src/Bot/Engine/Engine.cpp               |  2 ++
  src/Bot/Engine/Engine.h                 |  2 ++
- src/Bot/Engine/Strategy/Strategy.h      |  4 ++++
+ src/Bot/Engine/Strategy/Strategy.h      |  5 +++++
  src/Bot/PlayerbotAI.cpp                 |  5 +++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 11 files changed, 64 insertions(+)
+ 11 files changed, 73 insertions(+)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 2999c10a..f7dde13c 100644
+index 2999c10a..a7a6712f 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -55,6 +55,11 @@ bool MechanicEscapePending(Player* bot)
+@@ -55,6 +55,12 @@ bool MechanicEscapePending(Player* bot)
      return guard && guard->Active() &&
             guard->MechanicRefuses(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
  }
 +
-+bool FollowEndRefused(PlayerbotAI* /*botAI*/, Player* /*bot*/, Unit* /*target*/, float /*distance*/, float /*angle*/)
++bool FollowEndRefused(PlayerbotAI* /*botAI*/, Action const& /*walk*/, Player* /*bot*/, Unit* /*target*/,
++                      float /*distance*/, float /*angle*/)
 +{
 +    return false;
 +}
  }
  
  MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
-@@ -1262,6 +1267,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
+@@ -1262,6 +1268,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
          return false;
      }
  
-+    if (FollowEndRefused(botAI, bot, target, distance, angle))
++    if (FollowEndRefused(botAI, *this, bot, target, distance, angle))
 +        return false;
 +
      bot->HandleEmoteCommand(0);
@@ -83,7 +84,7 @@ index a84d3ae4..5c94baee 100644
  inline float AngleBetween(float a, float b)
  {
 diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.cpp b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
-index b440c921..64c89318 100644
+index b440c921..45b295f9 100644
 --- a/src/Ai/Dungeon/TJS/TJSStrategy.cpp
 +++ b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
 @@ -48,3 +48,13 @@ void MopDungeonTjsStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetVa
@@ -96,12 +97,12 @@ index b440c921..64c89318 100644
 +    return false;
 +}
 +
-+bool MopDungeonTjsStrategy::RefusesWalkTo(float /*x*/, float /*y*/, float /*z*/)
++bool MopDungeonTjsStrategy::RefusesWalkTo(Action const& /*walk*/, float /*x*/, float /*y*/, float /*z*/)
 +{
 +    return false;
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.h b/src/Ai/Dungeon/TJS/TJSStrategy.h
-index 835dd8f7..49e2230f 100644
+index 835dd8f7..de79376b 100644
 --- a/src/Ai/Dungeon/TJS/TJSStrategy.h
 +++ b/src/Ai/Dungeon/TJS/TJSStrategy.h
 @@ -18,6 +18,10 @@ public:
@@ -111,19 +112,24 @@ index 835dd8f7..49e2230f 100644
 +    bool MayEndRest() const override { return true; }
 +    bool EndsRest() override;
 +    bool MayRefuseWalks() const override { return true; }
-+    bool RefusesWalkTo(float x, float y, float z) override;
++    bool RefusesWalkTo(Action const& walk, float x, float y, float z) override;
  };
  
  #endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-index 8e22354e..dcfb01bd 100644
+index 8e22354e..27876075 100644
 --- a/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -315,6 +315,15 @@ bool TjsInShaResidue(Player* bot)
+@@ -315,6 +315,20 @@ bool TjsInShaResidue(Player* bot)
      return TjsRules::InZones(PointOf(bot), hazards.zones);
  }
  
 +bool TjsWalksIntoResidue(Player* /*bot*/, TjsRules::Point /*end*/)
++{
++    return false;
++}
++
++bool TjsBesideResidue(Player* /*bot*/)
 +{
 +    return false;
 +}
@@ -136,15 +142,17 @@ index 8e22354e..dcfb01bd 100644
  {
      if (!bot->IsAlive())
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
-index 774e4a14..a7ca3ff0 100644
+index 774e4a14..855a60e2 100644
 --- a/src/Ai/Dungeon/TJS/TJSTriggers.h
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.h
-@@ -45,6 +45,10 @@ bool TjsWashAwayUp(Creature* mari);
+@@ -45,6 +45,12 @@ bool TjsWashAwayUp(Creature* mari);
  bool TjsInHydrolance(Player* bot);
  // R3: whether the bot stands within a Sha Residue pool's keep-out.
  bool TjsInShaResidue(Player* bot);
 +// R3: whether a walk from outside every pool would end in one.
 +bool TjsWalksIntoResidue(Player* bot, TjsRules::Point end);
++// R3: whether the bot stands within a few yards of a pool's keep-out, or in it.
++bool TjsBesideResidue(Player* bot);
 +// R3: logs each time the bot goes into a pool, with the count for that pool.
 +void TjsNoteResidue(Player* bot);
  // R7: whether the bot stands within a Jade Fire puddle's keep-out or a Serpent Wave's path ahead of it.
@@ -191,29 +199,30 @@ index 15f74ee4..e85f39da 100644
  };
  
 diff --git a/src/Bot/Engine/Strategy/Strategy.h b/src/Bot/Engine/Strategy/Strategy.h
-index 99c9ee8d..e9f123c1 100644
+index 99c9ee8d..59616426 100644
 --- a/src/Bot/Engine/Strategy/Strategy.h
 +++ b/src/Bot/Engine/Strategy/Strategy.h
-@@ -93,6 +93,10 @@ public:
+@@ -93,6 +93,11 @@ public:
      // so the non-combat strategies are asked on every update of a seated bot out of combat; the flag comes first.
      virtual bool EndsRest() { return false; }
      virtual bool MayEndRest() const { return false; }
-+    // Whether an encounter's rule keeps the bot, out of combat, from a walk that ends at this spot. MoveTo and Follow
-+    // ask the non-combat strategies before they set out, a forced move excepted; the flag comes first.
-+    virtual bool RefusesWalkTo(float /*x*/, float /*y*/, float /*z*/) { return false; }
++    // Whether an encounter's rule keeps the bot from this action's walk, which ends at this spot. MoveTo and Follow ask
++    // the non-combat strategies before they set out while the bot has no fight, a forced move excepted; the flag comes
++    // first.
++    virtual bool RefusesWalkTo(Action const& /*walk*/, float /*x*/, float /*y*/, float /*z*/) { return false; }
 +    virtual bool MayRefuseWalks() const { return false; }
      virtual std::string const getName() = 0;
      virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
      virtual ActionNode* GetAction(std::string const name);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index a00a0876..31e2d10c 100644
+index a00a0876..cc486553 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
 @@ -2002,6 +2002,11 @@ void PlayerbotAI::EndRestEarly()
      }
  }
  
-+bool PlayerbotAI::RefusesWalkTo(float /*x*/, float /*y*/, float /*z*/)
++bool PlayerbotAI::RefusesWalkTo(Action const& /*walk*/, float /*x*/, float /*y*/, float /*z*/)
 +{
 +    return false;
 +}
@@ -222,14 +231,14 @@ index a00a0876..31e2d10c 100644
  {
      std::ostringstream out;
 diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
-index c7ecc6d9..4dc10d41 100644
+index c7ecc6d9..a82c1f1b 100644
 --- a/src/Bot/PlayerbotAI.h
 +++ b/src/Bot/PlayerbotAI.h
 @@ -435,6 +435,7 @@ public:
      bool HasTargetExclusions() const;
      bool HasForcedTarget() const;
      void EndRestEarly();
-+    bool RefusesWalkTo(float x, float y, float z);
++    bool RefusesWalkTo(Action const& walk, float x, float y, float z);
      void EvaluateHealerDpsStrategy();
      bool ContainsStrategy(StrategyType type);
      bool HasStrategy(std::string const name, BotState type);

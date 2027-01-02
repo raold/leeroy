@@ -381,6 +381,7 @@ std::unordered_map<uint32, std::vector<TjsRules::PoolVisit>> residueVisits;
 #include "TjsInHydrolance.inc"
 #include "TjsInShaResidue.inc"
 #include "TjsWalksIntoResidue.inc"
+#include "TjsBesideResidue.inc"
 #include "TjsNoteResidue.inc"
 #include "TjsInJadeFire.inc"
 #include "TjsLiveHazards.inc"
@@ -446,6 +447,13 @@ class DpsAoeAction : public Action
 class FollowAction : public Action
 {
 };
+// The walks a resting bot sets out on (patch 0132): to loot, and dungeon-clear's own.
+class MoveToLootAction : public Action
+{
+};
+class DungeonClearWalk : public Action
+{
+};
 class TjsForcedTargetMultiplier
 {
 public:
@@ -469,7 +477,7 @@ public:
     explicit MopDungeonTjsStrategy(PlayerbotAI* ai) : botAI(ai) {}
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
     bool EndsRest();
-    bool RefusesWalkTo(float x, float y, float z);
+    bool RefusesWalkTo(Action const& walk, float x, float y, float z);
 
 private:
     PlayerbotAI* botAI;
@@ -576,7 +584,11 @@ struct Resting
         Stand(away);
     }
     void Stand(float away) { bot.Relocate(DIED_AT.x + away, DIED_AT.y, DIED_AT.z); }
-    bool Refused(float away) { return strategy.RefusesWalkTo(DIED_AT.x + away, DIED_AT.y, DIED_AT.z); }
+    bool Refused(float away) { return Refused(DungeonClearWalk(), away); }
+    bool Refused(Action const& walk, float away)
+    {
+        return strategy.RefusesWalkTo(walk, DIED_AT.x + away, DIED_AT.y, DIED_AT.z);
+    }
 };
 
 void APoolOutsideMarisFightIsOneToo()
@@ -617,6 +629,32 @@ void AWalkIntoAPoolIsRefused()
     Resting out(12.0f);
     check(out.Refused(0.0f), "to the corpse in its middle");
     check(out.Refused(-6.5f), "to a place on its far side, still within it");
+}
+
+// The tank leads: refused a step, dungeon-clear would call it stuck, and refused a pull, leave the foe alone. It waits
+// beside the pool instead (TjsPositionMultiplier).
+void TheTanksOwnWayStaysOpen()
+{
+    residues.push_back(DIED_AT);
+    Resting tank(12.0f);
+    tank.bot.tank = true;
+    check(!tank.Refused(0.0f), "its way on and its way to a foe");
+    check(tank.Refused(MoveToLootAction(), 0.0f), "but not to the loot in the middle");
+    check(tank.Refused(FollowAction(), 0.0f), "nor to the place beside a leader");
+}
+
+void ATankBesideAPoolIsSeen()
+{
+    residues.push_back(DIED_AT);
+    Resting tank(8.0f);
+    check(TjsBesideResidue(&tank.bot), "a yard from it");
+    tank.Stand(11.9f);
+    check(TjsBesideResidue(&tank.bot), "just under 5 yd from it");
+    tank.Stand(12.1f);
+    check(!TjsBesideResidue(&tank.bot), "farther away nothing waits");
+    tank.Stand(8.0f);
+    residues.clear();
+    check(!TjsBesideResidue(&tank.bot), "nor once it has gone");
 }
 
 // The scan for a step reaches 30 yd; a walk may be longer.
@@ -704,6 +742,9 @@ void ADeadBotIsLeftAlone()
     Resting in(3.0f);
     in.bot.alive = false;
     check(!in.trigger.IsActive() && logged.empty(), "no step and no line for the dead");
+    Resting out(12.0f);
+    out.bot.alive = false;
+    check(!out.Refused(0.0f), "and a ghost walks where it wants");
 }
 
 // Each on its own, so that a run names everything that fails.
@@ -715,6 +756,8 @@ int RestPools()
              &ARestInAPoolEnds,
              &ARestElsewhereGoesOn,
              &AWalkIntoAPoolIsRefused,
+             &TheTanksOwnWayStaysOpen,
+             &ATankBesideAPoolIsSeen,
              &ALongWalkIntoAPoolIsRefusedToo,
              &OtherWalksStayOpen,
              &NothingHoldsOutsideTheTemple,

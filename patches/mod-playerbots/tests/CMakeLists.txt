@@ -376,7 +376,7 @@ target_include_directories(walk_refused_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR
 # Follow has to ask before it touches the bot, the engine to gather the flag, and the temple's strategy to raise both.
 file(READ "${movement}" movement_source)
 string(FIND "${movement_source}"
-    "    if (FollowEndRefused(botAI, bot, target, distance, angle))\n        return false;\n\n    bot->HandleEmoteCommand(0);"
+    "    if (FollowEndRefused(botAI, *this, bot, target, distance, angle))\n        return false;\n\n    bot->HandleEmoteCommand(0);"
     follow_asks)
 file(READ "${PLAYERBOTS_SOURCE}/src/Bot/Engine/Engine.cpp" engine_source)
 string(FIND "${engine_source}" "mayRefuseWalks |= strategy->MayRefuseWalks();" engine_gathers)
@@ -867,6 +867,7 @@ extract_method("${tjs_triggers}" "Creature* TjsBoss(Player* bot, uint32 boss)" T
 extract_method("${tjs_triggers}" "bool TjsInHydrolance(Player* bot)" TjsInHydrolance)
 extract_method("${tjs_triggers}" "bool TjsInShaResidue(Player* bot)" TjsInShaResidue)
 extract_method("${tjs_triggers}" "bool TjsWalksIntoResidue(" TjsWalksIntoResidue)
+extract_method("${tjs_triggers}" "bool TjsBesideResidue(" TjsBesideResidue)
 extract_method("${tjs_triggers}" "void TjsNoteResidue(" TjsNoteResidue)
 extract_method("${tjs_triggers}" "bool TjsInJadeFire(Player* bot)" TjsInJadeFire)
 extract_method("${tjs_triggers}" "bool TjsHazardTrigger::IsActive()" TjsHazardTriggerActive)

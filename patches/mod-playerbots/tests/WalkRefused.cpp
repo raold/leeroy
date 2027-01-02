@@ -21,6 +21,10 @@ void check(bool pass, char const* what)
 }
 }  // namespace
 
+struct Action
+{
+};
+
 // Keeps the bot from every spot within `reach` of (x, y, z).
 struct Strategy
 {
@@ -29,9 +33,11 @@ struct Strategy
     float z = 0.0f;
     float reach = -1.0f;
     int asked = 0;
-    bool RefusesWalkTo(float px, float py, float pz)
+    Action const* asker = nullptr;
+    bool RefusesWalkTo(Action const& walk, float px, float py, float pz)
     {
         ++asked;
+        asker = &walk;
         return std::hypot(std::hypot(px - x, py - y), pz - z) <= reach;
     }
 };
@@ -81,7 +87,8 @@ class PlayerbotAI
 public:
     Player* bot = nullptr;
     Engine* engines[BOT_STATE_MAX] = {};
-    bool RefusesWalkTo(float x, float y, float z);
+    BotState currentState = BOT_STATE_NON_COMBAT;
+    bool RefusesWalkTo(Action const& walk, float x, float y, float z);
 };
 
 #include "RefusesWalkTo.inc"
@@ -98,6 +105,7 @@ struct Scene
     Engine combat;
     Engine rest;
     PlayerbotAI ai;
+    Action walk;
     Scene()
     {
         ai.bot = &bot;
@@ -110,37 +118,47 @@ struct Scene
         combat.strategies["tjs"] = rest.strategies["tjs"];
     }
     int Asked() { return rest.strategies["tjs"].asked + combat.strategies["tjs"].asked; }
+    bool To(float x, float y, float z) { return ai.RefusesWalkTo(walk, x, y, z); }
+    bool Follow(float distance, float angle)
+    {
+        return FollowEndRefused(&ai, walk, &bot, &leader, distance, angle);
+    }
 };
 
 void OneStrategyIsEnough()
 {
     Scene s;
-    check(s.ai.RefusesWalkTo(20.0f, 3.0f, 0.0f), "a walk into the pool");
+    check(s.To(20.0f, 3.0f, 0.0f), "a walk into the pool");
+    check(s.rest.strategies["tjs"].asker == &s.walk, "the strategy hears which action wants to walk");
     check(s.combat.strategies["tjs"].asked == 0, "only the non-combat strategies are asked");
 }
 
 void OtherSpotsStayOpen()
 {
     Scene s;
-    check(!s.ai.RefusesWalkTo(20.0f, 8.0f, 0.0f), "beside the pool");
-    check(!s.ai.RefusesWalkTo(20.0f, 0.0f, 20.0f), "on the floor above it");
+    check(!s.To(20.0f, 8.0f, 0.0f), "beside the pool");
+    check(!s.To(20.0f, 0.0f, 20.0f), "on the floor above it");
 }
 
-// In a fight the strategy's own rules hold the bot; a tank has to get to its target.
+// In a fight the strategy's own rules hold the bot: it has to get to its target. A bot with a target has a fight before
+// the core has it in combat, which takes the first hit.
 void InAFightNobodyIsAsked()
 {
     Scene s;
     s.bot.inCombat = true;
-    check(!s.ai.RefusesWalkTo(20.0f, 0.0f, 0.0f) && s.Asked() == 0, "in combat");
+    check(!s.To(20.0f, 0.0f, 0.0f) && s.Asked() == 0, "in combat");
+    s.bot.inCombat = false;
+    s.ai.currentState = BOT_STATE_COMBAT;
+    check(!s.To(20.0f, 0.0f, 0.0f) && s.Asked() == 0, "on its way to its first hit");
 }
 
 void WithoutTheFlagNobodyIsAsked()
 {
     Scene s;
     s.rest.may = false;
-    check(!s.ai.RefusesWalkTo(20.0f, 0.0f, 0.0f) && s.Asked() == 0, "no strategy of the bot refuses walks");
+    check(!s.To(20.0f, 0.0f, 0.0f) && s.Asked() == 0, "no strategy of the bot refuses walks");
     s.ai.engines[BOT_STATE_NON_COMBAT] = nullptr;
-    check(!s.ai.RefusesWalkTo(20.0f, 0.0f, 0.0f), "and a bot without that engine is left alone");
+    check(!s.To(20.0f, 0.0f, 0.0f), "and a bot without that engine is left alone");
 }
 
 // The core's follow generator: the follower's own reach and the distance, at the angle from where the leader faces.
@@ -149,17 +167,15 @@ void AFollowIsJudgedWhereItEnds()
     Scene s;
     s.leader.x = 23.0f;
     s.leader.o = HALF_TURN / 2.0f;  // north
-    check(FollowEndRefused(&s.ai, &s.bot, &s.leader, 2.0f, HALF_TURN), "behind a leader at the pool's edge, still in it");
+    check(s.Follow(2.0f, HALF_TURN), "behind a leader at the pool's edge, still in it");
     s.leader.x = 29.0f;
-    check(FollowEndRefused(&s.ai, &s.bot, &s.leader, 2.0f, HALF_TURN / 2.0f),
-          "on the pool's side of a leader that stands outside it");
-    check(!FollowEndRefused(&s.ai, &s.bot, &s.leader, 2.0f, -HALF_TURN / 2.0f), "on the leader's other side");
+    check(s.Follow(2.0f, HALF_TURN / 2.0f), "on the pool's side of a leader that stands outside it");
+    check(!s.Follow(2.0f, -HALF_TURN / 2.0f), "on the leader's other side");
     s.leader.x = 26.0f;
-    check(!FollowEndRefused(&s.ai, &s.bot, &s.leader, 2.0f, -HALF_TURN / 2.0f),
-          "a leader in the pool whose follower's place is dry");
+    check(!s.Follow(2.0f, -HALF_TURN / 2.0f), "a leader in the pool whose follower's place is dry");
     s.leader.x = 20.0f;
     s.leader.z = 20.0f;
-    check(!FollowEndRefused(&s.ai, &s.bot, &s.leader, 2.0f, HALF_TURN), "a leader on the floor above");
+    check(!s.Follow(2.0f, HALF_TURN), "a leader on the floor above");
 }
 }  // namespace
 

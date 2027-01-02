@@ -31,6 +31,8 @@ class MovementAction : public Action {};
 class AttackAction : public MovementAction {};
 class DpsAssistAction : public AttackAction {};
 class FollowAction : public MovementAction {};
+class MoveToLootAction : public MovementAction {};
+class DungeonClearAdvance : public MovementAction {};  // the leader's way on, in dungeon-clear
 class ReachTargetAction : public MovementAction
 {
 public:
@@ -66,7 +68,10 @@ struct Unit
 struct Player : Unit
 {
     uint32 map = TJS_MAP_ID;
+    bool tank = false;
+    bool inCombat = false;
     uint32 GetMapId() const { return map; }
+    bool IsInCombat() const { return inCombat; }
 };
 
 // The bot's targets by name, as its context's values give them.
@@ -87,9 +92,17 @@ struct AiObjectContext
         return &answer;
     }
 };
+enum BotState
+{
+    BOT_STATE_COMBAT = 0,
+    BOT_STATE_NON_COMBAT = 1
+};
 struct PlayerbotAI
 {
     AiObjectContext context;
+    BotState state = BOT_STATE_COMBAT;
+    BotState GetState() const { return state; }
+    static bool IsTank(Player const* player) { return player->tank; }
     AiObjectContext* GetAiObjectContext() { return &context; }
     float GetRange(std::string const& type) const { return type == "heal" ? 40.0f : type == "spell" ? 30.0f : 0.0f; }
 };
@@ -105,6 +118,7 @@ struct Holds
 {
     bool hydrolance = false;
     bool residue = false;
+    bool besideResidue = false;
     bool pool = false;
     bool drySpot = false;
     bool fire = false;
@@ -112,6 +126,7 @@ struct Holds
 Holds holds;
 bool TjsInHydrolance(Player*) { return holds.hydrolance; }
 bool TjsInShaResidue(Player*) { return holds.residue; }
+bool TjsBesideResidue(Player*) { return holds.besideResidue; }
 bool TjsLeavesPool(Player*) { return holds.pool; }
 bool TjsWashAwayHolds(Player*) { return holds.drySpot; }
 bool TjsInJadeFire(Player*) { return holds.fire; }
@@ -173,6 +188,32 @@ int main()
     holds.residue = true;
     check(multiplier.GetValue(&follow) == 0.0f && multiplier.GetValue(&reach) == 0.0f,
           "R3: a bot leaving Sha Residue holds stock movement");
+    holds = {};
+    // Patch 0132: with no fight on, the tank that leads waits beside a pool until it has gone. Its way on may cross the
+    // pool, and the step out would turn it round at the edge again and again.
+    holds.besideResidue = true;
+    bot.tank = true;
+    botAI.state = BOT_STATE_NON_COMBAT;
+    DungeonClearAdvance advance;
+    MoveToLootAction loot;
+    check(multiplier.GetValue(&advance) == 0.0f, "R3: the tank waits beside a pool");
+    check(multiplier.GetValue(&own) == 1.0f && multiplier.GetValue(&attack) == 1.0f && multiplier.GetValue(&summon) == 1.0f,
+          "R3: its steps, a target and a summon still run");
+    check(multiplier.GetValue(&follow) == 1.0f && multiplier.GetValue(&loot) == 1.0f,
+          "R3: following a leader and looting are judged by where they end");
+    botAI.state = BOT_STATE_COMBAT;
+    check(multiplier.GetValue(&advance) == 1.0f, "R3: a tank with a target does not wait");
+    botAI.state = BOT_STATE_NON_COMBAT;
+    bot.inCombat = true;
+    check(multiplier.GetValue(&advance) == 1.0f, "R3: nor one in combat");
+    bot.inCombat = false;
+    bot.tank = false;
+    check(multiplier.GetValue(&advance) == 1.0f, "R3: nor anybody else: their walks are judged by where they end");
+    bot.tank = true;
+    holds.besideResidue = false;
+    check(multiplier.GetValue(&advance) == 1.0f, "R3: the pool has gone: the tank goes on");
+    bot.tank = false;
+    botAI.state = BOT_STATE_COMBAT;
     holds = {};
     // R4 keys on Wash Away 106331 on Mari, never on a channel: the trigger behind this hold reads her aura.
     holds.pool = true;
