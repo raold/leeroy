@@ -93,7 +93,8 @@ class RoundsTest(BesideCase):
         report = self.another(dict(may_start="no", because=["lost"]), source=older, ends=(CRASHED,))
         self.assertNotIn(self.OTHER, self.goes_on())
         report.write_text("{", encoding="utf-8")
-        self.assertIn(f"{self.OTHER} is another build's, and its rounds-report.json can't be read", self.goes_on())
+        self.assertEqual(self.goes_on().count(
+            f"{self.OTHER} is another build's, and its rounds-report.json can't be read"), 1)
 
     def test_rounds_that_name_no_build_are_not_another_s(self):
         for revisions in ({}, None, [], "a build", dict(core="0" * 40)):

@@ -890,6 +890,10 @@ class WorldTest(JudgedCase):
         out = self.realm.logs / "worldserver-20261220_120100.out"
         self.refused(f"{out.name} was last written before it began",
                      change=lambda: records.dated(out, began(SETS)))
+        self.sessions(ELSEWHERE)
+        out = self.realm.logs / "worldserver-20261220_070100.out"
+        self.refused(f"{ELSEWHERE}: {out.name} was last written before it began",
+                     change=lambda: records.dated(out, began(ELSEWHERE)))
 
     def test_worlds_after_the_next_run_s_folder_are_none_of_this_one_s_but_for_its_own_sessions(self):
         """Sets that go on after a break run on beside later folders. That one's own world needs a line as its."""
