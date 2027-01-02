@@ -471,6 +471,13 @@ class Cases:
         self.of_december(f"20261210_011513-{self.key}-stim-41ab60e4", void=[dict(seed=17)])
         self.assertEqual(self.goes_on(), said)
 
+    def test_what_it_held_of_this_build_refuses_if_nobody_can_read_it(self):
+        older = f"20261220_090000-{self.key}-stim-aaaaaaaa"
+        self.stim(older)
+        self.goes_on()
+        (self.runs / older / "guard-notes.json").write_text(json.dumps(dict(void=[dict(seed=17)])), encoding="utf-8")
+        self.refused(f"judge, voids of {older}: ")
+
     def test_another_dungeon_s_stimuli_are_none_of_its_own(self):
         self.dungeon = "sc" if self.key == "tjs" else "tjs"
         self.refused(f"kind: {self.stim_folder} ")
