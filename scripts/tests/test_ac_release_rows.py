@@ -344,7 +344,7 @@ class BackTest(RowsCase):
         unlink = Path.unlink
 
         def held(path, *args, **how):
-            if path.name.endswith(".cata-tmp"):
+            if path.name.endswith(".cata-tmp") and path.is_file():
                 raise PermissionError("somebody reads it")
             return unlink(path, *args, **how)
         self.patch(Path, "unlink", held)
@@ -629,7 +629,7 @@ class CutTest(RowsCase):
             self.run_()
         self.release = self.a_release(self.out)
         self.put(self.bots, "newer\n")
-        self.run_("back", refuses="^playerbots.conf was edited since")
+        self.run_("back", refuses="^modules/playerbots.conf was edited since")
 
     @staticmethod
     def raises():
@@ -742,7 +742,7 @@ class CutTest(RowsCase):
         self.run_("back", refuses="7250101.map was changed since and would stay")
         self.assertTrue(path.is_file())
         path.unlink()
-        self.run_("back", refuses="7250101.map isn't there as it was before$")  # and no played file is that one
+        self.run_("back", refuses="(?m)7250101.map isn't there as it was before$")  # no played file is that one
 
 
 class SharedTest(RowsCase):
