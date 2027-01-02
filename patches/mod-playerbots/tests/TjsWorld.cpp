@@ -1,6 +1,7 @@
 // Patch 0097 (review r1, I4): Temple of the Jade Serpent's hazard scans, steps, climb out of the pool, targets, Touch
 // of Nothingness's dispel, target exclusions and forced-target multiplier come from the applied module. The creatures,
 // the instance, the floor, the clock, the group and the spell tables are game boundaries.
+// Patch 0132: the same for Sha Residue outside Mari's fight, where a group rests.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -99,6 +101,18 @@ struct ObjectGuid
     uint32 GetCounter() const { return counter; }
     bool operator<(ObjectGuid const& other) const { return counter < other.counter; }
 };
+
+// The log, each line as its format with the values after it.
+std::vector<std::string> logged;
+template <class... Args>
+void Log(char const* format, Args const&... args)
+{
+    std::ostringstream line;
+    line << format;
+    ((line << " | " << args), ...);
+    logged.push_back(line.str());
+}
+#define LOG_INFO(filter, format, ...) Log(format, __VA_ARGS__)
 
 // The clock, in ms.
 uint32 now = 1000;
@@ -288,9 +302,11 @@ struct Player : Unit
     bool tank = false;
     bool healer = false;
     bool ranged = false;
+    bool inCombat = false;
     Group* group = nullptr;
     PlayerbotAI* ai = nullptr;
     uint32 GetMapId() const { return map; }
+    bool IsInCombat() const { return inCombat; }
     uint32 GetInstanceId() const { return instanceId; }
     InstanceScript* GetInstanceScript() const { return &instance; }
     Map* GetMap() const { return &theMap; }
@@ -351,6 +367,8 @@ bool TjsWalkwaySpot(Player* bot, Position& to);
 ;
 std::mutex volleyMutex;
 std::unordered_map<uint32, SeenVolley> seenVolleys;
+std::mutex residueMutex;
+std::unordered_map<uint32, std::vector<TjsRules::PoolVisit>> residueVisits;
 #include "TjsCurrentVolley.inc"
 #include "TjsVolleyHazards.inc"
 #include "TjsResidueHazards.inc"
@@ -362,6 +380,9 @@ std::unordered_map<uint32, SeenVolley> seenVolleys;
 #include "TjsWashAwayUp.inc"
 #include "TjsInHydrolance.inc"
 #include "TjsInShaResidue.inc"
+#include "TjsWalksIntoResidue.inc"
+#include "TjsNoteResidue.inc"
+#include "TjsInJadeFire.inc"
 #include "TjsLiveHazards.inc"
 #include "TjsClearOf.inc"
 #include "TjsStepSpots.inc"
@@ -370,6 +391,17 @@ std::unordered_map<uint32, SeenVolley> seenVolleys;
 #include "TjsWashAwayHolds.inc"
 #include "TjsForcedTarget.inc"
 #include "TjsTouchToDispel.inc"
+
+class TjsHazardTrigger
+{
+public:
+    explicit TjsHazardTrigger(Player* player) : bot(player) {}
+    bool IsActive();
+
+private:
+    Player* bot;
+};
+#include "TjsHazardTriggerActive.inc"
 
 // The climb out of the pool, with the spots it walks to.
 struct Event
@@ -436,11 +468,15 @@ class MopDungeonTjsStrategy
 public:
     explicit MopDungeonTjsStrategy(PlayerbotAI* ai) : botAI(ai) {}
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type);
+    bool EndsRest();
+    bool RefusesWalkTo(float x, float y, float z);
 
 private:
     PlayerbotAI* botAI;
 };
 #include "TjsTargetExclusions.inc"
+#include "TjsEndsRest.inc"
+#include "TjsRefusesWalkTo.inc"
 
 namespace
 {
@@ -482,6 +518,8 @@ void Reset()
     residues.clear();
     instance = InstanceScript();
     seenVolleys.clear();
+    residueVisits.clear();
+    logged.clear();
     dry = [](float, float) { return true; };
     now = 1000;
 }
@@ -518,6 +556,185 @@ Position RingSpot(float facing, float turn)
 float FromMari(float px, float py) { return std::hypot(px - MARI.x, py - MARI.y); }
 
 bool SameSpot(Position const& a, Position const& b) { return same(a.x, b.x) && same(a.y, b.y); }
+
+// Patch 0132. The pool a Corrupt Living Water (59873) leaves on the way to Mari: no encounter runs, and the group rests
+// right there.
+constexpr float REST_FLOOR = 180.6f;
+Position const DIED_AT(1000.0f, -2515.0f, REST_FLOOR);
+
+// A bot `away` yd east of where the water died, in the strategy's hands.
+struct Resting
+{
+    Player bot;
+    PlayerbotAI ai;
+    MopDungeonTjsStrategy strategy{&ai};
+    TjsHazardTrigger trigger{&bot};
+    explicit Resting(float away, uint32 counter = 11)
+    {
+        ai.bot = &bot;
+        bot.counter = counter;
+        Stand(away);
+    }
+    void Stand(float away) { bot.Relocate(DIED_AT.x + away, DIED_AT.y, DIED_AT.z); }
+    bool Refused(float away) { return strategy.RefusesWalkTo(DIED_AT.x + away, DIED_AT.y, DIED_AT.z); }
+};
+
+void APoolOutsideMarisFightIsOneToo()
+{
+    residues.push_back(DIED_AT);
+    Resting in(3.0f);
+    check(TjsInShaResidue(&in.bot), "R3: a pool lies where a water died before Mari's fight");
+    check(in.trigger.IsActive(), "R3: and the bot is told to leave it");
+    TjsHazards const hazards = TjsLiveHazards(&in.bot);
+    bool clear = false;
+    for (Position const& step : TjsStepSpots(&in.bot, hazards))
+        clear |= TjsClearOf(hazards, {step.x, step.y, step.z});
+    check(hazards.zones.size() == 1 && clear, "R3: a step out of it is there");
+    Resting out(7.2f);
+    check(!TjsInShaResidue(&out.bot) && !out.trigger.IsActive(), "R3: 7.2 yd away nothing holds the bot");
+}
+
+void ARestInAPoolEnds()
+{
+    residues.push_back(DIED_AT);
+    Resting in(3.0f);
+    check(in.strategy.EndsRest(), "a bot that drinks in a pool stops");
+}
+
+void ARestElsewhereGoesOn()
+{
+    residues.push_back(DIED_AT);
+    Resting out(8.0f);
+    check(!out.strategy.EndsRest(), "a bot that drinks beside a pool drinks on");
+    residues.clear();
+    Resting in(3.0f);
+    check(!in.strategy.EndsRest(), "and so does one where the pool has gone");
+}
+
+void AWalkIntoAPoolIsRefused()
+{
+    residues.push_back(DIED_AT);
+    Resting out(12.0f);
+    check(out.Refused(0.0f), "to the corpse in its middle");
+    check(out.Refused(-6.5f), "to a place on its far side, still within it");
+}
+
+// The scan for a step reaches 30 yd; a walk may be longer.
+void ALongWalkIntoAPoolIsRefusedToo()
+{
+    residues.push_back(DIED_AT);
+    Resting out(45.0f);
+    check(out.Refused(1.0f), "from 45 yd away");
+}
+
+void OtherWalksStayOpen()
+{
+    residues.push_back(DIED_AT);
+    Resting out(12.0f);
+    check(!out.Refused(7.2f), "a walk that ends beside the pool");
+    check(!out.Refused(-20.0f), "one across it: only the end counts");
+    Resting in(3.0f);
+    check(!in.Refused(5.0f), "a step inside the pool: the bot's own way out may be one");
+    residues.clear();
+    check(!out.Refused(0.0f), "the corpse once the pool has gone");
+}
+
+void NothingHoldsOutsideTheTemple()
+{
+    residues.push_back(DIED_AT);
+    Resting in(3.0f);
+    in.bot.map = 0;
+    check(!in.trigger.IsActive() && !in.strategy.EndsRest(), "no step and no rest ended on another map");
+    Resting out(12.0f);
+    out.bot.map = 0;
+    check(!out.Refused(0.0f), "and no walk refused");
+    check(logged.empty(), "and nothing said");
+}
+
+// What a run's receipt counts: how often each bot goes into each pool while it lies there.
+void EachWayIntoAPoolIsCounted()
+{
+    residues.push_back(DIED_AT);
+    Resting one(12.0f);
+    one.trigger.IsActive();
+    check(logged.empty(), "outside: nothing");
+    one.Stand(3.0f);
+    one.trigger.IsActive();
+    one.trigger.IsActive();
+    check(logged.size() == 1, "one line as it goes in, none while it stays");
+    check(logged[0].find("tjs_pool_entered bot={} x={:.1f} y={:.1f} times={} combat={} | 11 | 1000 | -2515 | 1 | 0") == 0,
+          "with the bot, the pool and the count");
+    one.Stand(8.0f);
+    one.trigger.IsActive();
+    one.Stand(6.0f);
+    one.bot.inCombat = true;
+    one.trigger.IsActive();
+    check(logged.size() == 2 && logged[1].find("| 11 | 1000 | -2515 | 2 | 1") != std::string::npos,
+          "its second way in, this one in a fight");
+
+    Resting other(3.0f, 12);
+    other.trigger.IsActive();
+    check(logged.size() == 3 && logged[2].find("| 12 | 1000 | -2515 | 1 | 0") != std::string::npos,
+          "another bot has its own count");
+}
+
+void EachPoolHasItsOwnCount()
+{
+    residues.push_back(DIED_AT);
+    residues.push_back(Position(DIED_AT.x + 20.0f, DIED_AT.y, DIED_AT.z));
+    Resting one(3.0f);
+    one.trigger.IsActive();
+    one.Stand(17.0f);
+    one.trigger.IsActive();
+    check(logged.size() == 2 && logged[1].find("| 11 | 1020 | -2515 | 1 | 0") != std::string::npos,
+          "the next pool starts at one");
+    // The first has gone; a new one lies where it lay.
+    residues.erase(residues.begin());
+    one.trigger.IsActive();
+    residues.push_back(DIED_AT);
+    one.Stand(3.0f);
+    one.trigger.IsActive();
+    check(logged.size() == 3 && logged[2].find("| 11 | 1000 | -2515 | 1 | 0") != std::string::npos,
+          "and so does a new one in an old place");
+}
+
+void ADeadBotIsLeftAlone()
+{
+    residues.push_back(DIED_AT);
+    Resting in(3.0f);
+    in.bot.alive = false;
+    check(!in.trigger.IsActive() && logged.empty(), "no step and no line for the dead");
+}
+
+// Each on its own, so that a run names everything that fails.
+int RestPools()
+{
+    int failed = 0;
+    for (void (*test)() : {
+             &APoolOutsideMarisFightIsOneToo,
+             &ARestInAPoolEnds,
+             &ARestElsewhereGoesOn,
+             &AWalkIntoAPoolIsRefused,
+             &ALongWalkIntoAPoolIsRefusedToo,
+             &OtherWalksStayOpen,
+             &NothingHoldsOutsideTheTemple,
+             &EachWayIntoAPoolIsCounted,
+             &EachPoolHasItsOwnCount,
+             &ADeadBotIsLeftAlone,
+         })
+    {
+        Reset();
+        try
+        {
+            test();
+        }
+        catch (std::runtime_error const&)
+        {
+            ++failed;
+        }
+    }
+    return failed;
+}
 }  // namespace
 
 int main()
@@ -830,6 +1047,9 @@ int main()
     excluded.clear();
     strategy.AppendTargetExclusions(excluded, TargetValueExclusionType::Attack);
     check(excluded.empty(), "exclusions: none outside the Temple");
+
+    if (RestPools())
+        return 1;
 
     std::cout << "tjs world: ok\n";
     return 0;
