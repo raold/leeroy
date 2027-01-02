@@ -979,6 +979,17 @@ something is wrong, what runs now and the command that takes the release back.
 in its folder: a later release that needs the same build asks for it. `after` adds it
 if it is missing.
 
+If the live server already runs the judged build and only the dungeon's rows, map
+files and settings are missing, `ac-release-rows.py` takes its place. It compiles
+nothing and leaves the checkout alone. Its first command puts everything into a
+copy of the live world database, takes it out again and compares every table; no
+release starts without that proof. `check`, `go`, `back` and `after` are as above,
+and releases of rows are taken back newest first.
+
+```bash
+python scripts/ac-release-rows.py prove --go --settings <file> --out <folder> --dump <backup set>  # starts a MySQL of its own
+```
+
 ### CI
 
 | Workflow | When | What |
