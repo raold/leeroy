@@ -63,7 +63,7 @@ class FullRunTest(Fixture):
         self.assertIn("not a gate", full_run.text(report).splitlines()[0])
 
     def test_its_first_line_says_the_one_place_where_it_counts(self):
-        """The owner's shorter rule (2027-01-01) asks for three clears by groups of bots. Nothing else may read a run."""
+        """The owner's shorter rule (2027-01-01) asks for three clears by groups of bots. Nothing else may read one."""
         report = self.play()
         for key in ("tjs", "sc", "tott"):
             with self.subTest(key):
