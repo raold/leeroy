@@ -847,7 +847,7 @@ The voice service and the photo worker are optional; their setup is in
 ./ac-update.sh [--dry-run]   # pull core + git modules, rebasing local patches
 ./ac-backup.sh [label]       # mysqldump all four databases; keeps the newest five sets of each label
 ./ac-build.sh                # preflight checks, configure, build
-./ac-release.sh [--native [--build]] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
+./ac-release.sh [--native [--build]] [--allow-scripts] [--edits <folder>] [--dry-run] <commit>...  # deploy merged main commits
 ./ac-server.sh start|stop|status # the game servers and the mind; stops the worldserver cleanly over local SOAP
                              # (only this install's servers, by executable path: never a dojo's)
 ./ac-voice.sh start|stop|status  # the voice service; a stop holds it down until his next login
@@ -912,6 +912,11 @@ The dojo's paths (`patches/dojo/`, `modules/mod-dojo/`, `scripts/dojo/`) are
 refused whatever the flags, since the live branch carries no dojo.
 Both flags acquire the native-build lock, so scripts cannot be replaced during
 a separate native build.
+Uncommitted edits in the live checkout are set aside with `ac-release-edits.py aside`
+and come home with `back`. If the release changes one of the same files, `check`
+merges both in a scratch clone first and runs the tests that name the file;
+`aside --merge` then takes the result along, and `ac-release.sh --edits <folder>`
+refuses any other release than the checked one.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,
 including merge commits whose constituent changes were already released.
 
