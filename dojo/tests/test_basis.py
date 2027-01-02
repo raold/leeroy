@@ -58,7 +58,7 @@ class CommitsTest(unittest.TestCase):
         return made
 
     def judges(self, main, *also, says=None, build=None):
-        """The judge's checkout as dojo/README.md makes it: the build's tree with dojo/ from `main`."""
+        """The judge's checkout as dojo/docs/gates.md makes it: the build's tree with dojo/ from `main`."""
         self.git("checkout", "-q", "--detach", build or self.build)
         self.git("rm", "-rq", "dojo")
         self.git("checkout", main, "--", "dojo")
