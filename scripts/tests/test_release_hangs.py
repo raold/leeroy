@@ -301,6 +301,7 @@ class BehindTest(HangCase):
                 (early + again, "12:35:14", other, "after 751 s, for 60 s", "yes"),
                 (early + [("12:31:42", "suspend"), ("12:31:52", "resume")], None,
                  f"{other}; after 690 s, for 10 s", "", "yes"),
+                ([("12:22:12", "suspend"), ("12:32:12", "resume")], "12:34:13", "", "after 120 s, for 600 s", "NO"),
                 (border, "12:34:13", "after 118 s, for 600 s", "", "NO"),
                 (border, "12:34:14", "after 118 s, for 600 s", "", "yes")):
             with self.subTest(held=held, slow=slow):
@@ -309,6 +310,13 @@ class BehindTest(HangCase):
                 if slow:
                     self.realm.tick(slow, 2000)
                 self.ran_on(first, second, back)
+
+    def test_a_hold_that_ended_in_the_tick_s_last_second_is_none_of_the_time_after_it(self):
+        """The log names only the second, so the tick seems to be over half a second before its hold."""
+        self.events(("12:10:00", "suspend"), ("12:20:00", "resume"), ("12:21:00", "suspend"), ("12:33:12.5", "resume"))
+        self.realm.tick("12:40:00", 2000)
+        self.realm.tick("12:33:12", 780_000)
+        self.refused(f"12:33:12 780000ms .*{re.escape(self.BACK)}yes")
 
     def test_a_world_that_ended_in_those_did_not_run_on(self):
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"), ("12:22:13", "suspend"), ("12:32:13", "resume"))

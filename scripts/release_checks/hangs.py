@@ -172,6 +172,24 @@ def _own(tick: Tick, of: list[Hold]) -> float:
     return tick.ms / 1000 - _held(tick.start, tick.end, of)
 
 
+def _by(start: datetime, seconds: float, of: list[Hold]) -> datetime:
+    """When the world had had so many seconds of its own since then: what it was held for isn't its own time."""
+    end = start + timedelta(seconds=seconds)
+    for hold in of:  # in their order, so each one moves the end for those behind it
+        if start < hold.end and hold.start < end:
+            end += hold.end - max(hold.start, start)
+    return end
+
+
+def _again(tick: Tick, start: datetime, end: datetime, its: list[Tick], of: list[Hold]) -> str:
+    """Every hold that began between these two, counted from the end of this tick, or a person would take the seconds
+    for the clock's. One may have begun while the world was still busy."""
+    said = (f"after {(hold.start - tick.end).total_seconds():.0f} s, for {hold.length:.0f} s" + (
+        ", and not back before that" * any(other.start < hold.start < other.end and _own(other, of) > SLOW_S
+                                           for other in its)) for hold in of if start <= hold.start < end)
+    return f" of its own time (held again {told})" if (told := "; ".join(said)) else ""
+
+
 def _after(tick: Tick, its: list[Tick], of: list[Hold], last: datetime) -> str:
     """What a person has to know of one that came right behind a hold, or nothing. The log and the events each name a
     second, so one that seems to begin within the hold's last one began with its end."""
@@ -180,20 +198,14 @@ def _after(tick: Tick, its: list[Tick], of: list[Hold], last: datetime) -> str:
         return ""
     gap = max(0.0, (tick.start - before[-1].end).total_seconds())
     soon = gap <= BEHIND_S and before[-1].length >= LONG_S
-    until = tick.end + timedelta(seconds=BACK_S)
-    while (more := timedelta(seconds=BACK_S + _held(tick.end, until, of))) > until - tick.end:
-        until = tick.end + more  # what it was held for isn't its own time
-    stays = until + timedelta(seconds=BACK_S)
+    until = _by(tick.end, BACK_S, of)
+    stays = _by(until, BACK_S, of)
     back = last >= stays and not any(other.start < stays and until < other.end and _own(other, of) > SLOW_S
                                      for other in its)
-    again = next((hold.start for hold in of if tick.end <= hold.start < until), None)
-    own = "" if again is None else (
-        f" of its own time (held again after {(again - tick.end).total_seconds():.0f} s, for "
-        f"{_held(tick.end, until, of):.0f} s" + ", and not back before that" * any(
-            other.start < again < other.end and _own(other, of) > SLOW_S for other in its) + ")")
     return (f", began {gap:.0f} s after a hold of {before[-1].length:.0f} s: within {BEHIND_S} s of one of "
             f"{LONG_S // 60} minutes or more: {'yes' if soon else 'NO'}; back under {SLOW_S:.0f} s within "
-            f"{BACK_S // 60} minutes{own}, for {BACK_S // 60} more, and it ran on: {'yes' if back else 'NO'}")
+            f"{BACK_S // 60} minutes{_again(tick, tick.end, until, its, of)}, for {BACK_S // 60} more"
+            f"{_again(tick, until, stays, its, of)}, and it ran on: {'yes' if back else 'NO'}")
 
 
 def _events(_path: Path, data: bytes) -> str | None:
