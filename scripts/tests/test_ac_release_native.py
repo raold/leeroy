@@ -141,7 +141,7 @@ class JournalTest(unittest.TestCase):
 
 
 class SelfTest(unittest.TestCase):
-    """CI calls tests/ac-release.sh, which runs these files, in two jobs, and the patches' tests by themselves."""
+    """CI calls tests/ac-release.sh, which runs these files, in three jobs, and the patches' tests by themselves."""
     TESTS = ROOT / "scripts" / "tests"
 
     def setUp(self):
@@ -168,17 +168,18 @@ class SelfTest(unittest.TestCase):
         self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n",
                       (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
-    def test_it_runs_only_one_or_all_but_one(self):
-        for name in ("test_release_sets.py", "test_ac_release_stopped.py"):
-            with self.subTest(name=name):
-                self.assertEqual(self.ran(4, "only", name)[:2], (0, [name]))
-                self.assertEqual(self.ran(4, "but", name)[:2], (0, sorted(self.files - {name})))
+    def test_each_part_runs_its_own_files(self):
+        """The scripts' tests, those of what a release checks, and those of the judged sets, which take the longest."""
+        scripts = {name for name in self.files if name.startswith("test_ac_release")}
+        sets = {"test_release_sets.py"}
+        for part, files in (("scripts", scripts), ("checks", self.files - scripts - sets), ("sets", sets)):
+            with self.subTest(part=part):
+                self.assertEqual(self.ran(4, part)[:2], (0, sorted(files)))
 
     def test_a_part_that_it_does_not_know_runs_nothing_and_fails(self):
-        """A file that got another name must not leave a job that tests nothing and passes."""
-        for part in (("only", "test_release_set.py"), ("but", "test_release_set.py"), ("only",), ("but", ""),
-                     ("without", "test_release_sets.py"), ("only", "test_release_sets.py test_ac_release.py"),
-                     ("only", "test_release_sets.py", "test_ac_release.py")):
+        """A misspelt part must not leave a job that tests nothing and passes."""
+        for part in (("set",), ("",), ("files",), ("scripts checks",), ("scripts", "checks"), ("sets", ""),
+                     ("only", "test_release_sets.py"), ("test_release_sets.py",)):
             with self.subTest(part=part):
                 self.assertEqual(self.ran(4, *part)[:2], (2, []))
 

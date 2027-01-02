@@ -54,6 +54,7 @@ RELEASE = ["scripts/**", "dojo/leeroy_dojo/**", "dojo/tests/**", "dojo/lab/**"]
 # suite (its job in ci.yml): (the paths it reads, the paths it only looks for: a change runs it when they come or go)
 SUITES = {
     "release-tests": (RELEASE, []),
+    "release-checks": (RELEASE, []),
     "release-sets": (RELEASE, []),
     "leeroy-tests": (["modules/mod-leeroy/**"], []),
     "mind": ([*MIND, "modules/mod-leeroy/tests/*.cpp", "patches/mod-playerbots/*.patch", "scripts/ac-mind.py",
