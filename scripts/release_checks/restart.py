@@ -58,8 +58,8 @@ def _silent(files: Files, folder: Path, realm: Path, text: str) -> str:
         [name] = _named(text, KILLED)
         silent = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").timestamp() - int((realm / name).stat().st_mtime)
     except (OSError, ValueError):
-        return (f"NOT known is how long the killed world had been silent by then: that takes the one time of the kill in "
-                f"its {STEPS} and the one output in its {KILLED} line")
+        return (f"NOT known is how long the killed world had been silent by then: that takes the one time of the kill "
+                f"in its {STEPS} and the one output in its {KILLED} line")
     return f"killed on purpose at {at}, its output's last line {silent:.0f} s before"
 
 
