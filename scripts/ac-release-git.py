@@ -2,9 +2,11 @@
 """Plan/apply a release in Git; no application imports or service connections."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -129,11 +131,61 @@ def plan(root: Path, main: str, output: Path, native: bool, commits: list[str]) 
                 # The patch helper emits only bounded paths, IDs and failure codes.
                 raise Refused(result.stderr.strip() or "module patch preflight failed")
             missing = json.loads(result.stdout)["missing"]
+        names = git(stage, "diff", "--no-renames", "--name-only", "-z", pre, "HEAD").stdout.split(b"\0")
         voice = any(row["changed"] and git(stage, "diff-tree", "-r", "--no-commit-id", "--name-only",
                     row["sha"] + "^1", row["sha"], "--", "voice/").stdout for row in rows)
         save(output, {"pre": pre, "branch": branch, "main": main, "commits": rows,
+                      "files": [os.fsdecode(name) for name in names if name],
                       "missing": missing, "voice": bool(voice), "phase": "prepared",
                       "expected": pre, "pending": None})
+
+
+def total(record: dict) -> str:
+    """A SHA-256 over the rest of a record of ac-release-edits.py, which keeps it there as `sum`."""
+    rest = json.dumps({key: value for key, value in record.items() if key != "sum"}, sort_keys=True)
+    return hashlib.sha256(rest.encode("ascii")).hexdigest()
+
+
+def set_aside(file: Path) -> dict:
+    """The record of the owner's edits, if each value in it is the one that was written; an OSError, ValueError,
+    KeyError or TypeError if not. The first version has no sum to show that, so there each row has to be whole: a
+    deleted file has no hash, and every other one has a hash, a copy and a mode."""
+    def whole(row):
+        there = [bool(row["sha"]), bool(row.get("copy")), "mode" in row]
+        return "index" in row and bool(row["state"]) and there == ["D" not in row["state"]] * 3
+    record = json.loads(file.read_text(encoding="utf-8"))
+    rows = record["files"]
+    first = (record["version"] == 1 and not {"sum", "onto"} & record.keys()
+             and len({row["path"] for row in rows}) == len(rows) and all(map(whole, rows)))
+    if (not first and (record["version"] != 2 or record["sum"] != total(record))
+            or not re.fullmatch("[0-9a-f]{40}", record["head"]) or type(record["home"]) is not bool):
+        raise ValueError("not as it was written")
+    return record
+
+
+def fits(path: Path, edits: Path) -> None:
+    """Whether the owner's set-aside edits can come home to the planned release (ac-release-edits.py): it is the one
+    they were merged onto, or changes none of their files. Bringing them back asks the same, but only when it is
+    installed."""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        record = set_aside(edits / "edits.json")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"no set-aside edits that can be read in {edits} ({type(exc).__name__})") from exc
+    if record["home"]:
+        raise Refused("these edits have come home since: set them aside again, into another folder")
+    if plan["pre"] != record["head"]:
+        raise Refused("the live branch isn't where it was when these edits were set aside")
+    if "onto" in record:
+        if plan["commits"][-1]["tree"] != record["onto"]["tree"]:
+            raise Refused("this is another release than the one that these edits were merged onto")
+        return
+    # A folder in a file's place meets it as well.
+    met = [name for name in plan["files"] for row in record["files"]
+           if f"{name}/".startswith(f"{row['path']}/") or f"{row['path']}/".startswith(f"{name}/")]
+    if met:
+        raise Refused(f"the release changes {', '.join(met[:5])}, which the owner edited, and nothing was merged: "
+                      "bring them back, then `ac-release-edits.py check` and `aside --merge`")
 
 
 def apply(root: Path, path: Path) -> None:
@@ -226,6 +278,8 @@ def main(args: list[str]) -> int:
         match args:
             case ["plan", root, revision, output, native, *commits]:
                 plan(Path(root), revision, Path(output), native == "1", commits)
+            case ["fits", path, edits]:
+                fits(Path(path), Path(edits))
             case ["apply", root, path]:
                 apply(Path(root), Path(path))
             case ["rollback", root, path]:
