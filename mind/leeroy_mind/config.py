@@ -94,7 +94,7 @@ DISCORD_WORDS_MAX = 200  # [talk] discord_words and dm_words
 DM_MIRROR_MAX = 10  # [talk] dm_mirror
 DM_WAIT_CAP_MAX = 3600  # [life] dm_wait_cap_s
 THINK_BUDGET_RANGE = (120, 320)  # [talk] think_budget: the beat's tokens; 320 still fits a full DM prompt
-_WARNED: set[str] = set()  # invalid [talk] and [life] values already logged in this process
+_WARNED: set[str] = set()  # invalid [talk], [romance] and [life] values already logged in this process
 LIFE_SWITCHES = ("state", "day_plans", "dungeons")  # [life] booleans: on when missing, off when invalid
 # The live model's switch from Orion (mind.log: the first start with another live model,
 # 2026-11-19 14:22:45 local): the WoW grounding's example lines are hers from before it
@@ -378,21 +378,13 @@ def _build(data: dict, source: str) -> MindConfig:
     built = {}
     for section, rules in _RULES.items():
         given = data.get(section, {})
-        if section == "talk" and type(given.get("aware", False)) is not bool:
-            log.warning("talk_aware_invalid key=aware")
-            given = dict(given, aware=False)
         values = {}
         for key, (check, want) in rules.items():
             v = given.get(key, defaults[section][key])
-            if (section == "talk" and key in ("realism", "texture", "combat_quiet", "dm_own_time",
-                                              "think_private", "recall_diversity",
-                                              "coherence", "coherence_length")
-                    and type(v) is not bool):
-                v = False
-            if section == "talk" and key in ("wow_grounding", "wow_topic") and type(v) is not bool:
-                if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
-                    _WARNED.add((key, repr(v)))
-                    log.warning("talk_%s_invalid key=%s want=a boolean default=false", key, key)
+            if section in ("talk", "romance") and want == "a boolean" and not check(v):
+                if (f"{section}.{key}", repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
+                    _WARNED.add((f"{section}.{key}", repr(v)))
+                    log.warning("%s_%s_invalid key=%s want=%s default=false", section, key, key, want)
                 v = False
             if section == "talk" and key == "wow_exemplars_before" and not check(v):
                 if (key, repr(v)) not in _WARNED:  # the default, logged once
@@ -400,13 +392,6 @@ def _build(data: dict, source: str) -> MindConfig:
                     log.warning("talk_wow_exemplars_before_invalid key=wow_exemplars_before "
                                 "want=%s default=%s", want, defaults[section][key])
                 v = defaults[section][key]
-            if (section == "talk" and key in ("intent", "situation", "shape", "invites", "lead",
-                                              "episodes", "restraint", "fight_silence")
-                    and type(v) is not bool):
-                if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
-                    _WARNED.add((key, repr(v)))
-                    log.warning("talk_%s_invalid key=%s want=%s default=false", key, key, want)
-                v = False
             if section == "talk" and key == "close_circle" and not check(v):
                 if (key, repr(v)) not in _WARNED:  # off, logged once (each login reads it again)
                     _WARNED.add((key, repr(v)))
@@ -419,8 +404,6 @@ def _build(data: dict, source: str) -> MindConfig:
                     log.warning("talk_%s_invalid key=%s want=%s default=%s", key, key,
                                 want, defaults[section][key])
                 v = defaults[section][key]
-            if section == 'romance' and key in ('activities', 'realism') and type(v) is not bool:
-                v = False
             if section == "life" and not check(v):
                 # a switch off, any other key its default (availability 0, dm_wait_cap_s 75,
                 # wow_vs_life 5), logged once a value

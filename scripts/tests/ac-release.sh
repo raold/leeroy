@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Git repositories, databases, executables and services below are all synthetic.
+#   ac-release.sh [only FILE | but FILE]   every file, only this one, or all but this one: CI has a job for each part
 set -euo pipefail
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 AC_RELEASE_TEST_BASH="${BASH:-bash}"
@@ -10,13 +11,27 @@ export python="${AC_RELEASE_TEST_PYTHON:-python3}" tests="$scripts/tests"
 jobs=${AC_RELEASE_TEST_JOBS:-${CI:+$(nproc)}}
 files=(
   test_release_sets.py test_ac_release.py test_release_approvals.py test_release_shown.py
-  test_release_simple.py
+  test_release_simple.py test_release_dungeons.py
   test_release_strand.py test_release_strand_traces.py test_release_courses.py test_release_beside.py
   test_release_gate.py test_release_machine.py test_release_steps.py test_release_rows.py
   test_release_running.py test_release_boot.py test_ac_release_native.py test_ac_release_import.py
   test_ac_release_edits.py test_ac_release_config.py test_ac_release_judged.py
-  test_ac_release_stopped.py
+  test_ac_release_stopped.py test_release_hangs.py
 )
+if [ $# -gt 0 ]; then
+  part=() known=""
+  for file in "${files[@]}"; do
+    if [ "$file" = "${2:-}" ]; then
+      known=$file
+      if [ "$1" = only ]; then part+=("$file"); fi
+    elif [ "$1" = but ]; then part+=("$file"); fi
+  done
+  if [ $# -ne 2 ] || [ -z "$known" ] || [ ${#part[@]} -eq 0 ]; then
+    echo "usage: ac-release.sh [only FILE | but FILE], FILE one of its own" >&2
+    exit 2
+  fi
+  files=("${part[@]}")
+fi
 one() {  # what a file says in one piece, whatever runs beside it
   local said code=0
   said=$("$python" "$tests/$1" 2>&1) || code=$?

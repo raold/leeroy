@@ -885,6 +885,7 @@ guess its split base or set its Git upstream to the unsplit repository.
 matching checks, fastest first: `<windows.h>` macro names in added module code,
 mind migration numbering against the merge target, the patch series entries the
 live module checkouts lack (rehearsed in temporary clones, then the pin guard),
+the modules' scripts that see sent packets against the list the guild calendar accepts,
 the mind's bridge, protocol, wire and contract test files, an MSVC `cl /Zs`
 of the changed mod-leeroy files with the live build's include paths and
 defines, and the branch's
@@ -971,7 +972,8 @@ temporary repositories, synthetic databases and stub services.
 A dungeon that the dojo has judged goes live with `ac-release-judged.py`, started
 from a checkout of `main` and never from the live one. It rests on
 `ac-release-native.py`, which reads the evidence: the dojo's reports and the lines
-a person has signed.
+a person has signed. Its `restart` reads a finished restart test alone, with the
+same code, so that whatever lacks in it is known right after the test.
 
 ```bash
 python scripts/ac-release-judged.py check ...   # read, rehearse and say how the gate stands; changes nothing live
@@ -982,15 +984,18 @@ python scripts/ac-release-judged.py after --settings <file> --out <folder>      
 
 `--help` on each lists its arguments. Every end prints how each step stands and, if
 something is wrong, what runs now and the command that takes the release back.
+`go` ends with the hash of the server that it left running, in `worldserver.sha256`
+in its folder: a later release that needs the same build asks for it. `after` adds it
+if it is missing.
 
 ### CI
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | main pushes and nightly (every suite), pull requests (the suites the changes can affect, see below) | shellcheck on `scripts/` and the scripts' self-tests, gitleaks over each push's and pull request's commits and nightly over the whole history, the mod-leeroy and mod-dojo unit tests, the client addons' Lua tests and the level 81-90 data tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice, selfie and picker Python 3.12 suites, the dojo's suite, micro-sim tests and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
+| `ci` | main pushes and nightly (every suite), pull requests (the suites the changes can affect, see below) | shellcheck on `scripts/` and the scripts' self-tests, those of the release scripts in two jobs of their own, whose failure also fails the required `shellcheck` job, gitleaks over each push's and pull request's commits and nightly over the whole history, the mod-leeroy and mod-dojo unit tests, the client addons' Lua tests and the level 81-90 data tests, the mind's Python 3.14 suite (its Hypothesis property tests derandomized under the `ci` profile), the console's browser tests, the voice, selfie and picker Python 3.12 suites, the dojo's suite, micro-sim tests and fake-worker protocol smoke, and a headless cross-service rehearsal in separate environments |
 | `patches` | patch or base changes, nightly | on such a change to the live install's pinned bases, nightly and by hand to the newest upstream: applies the patches to mod-playerbots, then the dojo's series on top (plus playerbots' codestyle check and both series' regression tests), to mod-ollama-chat, to mod-dungeon-clear (plus its lints) and to mod-individual-progression (plus the level 80-90 PvP bracket test); a nightly failure opens a `patch-drift` issue; the nightly-only `upstream-tip` job also runs `scripts/verify/run.sh`'s patch check (pin guard included) on the newest upstream tips of mod-playerbots, mod-dungeon-clear and mod-individual-progression, and opens its own issue |
 | `build` | patch or module changes, weekly | compiles the fork core with the patched playerbots, patched mod-ollama-chat, patched mod-dungeon-clear, mod-transmog, mod-leeroy and mod-dojo's disabled variant (clang, `-Werror`, ccache), then runs dungeon-clear's gtest suites, upstream's and its patches', and checks mod-dojo's training variant for compile errors (`scripts/ci/dojo_syntax.py`; no objects, no linking) |
-| `verify` | pull requests | the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; a failed check fails the job, a warning does not (the job is still called `verify-observe`, the required check's name) |
+| `verify` | pull requests | the portable parts of `scripts/verify/run.sh` (macro names, the patch series on the live install's pinned upstream bases with the pin guard, the modules' packet scripts against the calendar's list, migrations on a fixture database at the base's schema) and a warning when a pull request changes workflows together with code; a failed check fails the job, a warning does not (the job is still called `verify-observe`, the required check's name) |
 | `release` | `v*` tag | GitHub release with the patches, modules, configs and scripts |
 
 On a pull request the `plan` job of `ci` reads the changed files and skips each

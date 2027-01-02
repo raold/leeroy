@@ -409,7 +409,7 @@ class _Parsed:
         return p
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -432,7 +432,7 @@ class _Parsed:
         """Malformed, with the reason, unless dungeon-clear's record and the log both say that the run ended before the
         first boss: the opening line and the mech line whole, every count of a fight or a step 0, and no line but those
         of the way to her."""
-        g.met_no_boss(self.run, MET, BEFORE_NAZJAR)
+        g.met_no_boss(self.run, MET, BEFORE_NAZJAR, ENTRIES)
         if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
             raise Malformed("not one opening line")
         if "mech" in self.bad:
@@ -525,8 +525,9 @@ class _Parsed:
         self.flats = _rows(self.run.lines, "dojo_tott_flat", FLAT)
 
     def cleared(self) -> bool | None:
-        """True or False for a judged run, None when its record or its mech line is unusable."""
-        if self.run.crashed or self.run.manual:
+        """True or False for a judged run, None when its record or its mech line is unusable. Never True once the party
+        regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         if "record" in self.bad or "mech" in self.bad:
             return None
@@ -537,8 +538,8 @@ class _Parsed:
 
 
 def cleared(run: Run) -> bool | None:
-    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run; None
-    when the record or the mech line is unusable."""
+    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run nor one
+    whose party regrouped; None when the record or the mech line is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -575,7 +576,7 @@ def _lost(p: _Parsed, boss: str) -> bool:
     """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read,
     dungeon-clear's record names his kill, or anything tells of him while no encounter line does. A run that fought him
     and never killed him has those, and is none of his kills."""
-    return boss not in p.done and (
+    return boss not in p.done and boss not in g.late(p) and (
         p.torn or boss in p.dead or any(MET.get(entry) == boss for entry in g.killed(p.run.record))
         or boss not in p.engaged | p.wiped and _fought(p, boss))
 
@@ -635,6 +636,14 @@ def _enslaves_timed(runs: list[_Parsed], unread: int):
     if lost:
         detail += ", not timed in " + ", ".join(lost)
     return (None if verdict and (lost or not timed) else verdict), detail
+
+
+def _enslave_hidden(runs: list[_Parsed]) -> list:
+    """The runs left out after a regroup whose longest Enslave may hide a shorter one that broke the bar before it. Over
+    the script's 20 s what it may last hangs on the update interval of that one alone (PM, 2027-01-01)."""
+    rest = {id(p) for p in g.before_regroup(runs, "ghursha")[0]}
+    return [(None, f"run {p.number}: the party regrouped, and its longest Enslave of {_m(p, 'enslave_ms_max')} ms may "
+                   f"hide another one") for p in runs if id(p) not in rest and _m(p, "enslave_ms_max") > ENSLAVE_MS]
 
 
 def _enslaves(runs: list[_Parsed], unread: int):
@@ -738,6 +747,7 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
         return lambda p: boss in p.done and ok(p)
 
     lo, hi = ERUNAK_RELEASE_PCT
+    his, left = g.before_regroup(runs, "ghursha")
     return [
         _every_kill(runs, "nazjar", lambda p: _m(p, "nazjar_shields") >= 2, "both shield phases in Naz'jar kills",
                     unread),
@@ -751,12 +761,13 @@ def _mechanics(runs: list[_Parsed], unread: int, most: dict | None = None):
                     f"Erunak let go at {lo}-{hi}%, then friendly", unread),
         g.shown(_begun(runs, "ghursha", "absorb_casts", lambda p: _m(p, "absorb_heal_pct") < 5,
                        "Absorb Magic healed under 5%", unread), most, "absorb_heal_pct"),
-        _enslaves_timed(runs, unread),
+        _enslaves_timed(his, unread),
+        *_enslave_hidden(runs),
         g.ratio(runs, did("ghursha", lambda p: _m(p, "agony_interrupts") >= 1), 8, "Unrelenting Agony interrupted",
                 unread),
         _ozumat_end(runs, unread),
-        _enslaves(runs, unread),
-        _reached(runs, "nazjar", "ghursha", "ozumat"),
+        _enslaves(his, unread),
+        _reached(runs, "nazjar", "ghursha", "ozumat"), *left,
     ]
 
 
@@ -817,11 +828,14 @@ def _past(p: _Parsed, key: str) -> str:
     return g.TORN if p.torn else ""
 
 
-def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, label: str, torn=()):
+def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, label: str, torn=(), closers=()):
     """Rule E for a reading that begins somewhere in the run. `start` is its step of COURSE and why a run without it has
     no reading: one that tells of anything behind it did get there, and is unread. `torn` holds other (without(run),
-    why) of an unread run. The runs that never got there are left out by name."""
+    why) of an unread run. The runs that never got there are left out by name, and so are those whose party regrouped
+    before the `closers` were dead."""
     key, why = start
+    everyone = len(runs)
+    runs, left = g.before_regroup(runs, *closers)
     without = [p for p in runs if _m(p, key) == 0]
     gone = [p for p in without if not _past(p, key)]
     blank = [(p, f"{why}, though {_past(p, key)}") for p in without if _past(p, key)]
@@ -830,21 +844,23 @@ def _every_read(runs: list[_Parsed], unread: int, start: tuple[str, str], ok, la
     verdict, detail = g.every([p for p in runs if id(p) not in out], ok, label, unread + len(blank))
     if blank:
         detail += "; no reading in " + ", ".join(f"run {p.number} ({w})" for p, w in blank)
-    there = SET_82 - unread - len(gone)
+    there = SET_82 - unread - len(gone) - (everyone - len(runs))
     named = ", not " + ", ".join(f"run {p.number} ({why})" for p in gone) if gone else ""
     return [(verdict, detail), (True if there >= REACHED_NEED else None,
-                                f"{there} of {SET_82} runs got there (needs {REACHED_NEED}){named}")]
+                                f"{there} of {SET_82} runs got there (needs {REACHED_NEED}){named}"), *left]
 
 
 def _door1(runs: list[_Parsed], unread: int):
     """C1 reads every run. The samples begin with the first invaders, before the first boss: a run without one has lost
-    them, or it ended before any fight, and then no other bar on a fight can read it either."""
+    them, or it ended before any fight, and then no other bar on a fight can read it either. Only a run whose party
+    regrouped is left out, beside nine others: its invaders come until the end."""
+    runs, left = g.before_regroup(runs, need=REACHED_NEED)
     blank = [p for p in runs if not _m(p, "door1_samples")]
     verdict, detail = g.every([p for p in runs if _m(p, "door1_samples")], lambda p: _m(p, "door1_shut") == 0,
                               "door 1 open at every sample", unread + len(blank))
     if blank:
         detail += "; no reading in " + ", ".join(f"run {p.number} (no door 1 sample)" for p in blank)
-    return [(verdict, detail)]
+    return [(verdict, detail), *left]
 
 
 def _ulthok(most: dict, both: list[_Parsed]):
@@ -856,10 +872,10 @@ def _ulthok(most: dict, both: list[_Parsed]):
                     and _m(p, "stalls_before_ulthok") == 0)
         unseen = (lambda p: (_m(p, "defense_used") and (_m(p, "before_ulthok_samples") or 0) < BEFORE_ULTHOK_S
                              and ok(p)), f"dungeon-clear not read for {BEFORE_ULTHOK_S} s before Ulthok")
-        verdict, there = _every_read(runs, unread, ("defense_used", "the defense system never used"), ok,
-                                     "Ulthok summoned within 60 s of the defense system, no dc stall between",
-                                     (unseen,))
-        return [g.stalls(verdict, most, both), there]
+        verdict, *there = _every_read(runs, unread, ("defense_used", "the defense system never used"), ok,
+                                      "Ulthok summoned within 60 s of the defense system, no dc stall between",
+                                      (unseen,), ("ulthok",))
+        return [g.stalls(verdict, most, both), *there]
     return parts
 
 
@@ -902,7 +918,8 @@ def _neptulon(runs: list[_Parsed], unread: int):
     def lost(p):
         """The mask names a kill without its lines, or there is none to tell or to believe, or another line tells of
         him."""
-        return "ozumat" not in p.done and ("mech" in p.bad or p.mech.get("done_mask", him) & him or _lost(p, "ozumat"))
+        return "ozumat" not in {*p.done, *g.late(p)} and (
+            "mech" in p.bad or p.mech.get("done_mask", him) & him or _lost(p, "ozumat"))
     unread += sum(1 for p in runs if lost(p))
     if not kills:
         return [(None, "no Ozumat kill")]
@@ -917,8 +934,9 @@ def _neptulon(runs: list[_Parsed], unread: int):
 def _charm(runs: list[_Parsed], unread: int):
     """Nobody charmed at any of his ends could not have stayed charmed after one: no data (PM 2026-12-24, rule A). No
     more could they in a set whose lines tell of no pull of his, unless one shows a member still charmed."""
+    runs, left = g.before_regroup(runs, "ghursha")
     if not unread and not any("ghursha" in p.engaged or _m(p, "charm_after_ms_max") > 2000 for p in runs):
-        return [(None, "no run reached Ghur'sha")]
+        return [(None, "no run reached Ghur'sha"), *left]
     verdict, detail = g.every(runs, lambda p: _m(p, "charm_after_ms_max") <= 2000,
                               "nobody charmed 2 s after Ghur'sha's death, a wipe or an evade", unread)
     fought = sum(1 for p in runs if "ghursha" in p.engaged)
@@ -931,7 +949,7 @@ def _charm(runs: list[_Parsed], unread: int):
         charmed = sum(seen)
         parts.append((True, f"{charmed} charmed as he ended") if charmed else
                      (None, "nobody charmed as Ghur'sha ended"))
-    return [(verdict, detail), *parts]
+    return [(verdict, detail), *parts, *left]
 
 
 def _flat(runs: list[_Parsed]) -> Gate:
@@ -1125,23 +1143,26 @@ def judge(set_82: list[Run], set_80: list[Run], stimuli: dict[str, list[str]], b
     b = [_Parsed.of(r, i) for i, r in enumerate(set_80, 1)]
     most = g.seen(a + b, stimuli, shows, named)
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
-        "G4": _set_gate("G4", a, ("encounter",),
-                        lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott",
-                     BOSSES),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"), 
-                        lambda rs, unread: _mechanics(rs, unread, most), True),
-        **{name: stim[name] for name in ("G8", "G9", "G10", "G11")},
-        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
-        "C1": _set_gate("C1", a, ("mech",), _door1, True),
-        "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
-        "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stim["C3-S4"]), True),
-        "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
-        "C6": _flat(a), "C7": _reach_seen(a),
-    }
+
+    def gates_of(a, b):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": g.clears("G2", a, SET_82, CLEARS_82, True), "G3": g.clears("G3", b, SET_80, CLEARS_80, True),
+            "G4": _set_gate("G4", a, ("encounter",),
+                            lambda rs: g.fight_length(rs, BOSSES, WINDOWS_MS, MIN_KILL_MS, FLOORS_MS)),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), lambda rs: g.deaths(rs, BOSSES)), a, "tott",
+                         BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), lambda rs: g.not_trivial(rs, TOUGH, TOUGH_NEED)),
+            "G7": _set_gate("G7", a, ("encounter", "fight", "mech", "agony"),
+                            lambda rs, unread: _mechanics(rs, unread, most), True),
+            **{name: stim[name] for name in ("G8", "G9", "G10", "G11")},
+            "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _reach, True),
+            "C1": _set_gate("C1", a, ("mech",), _door1, True),
+            "C2": _set_gate("C2", a, ("encounter", "mech"), _ulthok(most, a + b), True),
+            "C3": _set_gate("C3", a, ("encounter", "mech"), _door4(stim["C3-S4"]), True),
+            "C4": _set_gate("C4", a, ("encounter", "fight", "neptulon"), _neptulon, True),
+            "C5": _set_gate("C5", a, ("encounter", "mech"), _charm, True),
+            "C6": _flat(a), "C7": _reach_seen(a),
+        }
+    gates = g.after_regroups(gates_of, (a, b), ENTRIES)
     return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

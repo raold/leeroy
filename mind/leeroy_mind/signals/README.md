@@ -36,7 +36,8 @@ The explicit control op replaces that line's current vote and reason chips:
 `feedback` args are `{"line_id": 12, "value": 1, "reasons": ["funny"]}`.
 Accepted reasons: funny, in-character, boring, repetitive, weird, too-much,
 wrong-facts. Normal control key/enabled/stopping gates apply, and signals must be
-enabled. The line must exist and originate from a member. No console UI yet.
+enabled. The line must exist and originate from a member. In the console, the rating controls
+on members' lines send this op.
 
 ## Attribution and coverage
 
@@ -76,8 +77,6 @@ not every movement. Tests supply synthetic authoritative rest explicitly.
 ## The guild Discord
 
 His console Discord is observed too (migration `*_discord_signals.sql` adds the kinds above).
-Before it, a Discord line was never visible to the capture and his posts never reached it, so a
-week of DMs produced no observation at all.
 
 - **Which lines wait for him.** A member's Discord line addressed to him: her DM to him, an
   answer to his post, a line naming him. The guild Discord is his own server, so he reads every

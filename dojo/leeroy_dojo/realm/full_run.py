@@ -1,6 +1,11 @@
 """`realm full-run --dungeon KEY --seed N`: one run of a dungeon from its entrance to its end, for a person to read (PM,
-2026-12-31). It is no gate and no gate reads it: it says which bosses fell and when, who died and what the group was
-fighting then, how long the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
+2026-12-31). It is no gate: it says which bosses fell and when, who died and what the group was fighting then, how long
+the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
+
+One reader may count it, for the dungeons in COUNTED alone (PM, 2027-01-01): the release check, as one of the three
+clears of the owner's shorter rule. That takes both: every boss died, and `cleared`, which says that dungeon-clear
+itself calls the run a success and that its group is known not to have started again at the entrance. No set and no gate
+of a set reads it.
 
 The run is a set's one-run plan (`sets.run_one`), at the level and gear of the dungeon's set A, behind the sets' own
 checks and in a world of its own. Unlike a set it asks for no stimuli, refuses no party and forces no story: the
@@ -24,12 +29,15 @@ import time
 import uuid
 from pathlib import Path
 
-from . import gear, mysql, sets, world
+from . import gates, gear, mysql, sets, world
 from .layout import LayoutError
 from .ra import RaError
 
 FIRST_SEED = 101
 NOTICE = "This is one full run for a person to read, not a gate: no gate may read it."
+COUNTED = ("tjs", "sc", "tott")  # the owner's shorter rule (2027-01-01) asks three clears of these
+COUNTS = ("This is one full run for a person to read, not a gate. Cleared without a regroup, it counts as one of the "
+          "three clears of the owner's shorter rule, and nowhere else: no set and no gate of a set may read it.")
 ERRORS = ("error", "shutdown_error")
 NO_TANK = dict(map=0, x=0, y=0, z=0)  # dungeon-clear found none at the end
 
@@ -46,7 +54,12 @@ def read(record: dict) -> dict:
     # A boss the roster doesn't know has no entry, like an objective, which alone comes "via" an anchor.
     beaten = {boss["name"]: take("t", int, boss) for boss in take("bossTimeline", list) if boss["via"] != "anchor"}
     roster, steps, spot = take("bossRoster", list), take("statusTimeline", list), take("finalTankPos", dict)
-    return dict(cleared=take("result", str) == "success", result=record["result"],
+    try:
+        regrouped = [second for second, _ in gates.regroups(gates.Run(record=record, lines=[]))]
+    except gates.Malformed:
+        regrouped = None  # nobody can tell, so it is no clear either (PM, 2027-01-01)
+    return dict(cleared=take("result", str) == "success" and regrouped == [], result=record["result"],
+                regrouped=regrouped,
                 why=take("failReason", str) or take("disableReason", str), seconds=take("durationS", int),
                 bosses=[dict(name=name, at=beaten.get(name)) for name in dict.fromkeys([*roster, *beaten])],
                 steps=[take("bossesKilled", int), take("bossesTotal", int)],
@@ -163,9 +176,14 @@ def text(report: dict) -> str:
     if found is None:
         state = "NOT played" if report["paused"] else "no result"
     else:
-        fell = sum(boss["at"] is not None for boss in found["bosses"])
-        state = (f"{'cleared' if found['cleared'] else 'NOT cleared'}, {fell} of {len(found['bosses'])} bosses, "
-                 f"{_clock(found['seconds'])}")
+        again = "not known" if found["regrouped"] is None else ", ".join(map(_clock, found["regrouped"]))
+        fell = f"{sum(boss['at'] is not None for boss in found['bosses'])} of {len(found['bosses'])} bosses"
+        if found["result"] == "success" and again:
+            what = "it is not known whether the group regrouped" if found["regrouped"] is None else (
+                f"the group regrouped at {again}")
+            state = f"{fell} dead, but {what}, so it does NOT count as a clear, {_clock(found['seconds'])}"
+        else:
+            state = f"{'cleared' if found['cleared'] else 'NOT cleared'}, {fell}, {_clock(found['seconds'])}"
         if faults:  # the headline is what people pass on
             state = f"no result ({faults}), the record says: {state}"
     if report["paused"]:
@@ -179,6 +197,8 @@ def text(report: dict) -> str:
         tank = found["tank"]
         says += [f"{boss['name']}: {'not beaten' if boss['at'] is None else _clock(boss['at'])}"
                  for boss in found["bosses"]]
+        if again:
+            says.append(f"regrouped: {'at ' * bool(found['regrouped'])}{again}")
         says += [f"steps: {found['steps'][0]} of {found['steps'][1]}",
                  "ended: " + ", ".join(filter(None, (found["result"], found["why"], found["stall"]))),
                  f"last: {found['last'] or 'nothing noted'}",
@@ -188,4 +208,5 @@ def text(report: dict) -> str:
                  + (f", while fighting {death['fighting']}" if death["fighting"] else "") for death in found["deaths"]]
     head = (f"{report['label']} full run, seed {report['seed']}, level {report['level']}, item level {report['ilvl']}: "
             f"{state} ({report['out']})")
-    return "\n".join([NOTICE, head, *(f"     {line}" for line in says)]) + "\n"
+    notice = COUNTS if report["dungeon"] in COUNTED else NOTICE
+    return "\n".join([notice, head, *(f"     {line}" for line in says)]) + "\n"

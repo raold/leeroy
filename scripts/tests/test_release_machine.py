@@ -133,6 +133,13 @@ class ProgramsTest(MachineCase):
         self.answers = [self.listed((4, "System", ""), (9, "cl.exe", "C:\\VS\\cl.exe"))]
         self.assertEqual(self.machine.programs(), [("System", None), ("cl.exe", "C:\\VS\\cl.exe")])
 
+    def test_the_file_that_a_process_runs(self):
+        for pid, path in ((9, "D:\\other\\worldserver.exe"), (4, None), (11, None)):
+            with self.subTest(pid=pid):
+                self.answers = [self.listed((4, "System", ""), (7, "worldserver.exe", self.machine.worldserver),
+                                            (9, "worldserver.exe", "D:\\other\\worldserver.exe"))]
+                self.assertEqual(getattr(self.machine, "file_of", lambda _: "nobody can say")(pid), path)
+
     def test_a_list_that_was_cut_off_raises(self):
         for answer in (self.listed((4, "System", ""), end=False), (1, ""), (0, "")):
             with self.subTest(answer=answer), self.assertRaises((OSError, ValueError)):

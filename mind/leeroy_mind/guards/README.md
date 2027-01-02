@@ -15,32 +15,21 @@ memory adds a repetition reason; a new fact about an old topic remains allowed.
 ## Configuration
 
 The core config accepts this extension. Call `load_guards_config(path)` separately
-when constructing `GuardStores`. No live configuration is changed by this package.
-Missing settings mean the defaults (the guards on); malformed or unknown settings disable the
+when constructing `GuardStores`. Missing settings mean the defaults (the guards on); malformed or unknown settings disable the
 whole table.
 
-```toml
-[guards]
-enabled = false
-semantic_enabled = false
-repeat_overlap = 0.70
-repeat_cosine = 0.94
-parent_cosine = 0.20
-thread_cosine = 0.25
-repeat_seconds = 259200
-gag_daily_cap = 2
-stock_daily_cap = 3
-phrase_cooldown = true
+The switches, on by default:
 
-[guards.gag_caps]
-"7" = 1
-```
+| Key | What it does |
+|---|---|
+| `enabled` | the review before every line |
+| `semantic_enabled` | also compares meaning, with the embedding model; it has its own switch because its thresholds depend on that model |
+| `phrase_cooldown` | the phrase rules below |
 
-These are provisional task-12 thresholds. Its embedding measurements used fake
-word-hash vectors, so semantic enforcement has its own switch, `semantic_enabled` (on by
-default since 2026-11-25), for calibration with the caller's embedding model. Lexical overlap and cosine
-trigger at `>=`; relevance requires both scores strictly below their thresholds.
-Fewer than four words bypass near-duplicate and semantic relevance checks.
+The thresholds and the daily caps (`repeat_*`, `parent_cosine`, `thread_cosine`, `anchor_cosine`,
+`gag_daily_cap`, `stock_daily_cap` and `[guards.gag_caps]`, a cap by gag id) are in `config.py`, class
+`GuardsCfg`. Lexical overlap and cosine trigger at `>=`; relevance requires both scores strictly
+below their thresholds. Fewer than four words bypass near-duplicate and semantic relevance checks.
 
 ## Inputs and visibility
 
@@ -96,36 +85,28 @@ For answers owed to the owner, a second unfavorable verdict is advisory: send
 the better screened candidate. React also prompts one attempt at a real answer.
 Existing hard content, name, slash and delivery gates still apply.
 
-`echo_parent` (owner, 2026-11-14) is a drop code that stays hard even when the
+`echo_parent` is a drop code that stays hard even when the
 answer is owed: a draft that says back the message it answers (the whole of a
 message of 6 or more words in the same mood, a question as a question or a statement
 as a statement, its letters 90% alike; or a run of 8 words copied from one of his
 statements; apostrophes ignored, her own lines never count) is never sent, and never
 chosen as the owed answer's fallback. When both drafts echo, the answer drops
 (`guard_echo`). The screened retry is told what is wrong in words
-(`review.rewrite_hint`), not by code names, which the model could not act on.
-Measured on the live history before the change: it flagged exactly the 3 echoes
-among 84 Discord replies to him and none of 683 whisper replies. Turning his
+(`review.rewrite_hint`), not by code names, which the model could not act on. Turning his
 question into its answer ("Are the flasks ready?" / "The flasks are ready.") is an answer.
 
-Widened (identity audit, 2026-11-15) with the thresholds otherwise unchanged: a run of
-8 words copied across his sentences (a question among them) is an echo, and so is her
+A run of 8 words copied across his sentences (a question among them) is an echo too, and so is her
 line opening with his first 5 words or more when the copy carries past the end of his
-first sentence and that first sentence has 3 words or more ("are you sure? its
-kinda..."). A run inside one question of his is still an answer, and so is his short first
-sentence said back alone ("you drive me wild" / "you drive me wild too") or after a short
-interjection ("haha. you drive me wild" / "haha you drive me wild too"). Words he asked
-for are the answer, never an echo ("repeat after me...", "now say it:"; never "i'd say
-that's fair"). On 2,063 stored replies that follow his line in their conversation it
-flags exactly the 4 known echoes (the 3 above and the cross-sentence copy that passed the
-first version).
+first sentence and that first sentence has 3 words or more. A run inside one question of his is
+still an answer, and so is his short first sentence said back alone or with one more word ("i like
+mages" / "i like mages too"), also after a short interjection. Words he asked for are the answer,
+never an echo ("repeat after me...", "now say it:"; never "i'd say that's fair").
 
-## Identity (identity audit, 2026-11-15)
+## Identity
 
 `self_male_slip` (a woman's draft) and `self_female_slip` (a man's) are rewrite codes
-for a member speaking with the other sex's body or role in the first person (`identity.py`:
-"my" plus anatomy, "i'm a real gentleman", "i'm not some nice gentleman", "as a guy, i",
-"bury myself in you", a first-person "i'll ... in you"; the mirror list for men). Never
+for a member speaking with the other sex's body or role in the first person (`identity.py` holds the
+lists: anatomy, "i'm a real gentleman", "i'm not some nice gentleman", "as a guy, i"). Never
 counted: her words about him, a bare correction ("i'm not a guy lol"), self-mockery and
 idioms ("i'm such a dad", "a dad joke", "i'm your man for the job", "i'm not some guy",
 "i'm such a mom", "a mom friend"), quoted words, and a sentence reporting what someone said
@@ -134,14 +115,13 @@ never chosen as an owed answer's fallback.
 
 A draft with a hard code is never the turn the model goes on from: its retry is the composed
 prompt with what was wrong said at the end of the instruction (`review.fresh_hint`), never
-the draft as an assistant turn (the audit: the model reads the last text and continues it).
-Owed answers never vanish (owner, 2026-11-15: every message from him gets a reply): when
+the draft as an assistant turn, which the model would read and continue.
+Owed answers never vanish (every message from him gets a reply): when
 every draft had a hard problem, the pipeline sends the longest clean part of any draft that
 slipped (each slipping sentence left out, at least 3 words, a tie to the earlier draft,
 reviewed again with nothing hard left), else makes one fresh generation the same way and
 sends it if nothing hard remains, and only then drops (`guard_identity` after a slip,
-`guard_echo` after echoes). An unowed line that slips twice is dropped. On the stored
-history the lists flag the 5 known slips and nothing else.
+`guard_echo` after echoes). An unowed line that slips twice is dropped.
 
 `persona_conflict` is a rewrite code for a first-person line contradicting the speaker's
 own persona (`personas.facts`: who she lives with, her kids, her pets, her job, her
@@ -154,9 +134,7 @@ something against her, the guard reads her active `owner` memories (godmode impl
 seeded history) and his godmode life events in force (`facts.owner_texts`), and a topic one
 names (a partner, kids, pets, where she lives, her job) is never held against her. The
 persona also outranks stored chat claims: a `claim_conflict` whose claim itself contradicts
-the persona (an echo or an invention stored as hers) is ignored. On the stored history it
-flags 6 lines, all inventions (pets, a son, an echoed "single, no kids"); one member's "my
-dog" lines are not flagged because the owner's seeded history gives her a dog. The persona
+the persona (an echo or an invention stored as hers) is ignored. The persona
 row is read with the role, in the same statement; the owner's edits only on a conflict.
 
 A rewrite takes priority over drop, which takes priority over react. The optional
@@ -189,9 +167,8 @@ check; malformed receipts return a fixed rewrite code rather than resetting caps
 
 ## Phrase cooldown
 
-`phrases.py` (2026-11-15, the owner's Turing-test push) works on phrases, where the
-line overlap above works on whole lines: of 255 lines that reused a 4-word run from the
-member's last 3 days, only 14 reached the 0.70 overlap. With `phrase_cooldown = true`
+`phrases.py` works on phrases, where the line overlap above works on whole lines: most lines that
+reuse a run of her own words stay far below the line overlap. With `phrase_cooldown = true`
 (the default; `false` turns it off, restart the mind) a draft gets a rewrite code when
 one of its phrases is:
 
@@ -210,19 +187,18 @@ battleground or arena name the code knows (`wow.py`, so a lowercase "the lich ki
 name too) and no capitalised proper noun. Words are folded first: case, apostrophes, `u`/`ur`, `gonna`, `rn` and the cast's
 other abbreviations, so stored (styled) lines and the plain draft compare. Item placeholders,
 bracketed names, URLs and mentions break a phrase. The conversation's subject is never her
-tic (owner's live DM test, 2026-11-16: a sandbox replay of his DM session had all 6 answers
-rewritten, four of them for the place and plans he was writing about, said back): the
+tic, or every answer about what he is writing about would be rewritten: the
 subject is the content words (outside `STOP`) he and other members wrote in this conversation
 in the last 3 hours, each speaker's newest 10 lines, with simple inflections folded (two words
 of 4+ letters sharing a prefix of 4 letters and all but 2 letters of the shorter:
 "norway"/"norwegian", "fast"/"faster"). A phrase whose every content word is in the subject is its
 topic for all three phrase rules; a two-word phrase is no candidate when either word is; a
-stock entry is skipped only when its content words are his (his "thinking about you" said
+stock entry is skipped only when its content words are his (his own words said
 back), since the cast saying it is what the stock ration is for.
 `stock_phrases.txt` holds the curated stock roleplay and AI phrases; its header says how to
 extend it ("^" anchors one to a clause opening: `^at least` is the consolation frame).
 
-Its lines come in two classes (controller ruling, 2026-11-16). A leading `!` marks **slop**
+Its lines come in two classes. A leading `!` marks **slop**
 (the roleplay epithets and tics: "you absolute ...", "menace", "the audacity", "lose my mind"):
 over its ration it is a rewrite on every turn. Every other line is **common** ("sitting here",
 "every single", "at least", "i swear"): over its ration it is a rewrite only on a turn not owed
@@ -232,9 +208,7 @@ the list's own words for it, the line goes out with no extra model call, and her
 instruction ends "Don't say '<entry>' again; say it your own way or not at all." (the
 pipeline's `_phrase_pending`, kept 12 hours, cleared once that turn is said; mind.log
 `phrase_hint_pending guid= n=`, a count only). `stock_cast`'s guild-wide ration is unchanged
-on turns not owed to him. Replay of his DM drafts (owed): the sandbox session's 6 first drafts
-went from 6 rewritten to 1 (a non-stock phrase), 3 leaving a hint; the 7 live drafts of
-2026-11-16 from 5 to 2 (both slop), 4 leaving a hint.
+on turns not owed to him.
 
 Two bounded reads per draft: the names (persona, `meta human_name`, active nicknames) and
 the last 72 hours of member and owner lines (`chat_line_ts`, at most 4,000 rows). A line
@@ -266,20 +240,8 @@ other cut could change what she answered, so the retry goes as written; it is ne
 for a phrase alone and never dropped `expired` on this path. Any other code on the retry
 keeps the old rule.
 
-Replay on the live history (read-only, 2026-10-31 to 2026-11-15, 4,425 member lines
-without templates and short `gz`): 502 lines flagged (11.3%; game 7.4%, voice 9.3%,
-Discord 20.8%), 185 of them answers owed to him. `phrase_conversation` 161,
-`phrase_day` 95, `phrase_cast` 36, `stock_member` 120, `stock_cast` 291 (a line can
-carry several). Of the 226 lines reusing a 4-word run of hers from the last 3 days, 140
-(62%) are flagged. A hand-judged sample of 60 flagged lines: 45 real tics or cross-member
-sameness, 9 borderline (ordinary "at least", "every single"), 6 false positives (topic
-nouns only she repeated in one conversation: "grain density", "chicken wrap"). Mean check
-4.7 ms. A false positive costs the one retry; if the retry keeps the phrase (a topic noun
-often is the subject), a non-owed line is then clause-cut or dropped, an owed one goes as
-written. Replay measures flag rate on what was said, not behaviour after rewrites. These
-numbers predate the subject rules and the slop/common classes of 2026-11-16, which only ever
-flag less; on the sandbox DM session the drafts the guard reviewed went from 6 of 6 rewritten
-to 0 of 6 (2 leaving a hint for her next turn).
+The false alarms are mostly topic nouns that only she repeated in one conversation. A false positive costs the one retry; if the retry keeps the phrase, a non-owed line is
+then clause-cut or dropped, an owed one goes as written.
 
 To replay (for example after extending the list), open `mind.db` with `?mode=ro` and, for
 each member line of `chat_line` (`origin='mind'`, oldest first), call
@@ -290,10 +252,9 @@ own evidence. Leave out template lines (`utterance.why` `say_as`) and short `gz`
 Rollback: remove `phrase_cooldown` from `[guards]` before running older code, which reads
 an unknown key as an invalid table and turns all guards off.
 
-## His line said back as her opener, and a member's wrong pronoun (2026-11-16)
+## His line said back as her opener, and a member's wrong pronoun
 
-The evening DM audit (38 graded answers to his whispers and DMs after #347) found echoes in 10
-and none was a copy `echo_parent` holds: his short line said back as her first words, quoted
+Most echoes are no copy that `echo_parent` holds: his short line said back as her first words, quoted
 back, or what he said he did restated to him as "you ...?". Two soft codes, no switch, on every
 channel (they need `[guards] enabled`):
 
@@ -314,14 +275,7 @@ channel (they need `[guards] enabled`):
   `human_name`, `GuardStores.his_names`), a game name, a person or pet word. The hint names
   the member and the pronouns only (`Verdict.pronouns`, repr-hidden).
 
-Measured offline (read-only, counts): on the 10 graded echoes 8 caught (the misses: an echo
-deep in a run-on, one of an earlier message), 0 of 28 clean answers flagged; pre-#347 run 5 of
-11, 0 of 27; 2 of 200 random stored answers to his lines flagged, both his line said back (18 of
-all 2,074, each on reading his line said back). `member_misgender`: both graded cases caught, 0
-of 145 other graded lines; 12 of about 5,450 stored member lines, 11 of them a real
-misgendering (officer attendance threads), 1 ambiguous.
-
-## Her voice sheet (2026-11-17)
+## Her voice sheet
 
 A member with a voice sheet (`Persona.speech`, `personas/speech.py`; imported by `personas
 voices`) is held to it by three string checks on her stored sheet (`voice.py`). No switch (they
@@ -356,7 +310,7 @@ Neither code is in `HARD_CODES`, `DROP_CODES` or the pipeline's `CUT_CODES`: a b
 that still has one after its rewrite is dropped `guard_rewrite_refused`, and an answer owed to
 him is never dropped for it (the best draft is kept, as for every soft code).
 
-## WoW turns (`[talk] wow_topic`, 2026-11-20)
+## WoW turns (`[talk] wow_topic`)
 
 `Draft.wow_topic` is set by the live adapter on a WoW turn with `[talk] wow_topic` on
 (`talk/wowtopic.py`: grounding's `wow_turn` channels, and say or yell while he raids; never a
@@ -375,10 +329,6 @@ whisper, a DM, a group DM or #general). On such a draft only:
   enough (`phrase_conversation`), and so are two of her lines of the last day anywhere
   (`phrase_day`). The prompt side leaves a word of hers she used in one of her last 8 lines out
   of the voice block's "You say, only now and then" on those turns (`personas.speech.unused`).
-
-The stock list gained generic talk ("rng gods", "fingers crossed": common), theatre metaphors
-("curtain call", "standing ovation", "take a bow", "steal the show", ...) and two scripted
-openers ("okay so listen", "second thing first"), the last two groups slop, for every turn.
 
 ## Live adapter
 
@@ -430,12 +380,8 @@ Context scans use channel/time bounds and the
 These are bounds, not a latency SLA.
 
 Run `python -m pytest -q -s tests/guards/test_rehearsal.py` for the four-turn
-FakeLLM/FakeBridge comparison. Off: four text lines, one contradiction, one filler
-after a question, one location mismatch. On: four text answers, no reactions, zero
-of those flags. Thus each of those detector rates is 25% to 0% per attempted turn
-(25% to 0% per sent line); repetitions are zero in both. The script selects its
-rewrite answers and uses fake embeddings; this measures integration, not live
-quality, semantic calibration or a false-positive rate.
+FakeLLM/FakeBridge comparison. It selects its rewrite answers and uses fake embeddings, so it
+measures integration, not live quality, semantic calibration or a false-positive rate.
 
 ## Measurement limits
 
@@ -448,15 +394,3 @@ Historical ration evaluation needs contemporaneous delivery receipts; historical
 claim evaluation needs contemporaneous claims. Current mutable records cannot
 reconstruct those states. The caller must report those omissions and missing
 parent/vector coverage alongside rates.
-
-The 2026-11-08 private read-only-copy replay covered 1,529 supported text lines
-from 92 members in 14 days; 618 voice lines were outside the API at that time. Overlap
-thresholds 0.70, 0.80 and 0.90 each flagged one line (0.065402 per 100).
-The default 0.70 path took 1.3514 ms median / 3.7511 ms p95. Enabling fake
-word-hash semantics flagged 109 lines (7.128842 per 100), including 108 relevance
-findings, at 2.2403 / 8.8337 ms. Of 277 reciprocal directed parent candidates,
-263 had usable, visible relevance context. There were no stored parent links,
-human labels or delivery receipts. Claims were disabled for this replay, and
-current roles/adoptions were not historical reconstructions. World evidence had
-no verified kills and generated no findings. These rates cannot identify a
-false-positive rate or justify enabling semantic thresholds in production.

@@ -1,17 +1,33 @@
+# The Realm
+
+The mind's layer for the world outside his guild: rival bot guilds with their Trade and General
+lines, the race for first kills, the guild bank, the calendar, mail to him and the kick guard. It
+needs `[realm] enabled` in `mind.toml` and native `Leeroy.Realm.Enable`, both on by default.
+
+Two paths reach the game, and a command keeps to one of them:
+
+- A command that moves no body (a post, a mail, a signup) goes through the **direct ledger**
+  (`direct.py`): one intent per command. Once an outcome is unknown, it is never sent again.
+- A command that moves members goes through the **action queue** (`actions.py`, `action_store.py`) and
+  the body ledger, which holds each member until the game proves she is free.
+
+The other `[realm]` keys are `trial_rank`, `his_birthday` and `guild_anniversary`; `gank_human` and
+`member_cap` are accepted, but nothing reads them. The pacing of lines and letters is fixed in
+`config.py`, class `RealmLimits`, which also holds values for parts that were never built.
+
 # Recall holds and operator release
 
 ## Optional custom text exclusions
 
 `mind-data/realm/blocklist.txt` contains custom words or phrases excluded from Realm speech.
-A readable empty or comment-only file means no custom exclusions. The built-in real-name,
+A readable empty or comment-only file means no custom exclusions (a mind from before this rule
+holds Realm speech while the file is empty, which matters after a rollback). The built-in real-name,
 guild-name, group-insult, departure, flirting, output-quality and length checks still apply.
 Missing or unreadable files and a missing cached guild name still hold Realm speech and fail
 the `realm-screen` health check. Entries match whole words or phrases, ignoring case; lines
 starting with `#` are comments. Changes to the file reload automatically.
 
-This change needs a mind release and restart, with no migration or native rebuild. Health
-reports an empty list as ready with built-in checks active. Rolling back to an older mind
-holds Realm speech again while the file is empty. Existing entries and files are not changed.
+Health reports an empty list as ready with built-in checks active.
 
 ## Skipped weapon rearms
 
@@ -26,7 +42,6 @@ If a later PvP leave skips or refuses a member, it cancels that member's earlier
 retry; a released leave reservation is not proof that the member left PvP or LFG.
 Each retry uses a fresh command ID after a proved terminal result. Unknown outcomes keep
 their existing holds and reconciliation, and PvP leave skips retain their existing backoff.
-No native release or migration is needed.
 
 ## Lost ACKs and native restarts
 
@@ -82,16 +97,13 @@ rules. This is the same process-start proof used by training's lab-clear.
 The old unknown's generic backoff does not survive this proof; specific native
 skip backoffs still do. A later contradictory receipt remains a conflict hold.
 
-This recovery change needs only a mind release and restart, no migration or
-native rebuild. Older native without `started_ms` retains conservative holds.
+Older native without `started_ms` retains conservative holds.
 Unresolved rows written before dispatch process identity was recorded also stay
 held: a dispatch wall-clock time alone cannot identify their native process.
 An unknown legacy row can still be reviewed and released by the operator;
 `realm release` continues to refuse dispatched rows. Health names a worldserver
 restart for an eligible acked dispatched root and the release command for an
 unknown root. Previously recorded restart releases remain readable.
-Rollback to a mind version without these new evidence keys requires restoring
-the pre-release database snapshot, as for the newer leave evidence below.
 
 An ordinary `leave_pvp` can finish unknown while holding only part of its original manifest.
 Native's failed `realm_job.released` is release proof for distinct members of that exact root.
@@ -166,55 +178,37 @@ fresh envelope records `unsupported` once. Both sides log
 `realm_forget id=<root-id> outcome=<code> members=<count>`. A failure reading the journal or meta
 logs `realm_forget_failed: <exception class>` and sends nothing; the Realm loop goes on.
 
-## Deployment and rollback
+## Mixed versions and rollback
 
-This needs a native rebuild. Claude releases native and mind together with the owner offline.
-There is no schema migration; migration 0040 is untouched.
-
-* **New mind / old worldserver:** absent release/readback fields preserve conservative full holds.
-  Unknown `realm_forget` settles `unsupported`, avoiding repeated requests. Reviewed operator
-  release frees the mind journal only; native fences still need native recovery or restart.
-* **Old mind / new worldserver:** old mind ignores the new wire fields and may retain the whole
-  failed manifest; it cannot request native forget. Reviewed restart plus operator release remains
-  available. Do not expect the new narrower mind holds until both components are updated.
-* **Mind rollback after new evidence was stored:** an old strict journal reader does not understand
-  `released`, `readback_guid` or `check`. Restore the pre-deployment snapshot with the rollback;
-  do not edit or strip exact receipts to make them readable.
-
-The 109-member rehearsal uses invented identities and an actual FakeBridge/MindApp connection:
-the last step waits for untouched member 101's teleport, skips it after 60 s, then finds changed
-member 102 owned elsewhere. The unknown root holds only 102; 108 members are released, 101 backs
-off, and the other 107 get a new, smaller leave (never the original replayed), then rearm and
-defaults once it succeeds. Native pure tests
-separately exercise every check code, wait expiration, partial current-step failures, scoped and
-continuation protection, and mutation-free forget refusals.
+* **Older worldserver:** without the release and readback fields the mind keeps full holds.
+  `realm_forget` settles `unsupported` and is not repeated. A reviewed operator release frees the
+  mind's journal only; the native fences still need native recovery or a restart.
+* **Older mind:** it ignores the newer fields, may keep the whole failed manifest and cannot ask
+  native to forget.
+* **Rolling the mind back** to code whose strict journal reader does not know `started_ms`,
+  `released`, `readback_guid` or `check`: restore the snapshot taken before the release with it. Never
+  edit or strip exact receipts to make them readable.
 
 ## Reading the journal
 
 `ActionStore.records()` and `holds()` (the body ledger's `realm_actions` source) decode and validate
 the whole `realm_action` journal only when one of its stored rows changed. Every read fetches all
-rows again (about 0.6 ms for the 270 rows the journal held on 2026-11-22) and compares them with the
-rows the cached decode came from, so whatever wrote them (this store or another, raw SQL, another
+rows again and compares them with the rows the cached decode came from, so whatever wrote them
+(this store or another, raw SQL, another
 connection, a rollback or a savepoint rollback after a read inside the transaction) a changed row
 is decoded again. Day release proofs read `day_step`, `day_permit` and `day_plan`, so they are
 proved again on every read. Only a decode made inside one transaction is kept. A bad row or proof
-still raises `ActionUnavailable`. A full decode of that journal takes 25-50 ms; before this cache,
-every `holder()` call paid it, and the lab's 150-member eligibility pass held the event loop for
-about 7 s a tick (2026-11-22, 05:39-06:20: control endpoint, bridge pings and Ollama calls all timed
-out). The body ledger logs `bodies_refresh_slow ms= rows= source= source_ms= refreshes= slow=` (at
+still raises `ActionUnavailable`. Keep the cache: without it each `holder()` call decodes the whole
+journal, and a pass over many members holds up the event loop for seconds. The body ledger logs `bodies_refresh_slow ms= rows= source= source_ms= refreshes= slow=` (at
 most once a minute) for a refresh over 50 ms: counts and the slowest source's name only.
 
 ## Writing the journal: the lock first, and receipts kept
 
-On 2026-12-02 (08:49:48, after a release restart) a rearm's done `realm_job` (145 members, 102
-skipped) never reached the journal: `_save`'s `UPDATE` raised "database is locked" in the same
-millisecond as the line it logged after its own reads, so no lock was waited for (busy_timeout is
-5 s). The canonical connection has `autocommit=False`; a unit that reads before it writes asks
-SQLite to upgrade its WAL snapshot, and SQLite refuses an upgrade at once whenever another
-connection holds the write lock (`SQLITE_BUSY`) or has committed since the snapshot began
-(`SQLITE_BUSY_SNAPSHOT`). The signals' capture thread is such a connection: it took the lock for
-each of 13 `group` events in the 0.65 s before. The root stayed dispatched, holding its members,
-until a later worldserver start (the restart release below).
+The canonical connection has `autocommit=False`. A unit that reads before it writes asks SQLite to
+upgrade its WAL snapshot, and SQLite refuses an upgrade at once, without waiting for busy_timeout,
+whenever another connection holds the write lock (`SQLITE_BUSY`) or has committed since the
+snapshot began (`SQLITE_BUSY_SNAPSHOT`). The signals' capture thread is such a connection. A receipt
+lost that way keeps its root dispatched and its members held, hence:
 
 * Every `ActionStore` unit is a `write_unit()`: it ends any snapshot an earlier read left open, then
   takes the lock with a write that changes nothing, before it reads, so it waits its turn instead.
@@ -255,8 +249,6 @@ until a later worldserver start (the restart release below).
   dispatched, acked root whose terminal was lost anyway is never called done: it holds until a
   later native start releases it as `restart_released`.
 
-Mind-only, no migration.
-
 # The calendar desk and body fences
 
 A calendar post, update or signup moves no body, so native refuses one only for identity (the
@@ -289,10 +281,6 @@ The desk (`calendar.py`) no longer spends a try on a fence, which an older world
 Exactly-once is unchanged: an unknown or acked ref is never sent again, busy refusals or not. A
 write native entered and cannot prove (`calendar_write_unknown`, by ack or by job) settles
 **unknown** in the direct ledger (`NATIVE_UNKNOWN`), never refused: a post reads `posted` with no
-event id and a signup counts as taken, so neither is sent again. Before, such a refusal freed the
-ref, and a post could have been made twice.
-No migration. After release, a ref an older worldserver gave up for busy refusals alone is tried
-again while its event is still ahead and its refusals' ledger rows survive (until now the prune
-kept only the newest 512 refusals): as of 2026-11-14, the raid nights of 11-15 and 11-16 (refused
-`busy_training_cleanup` on 11-10) and a birthday on 11-20 (`busy_realm_owner`). An offline raid's
-post is tried again only while that raid runs.
+event id and a signup counts as taken, so neither is sent again. A ref given up for busy
+refusals alone is tried again while its event is still ahead and its refusals' ledger rows
+survive. An offline raid's post is tried again only while that raid runs.

@@ -11,11 +11,10 @@ enabled = true
 ```
 
 Restart the mind and the console after changing it. Missing means on (the default); `false` or
-invalid (a non-boolean value or an unknown key) means off; an invalid table logs `godmode_config_invalid` once. Run
-`db migrate` with the mind stopped first: migration `0046_strings.sql` adds `godmode_intent`.
-Edits and Discord strings are mind-only. Strings in game (Part B) also need the native rebuild
-and `Leeroy.Strings.Enable = 1` in `mod_leeroy.conf` (default 1, `.reload config`); without it
-they are reported `off`, and an older worldserver's as `unsupported`.
+invalid (a non-boolean value or an unknown key) means off; an invalid table logs
+`godmode_config_invalid` once. Edits and Discord strings are mind-only. Strings in game also need
+`Leeroy.Strings.Enable = 1` in `mod_leeroy.conf` (default 1, `.reload config`); without it they are
+reported `off`, and an older worldserver's as `unsupported`.
 
 With it off:
 
@@ -48,7 +47,7 @@ history and in `python -m leeroy_mind tuning --data-dir D edits|history`. `tunin
 | `feud_start` / `feud_end` | a feud between two members opened (cause `owner`) or ended, with its story arc | the feud is removed (ended, once the night cited it) or reopened |
 | `hangouts` | weights 0 (avoids) to 3 on Discord channels and voice rooms | the overlay is dropped |
 | `skill` | star, middle or fire: play style's potions and wait, outdoors | the overlay is dropped |
-| `activities` | day-plan activities and partners, for Part C's planner | the overlay is dropped |
+| `activities` | day-plan activities and partners, for the day planner | the overlay is dropped |
 
 **An overlay edit is a lens, never a write.** The stored rows stay the night's truth:
 `Store.get_relationship(a, b)` and `Store.get_state(guid)` return the stored row, and every
@@ -105,7 +104,7 @@ hers), `deleted` (the message is gone), `reactions_off`, `dms_off` (`[server] dm
 waiting one. Group DMs and game lines never carry out or show a Discord string. Discord strings
 need the guild Discord's engine (`[server] enabled`, `server_off` otherwise).
 
-### In game (Part B)
+### In game
 
 | Kind | What she does | Native refuses (besides the shared codes) |
 | --- | --- | --- |
@@ -139,7 +138,7 @@ or that she could not ("He asked you to come over, but you couldn't just then.")
 string of each kind (a stop replaces the follow it ended), and a follow's line goes once she is no
 longer in his group. Never in guild or officer chat, a server channel or a group DM, and nothing
 for a refusal she would not have known of (the server, the link, his own state, her being offline,
-a join while she is already with him). The card needs `[talk] aware = true`, as Part A's lines do. Nothing here takes a Realm
+a join while she is already with him). The card needs `[talk] aware = true`, as the Discord strings' lines do. Nothing here takes a Realm
 body-ledger rank; native's fences and journal are in `modules/mod-leeroy/README.md`.
 
 The console's Personas member detail has a Strings panel (her strings, their state and reason,
@@ -150,12 +149,21 @@ key, Origin and `--no-control` gates as Board replies.
 
 ## Planned days in game
 
-Enable `[life] day_plans = true` for the nightly reflection stage and `[realm] enabled = true` for execution.
-The native worldserver also needs `Leeroy.DayPlans.Enable = 1` and `Leeroy.Realm.Enable = 1`. The day switches
-default on and work independently of godmode edits. The mind applies `life.day_plans` on its normal nightly
-and presence configuration reload. Disabling it stops new schedules, body commands and day projections.
-Previously journaled work still reconciles. The stage runs right after `tier0`, before the long reflect stage, and plans only slots with an hour or more left. A night resumed after its own day is over plans tonight's day instead (units keyed `night:guid`, no call reservation), so an interrupted night does not leave the next day unplanned. It plans at most 20 members away per slot (the native cap), and the run defers a start that finds the cap full, retrying until the slot ends. The native key reloads with `.reload config`. A fresh
-bridge greeting advertises `day_plan_handoff_v1` for admission.
+| Switch | What it does |
+| --- | --- |
+| `[life] day_plans` | the night plans tomorrow's blocks, and the mind carries them out |
+| `[realm] enabled` | the journal every body command goes through |
+| `Leeroy.DayPlans.Enable`, `Leeroy.Realm.Enable` | the worldserver accepts them (`.reload config`) |
+
+All are on by default and independent of godmode edits. `day_plans` is read again at night and when
+his presence changes. Turning it off stops new schedules, body commands and day projections; work
+already journaled still reconciles. A fresh bridge greeting advertises `day_plan_handoff_v1`.
+
+The stage runs right after `tier0`, before the long reflect stage, and plans only slots with an
+hour or more left. A night resumed after its own day is over plans tonight's day instead (units
+keyed `night:guid`, no call reservation), so an interrupted night does not leave the next day
+unplanned. At most 20 members are away per slot (the native cap); a start that finds the cap full is
+put off and tried again until the slot ends.
 
 The night selects up to four blocks (two when the room allows, one when only one slot has room) for the following server-calendar day between 08:00 and 02:00 in
 America/New_York. Posted raids reserve the rest of the window from their start. Shared blocks have reciprocal
@@ -190,12 +198,9 @@ durable writer barrier can close without an activity claim. Dispatched unknown o
 The existing explicit operator abandonment for an exact root can resolve its old-boot journal. A new incarnation
 alone gives no evidence of release. Recovery never replays a body command.
 
-Migration `0064_day_plans.sql` adds the plan, permit, step and handoff tables. Deploy with
-`ac-release.sh --native` to install the changed worldserver and mind together.
-
 ## Members' heroics
 
-Enable `[life] dungeons = true` and `Leeroy.MemberDungeon.Enable = 1`. The Discord conversation uses the server and its guards. Apply the native key with `.reload config`. The mind rereads its switch on session start and nightly configuration reload. Day planning and godmode edits have their own switches.
+Needs `[life] dungeons` and `Leeroy.MemberDungeon.Enable` (both on by default), and the Discord server with its guards for the conversation. The native key applies with `.reload config`; the mind reads its own again when a session starts and at night.
 
 While the owner is away, a tank can invite four level-80 guild members to Halls of Lightning heroic in `#lfg-and-alts`. The party needs one tank, one healer and three damage dealers. The proposal prefers the tank's friends and avoids rivals and open feuds in either direction. It expires in three hours. It is offered only while the Discord server engine would post (it is on, not held, and its quiet window does not open within the three hours) and the owner is away, and only to a party drawn from members who are online or idle on Discord right now (the lfg conversation needs the tank and four more present). Each local calendar day has at most three proposals for this guild and owner, the next only 30 minutes after the last lapsed unanswered and never after one ran (later ones are keyed `day#2`, `day#3`). Members asked least lately are picked first, so the roster rotates.
 
@@ -211,7 +216,7 @@ An unavailable source or missing member never counts as free.
 
 His login leaves an accepted run active. An admitted add-from-guild, raid summon, join or come request for its members can stop it. The original request waits for its own day and dungeon handbacks before continuing. A full, fresh native heartbeat puts the five in play and shows “Playing — Halls of Lightning.” Kills and wipes from that party's instance can reach Discord. If a restart precedes the next heartbeat, the mind can still give witnesses an event memory from the encounter it recorded for that run and copy. Repeated deliveries count once. Personal memories give lower bounds from available evidence. If nobody knows the combined result, Discord can still use each encounter with its own witnesses.
 
-The mind migration is `0065_member_heroics.sql`. Native creates `leeroy_member_dungeon_receipt` in the characters database on the first admitted start. A restart queries the original start ID. Cleanup records the party and instance before disband, preserves the first terminal and retains unresolved bodies. At 600 seconds after a cleanup-failed report, native can release its job slot when it finds no member still under that job’s control. A later party can use disjoint bodies as soon as status confirms the slot was released. The original roster stays fenced until its handback is proved. External GM teleports can leave an unresolved receipt.
+Native creates `leeroy_member_dungeon_receipt` in the characters database on the first admitted start. A restart queries the original start ID. Cleanup records the party and instance before disband, preserves the first terminal and retains unresolved bodies. At 600 seconds after a cleanup-failed report, native can release its job slot when it finds no member still under that job’s control. A later party can use disjoint bodies as soon as status confirms the slot was released. The original roster stays fenced until its handback is proved. External GM teleports can leave an unresolved receipt.
 
 ### Inspecting an unresolved return
 
@@ -223,7 +228,7 @@ Compare unresolved GUIDs with read-only character and group membership records. 
 
 For a missing or contradictory receipt, foreign copy or owner, or a body with only a live observation or matching old position, send the preserved evidence and affected GUIDs to the release owner for disposition. Keep the unresolved fence in place. Manual restoration requires separate authority for each affected body.
 
-Ship mind and worldserver together with `ac-release.sh --native`. The initial rotation contains map 602, whose four encounter slots in route order are 0, 3, 1 and 2. The automated rehearsal uses a synthetic worldserver.
+The rotation holds one dungeon, map 602, whose four encounter slots in route order are 0, 3, 1 and 2. The automated rehearsal uses a synthetic worldserver.
 
 ## Not reachable here
 

@@ -3,6 +3,7 @@ needs the PM's line, and what its report says decides whether that line is enoug
 from __future__ import annotations
 
 from datetime import timedelta
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -571,6 +572,153 @@ class RestartTest(BesideCase):
                 self.evidence(old, new)
                 self.lacks("restart", "R[1-4] passed")
 
+    def test_the_page_says_how_long_the_killed_world_was_silent(self):
+        """One that hung just then leaves nothing else behind. Only the number: what it means a person says. The newest
+        of its logs counts, since its output may be silent for a while (the world of 2026-12-31, 18:54)."""
+        def said(silent, where):
+            self.assertIn(f"restart test: killed on purpose at 2026-12-20 18:59:08, {silent} s after its last sign of "
+                          f"life, in {where}\n", self.goes_on())
+        said(8, "its output")
+        self.stood(2, 17.5)
+        said(38, "its output")
+        self.stood(2, 18.2)  # written just after the test noted the kill
+        said(0, "its output")
+        self.stood(2, 17.5)
+        self.realm.tick("18:58:40", 120)
+        self.realm.tick("18:59:09", 120)  # from after the kill
+        said(28, "Ticks.log")
+        (self.realm.logs / "DungeonClear.log").write_text(
+            "2026-12-20 18:12:00 a run before it\n2026-12-20 18:59:06 a run in it\n2026-12-20 19:12:00 one after it\n",
+            encoding="utf-8")
+        said(2, "DungeonClear.log")
+
+    def test_the_page_says_how_long_each_world_took_to_stop(self):
+        """Its last tick and its shutdown are in no log of the core's, so a hang there shows only here."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text, head = steps.read_text(encoding="utf-8"), ("restart test: from the order to stop until the process was "
+                                                         "gone, by its steps.txt: ")
+        took = ["w{} {} s after `server shutdown 30`".format(*of) for of in ((1, 33), (2, 33), (4, 33), (5, 33))]
+        self.assertIn(f"{head}{', '.join(took)}\n", self.goes_on())
+        steps.write_text(text.replace("18:39:00 not running", "18:40:10 not running"), encoding="utf-8")
+        self.assertIn(f"{head}{', '.join(took).replace('w2 33', 'w2 103')}\n", self.goes_on())
+
+    def test_its_own_record_has_to_be_there_and_whole(self):
+        """Nothing else says when a world was gone after its stop, and when one was killed. Without a piece of it nobody
+        knows whether a world hung just then."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        for left, why in (
+                (None, "[(]FileNotFoundError[)]"),
+                ("", "it lacks one kill, not 0; the start of worldserver-20261220_180100.out; the start of "),
+                (text[:-1], "it lacks the end of its last line$"),
+                (text.replace("2026-12-20 18:39:00 not running\n", ""), "when w2 was gone after `server shutdown 30`$"),
+                (text.replace("the process is killed", ""), "it lacks one kill, not 0; "),
+                (text + text, "it lacks one kill, not 2$"),
+                (text[:text.index("2026-12-20 19:38:27")], "it lacks the end of w5$"),
+                (text[:text.index("2026-12-20 19:22:00")], "it lacks the start of worldserver-20261220_192100.out$"),
+                (text.replace(f"w3: up, {self.KILLED}", "w3: up"), "names, not of w3; the start of " + self.KILLED),
+                (text.replace("19:38:27 w5 +1040 s: server shutdown 30", "19:38:27 w5 +1040 s: on its way"),
+                 "it lacks the end of w5$")):
+            with self.subTest(why=why):
+                steps.unlink() if left is None else steps.write_text(left, encoding="utf-8")
+                said = self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole.*{why}")
+                self.assertNotIn("killed on purpose at", said)
+        steps.write_text(text, encoding="utf-8")
+        self.goes_on()
+
+    def test_what_it_writes_while_a_world_stops_is_no_end_of_it(self):
+        """The lines are restart_dungeon.py's own, from its made-up realm. It watches on until the process is gone, so a
+        slow tick and a hold fall into that time; the next pull calls the stop off, and another one follows after the
+        next boss. That is a planned way to pass (PM, 2027-01-01)."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        order, early, off, slow, held, tick = (f"2026-12-20 18:{line}\n" for line in (
+            "18:27 w1 +1040 s: server shutdown 30", "08:27 w1 +377 s: server shutdown 30",
+            "08:39 w1 +389 s: called off: the next pull began", "18:40 w1 +1053 s: a slow tick of 1.50 s",
+            "18:50 w1 +1056 s: held for 91 s, which don't count",
+            "18:55 w1 +1061 s: a tick of 9.0 s, the guard held the world for 8.0 s of it"))
+        for said in (early + off + order, order + slow + held + tick, early + slow + off + early + off + order + slow):
+            with self.subTest(said=said):
+                steps.write_text(text.replace(order, said), encoding="utf-8")
+                self.assertIn("by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s ", self.goes_on())
+        gone = "2026-12-20 18:19:00 not running\n"
+        up = "2026-12-20 18:18:55 w1b: up, worldserver-20261220_180100.out\n"
+        kill = "2026-12-20 18:18:55 w1 +1061 s: the process is killed; its output was last written at +1000 s\n"
+        lost = "when w1 was gone after `server shutdown 30`"
+        for old, said, why in (
+                (order, early + order, lost), (order, early + off.replace(" w1 ", " w2 ") + order, lost),
+                (order, order + up, f"{lost}; the end of w1b"),
+                (order, order + kill, f"{lost}; one kill, not 2; a kill of .* R3 line names, not of w1"),
+                (text[text.index(gone):], "", f"{lost}; one kill, not 0; .*"), (order, order + off, "the end of w1")):
+            with self.subTest(why=why, said=said):
+                steps.write_text(text.replace(old, said), encoding="utf-8")
+                self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole, it lacks {why}$")
+
+    def test_a_world_that_no_case_names_needs_its_end_too(self):
+        """The one that came up after the kill is only named in another line of the evidence."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        steps.write_text(text + "2026-12-20 19:42:00 w6: up, worldserver-20261220_194100.out\n", encoding="utf-8")
+        self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole, it lacks the end of w6$")
+
+    def test_the_world_it_killed_is_the_one_that_its_line_names(self):
+        """Or the silence on the page would be another world's."""
+        self.evidence(self.KILLED, "worldserver-20261220_190100.out")
+        self.refused("(?m)^REFUSED: .*/steps.txt: .* it lacks a kill of the world that its R3 line names, not of w3$")
+
+    def test_the_ticks_have_to_say_when_the_killed_world_was_last_heard_of(self):
+        """A log that isn't whole there would name too long a silence, or none."""
+        log = self.realm.logs / "Ticks.log"
+        text = log.read_text(encoding="utf-8")
+        for left, why in ((None, "FileNotFoundError"), ("", "it has nothing from before 2026-12-20 18:59:08"),
+                          (text[text.index("2026-12-20 19:"):], "it has nothing from before 2026-12-20 18:59:08"),
+                          (text.replace("2026-12-20 18:43:12 Last 2 diffs summary:\n", ""), "it isn't whole at its "
+                           r"line \d+, at 2026-12-20 18:43:12")):
+            with self.subTest(why=why):
+                self.refused("(?m)^REFUSED: claude-brc's Ticks.log can't say when the world of 2026-12-20 18:41:00 "
+                             f"last wrote to it: {why}$", change=log.unlink if left is None else partial(
+                                 log.write_text, left, encoding="utf-8"))
+        for at in ("18:23:12", "19:03:12"):  # another world's place, before it and after the kill
+            torn = text.replace(f"2026-12-20 {at} Last 2 diffs summary:\n", "")
+            self.assertNotEqual(torn, text)
+            _, said = self.answer(change=partial(log.write_text, torn, encoding="utf-8"))
+            self.assertNotIn("can't say when", said)
+
+    def test_one_command_reads_it_as_the_release_will(self):
+        """It is asked right after the test, so that a no doesn't come only at the release (PM, 2027-01-01)."""
+        proof, steps = self.beside_file["restart"], self.beside_file["restart"].with_name("steps.txt")
+        page = [line for line in self.goes_on().splitlines() if line.startswith("restart test: ")]
+        whole = steps.read_text(encoding="utf-8")
+
+        def asked(run=proof.parent, of=self.runs / records.SETS):
+            return self.command(["restart", "--run", str(run), "--of", str(of)])
+        code, said = asked()
+        self.assertEqual((code, [line for line in said.splitlines() if line.startswith("restart test: ")]), (0, page))
+        self.assertEqual(said.splitlines()[-1], f"nothing lacks in it; its line: restart {proof.parent.resolve()} "
+                                                f"{sha(proof)}")
+        older, before = self.restarted(15), self.restarted(6)  # one after that run of the build, and one before it
+        code, said = asked()
+        self.assertNotIn(before.parent.name, said)
+        self.assertIn((0, True), [(code, f"needs its line too: restart_run {older.parent.name} " in said)])
+        for path, left, why in (
+                (steps, whole.replace("not running", "", 1), "steps.txt: it can't be read whole, it lacks"),
+                (proof, self.text.replace("R4 passed", "R4"), "restart.txt: it lacks one line that names R4"),
+                (proof, None, "restart.txt")):
+            with self.subTest(why=why):
+                path.unlink() if left is None else path.write_text(left, encoding="utf-8")
+                code, said = asked()
+                self.assertEqual(code, 1, said)
+                self.assertRegex(said, f"(?m)^REFUSED: .*{re.escape(why)}")
+                proof.write_text(self.text, encoding="utf-8")
+                steps.write_text(whole, encoding="utf-8")
+        for run, of, why in ((older.parent, self.runs / records.SETS, "it lacks the newest restart test since"),
+                             (self.runs / records.SETS, self.runs / records.SETS, "a restart test's folder is"),
+                             (proof.parent, proof.parent, "no report that names its realm")):
+            with self.subTest(why=why):
+                code, said = asked(run, of)
+                self.assertEqual(code, 1, said)
+                self.assertRegex(said, f"(?m)^REFUSED: .*{why}")
+
     def test_the_world_it_killed_belongs_to_it_alone(self):
         """Without its folder the same world is the last run's before it."""
         self.goes_on()
@@ -614,6 +762,8 @@ class RestartTest(BesideCase):
         self.goes_on()
         (self.realm.logs / last).unlink()
         self.lacks("restart", f"the outputs of its worlds.*{last}")
+        (self.realm.logs / self.KILLED).unlink()  # its silence can't be told then, and the reason is the same
+        self.lacks("restart", "the output of the one world that it killed")
 
     def test_a_world_that_was_started_after_it_needs_no_name(self):
         self.world(ENDED)
@@ -659,27 +809,24 @@ class RestartTest(BesideCase):
                                "twice, the way to Rom'ogg, and whether a world was held: that time isn't taken "
                                "off its 15 minutes")
 
-    def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
-        """What the core leaves of a crash, in the folder that it makes at the first one."""
-        folder = self.realm.logs.parent / "bin" / "Crashes"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(b"MDMP")
-        return records.dated(folder / name, records.DAY + timedelta(hours=at))
-
     def test_a_crash_in_its_time_is_no_kill(self):
         """An access violation has no word in the world's own output (2026-12-24), only its dump."""
         began = 18 + self.AFTER
         for at in (began, began + 50 / 60, began + 3):
             with self.subTest(at=at):
                 self.setUp()
-                self.lacks_a_crash(self.dump(at))
+                self.lacks_a_crash(self.realm.dump(at))
         self.setUp()
-        self.dump(began - 1 / 60)
-        self.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
+        self.realm.dump(began - 1 / 60)
+        self.realm.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
         self.goes_on()
         (self.runs / f"{records.DAY + timedelta(hours=began + 2):{records.STAMP}}-brc-diag-ffffffff").mkdir()
-        self.dump(began + 2)  # the next run's own
+        self.realm.dump(began + 2)  # the next run's own
         self.goes_on()
+
+    def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
+        self.realm.server.unlink()
+        self.lacks("restart", r"a report of the sets and worlds that can be read [(]ValueError: no worldserver.exe in ")
 
     def lacks_a_crash(self, dump):
         self.lacks("restart", f"a time in which no world crashed: .*{re.escape(dump.name)}")

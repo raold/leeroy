@@ -1,0 +1,98 @@
+brc: build <build> by the SIMPLE rule, for the PM's reason: the owner takes the simpler rule
+NOT asked: whether the sets passed (G2 to G7, G10, C1 to C7, C9), and the readings of Corla with a person, of live's rest settings and of a clash
+NOT known: how often a group wins. 3 cleared and 0 lost says little about that
+NOT known: whether the party of a cleared run regrouped. This build doesn't record it
+NOT measured by anybody on this build: a person in the group at Corla; mod-leeroy's rules in a boss fight; a group at level 80
+stimuli 20261220_100000-brc-stim-bbbbbbbb <sha256> passed: G8, G9, C8, by the judge <judge>; they are the build's last ones
+G1 pass, by the judge's own code, in the boots of 20261220_080000-brc-rounds-dddddddd: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
+G1 pass, by the judge's own code, in the boots of 20261220_120000-brc-sets-aaaaaaaa: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
+full runs on this build and these rows: 3 cleared, 0 lost, 0 held, 0 broken off
+  cleared 20261220_080000-brc-rounds-dddddddd full-rows 59 tp-59-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82
+  cleared 20261220_120000-brc-sets-aaaaaaaa A 17 tp-17-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82
+  cleared 20261220_120000-brc-sets-aaaaaaaa A 18 tp-18-2: 5 of 5 bosses dead in 1800 s, 1 death, level 82
+sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: no bar of it failed
+worlds of this build: 32, in 8 run folders; not in order: worldserver-20261220_184100.out, by the restart test
+rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
+ticks above 1 s in the 32 worlds of this build: none
+NOT in that log: each world's last tick, and how long its shutdown took
+restart test: The restart test with bots inside, on the judged build <sha256>
+restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out
+restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
+restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
+restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: from the order to stop until the process was gone, by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s after `server shutdown 30`, w4 33 s after `server shutdown 30`, w5 33 s after `server shutdown 30`
+restart test: killed on purpose at 2026-12-20 18:59:08, 8 s after its last sign of life, in its output
+strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
+strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
+strand 20261220_020000-sota-00000002 <sha256> full run of the judged build
+strand 20261220_030000-sota-00000003 <sha256> full run of the judged build
+approvals <sha256>
+  used: guard <data>/covered.txt <sha256>
+    for: the guard's `covered`, from its start to its end, for claude-brc's worldserver-20261220_100100.out, 2026-12-20 10:01:00 to 2026-12-20 10:06:00; claude-brc's worldserver-20261220_101100.out, 2026-12-20 10:11:00 to 2026-12-20 10:16:00; claude-brc's worldserver-20261220_080100.out, 2026-12-20 08:01:00 to 2026-12-20 08:51:00; claude-brc's worldserver-20261220_120100.out, 2026-12-20 12:01:00 to 2026-12-20 12:51:00
+  used: rounds <data>/data/runs/20261220_080000-brc-rounds-dddddddd <sha256>
+    for: the rounds before the sets: plan r5-rows: May the sets start? yes
+  used: restart <data>/data/runs/20261220_180000-brc-restart <sha256>
+    for: the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded twice, the way to Rom'ogg, and whether a world was held: that time isn't taken off its 15 minutes
+  used: simple live-rest the owner takes the simpler rule
+    for: a release without the sets' verdict and without the three readings
+
+THE NORMAL TESTS FAILED, 20261220_120000-brc-sets-aaaaaaaa. 1 check failed: G6 (two bosses). 1 check measured nothing: C7. Each loss, each failed check and each missing yes has its own signed reason below; a check that measured nothing has none.
+brc: build <build> by the SIMPLE rule, for the PM's reason: the owner takes the simpler rule
+NOT asked: whether the sets passed (G2 to G7, G10, C1 to C7, C9), and the readings of Corla with a person, of live's rest settings and of a clash
+NOT known: how often a group wins. 4 cleared and 2 lost says little about that
+NOT known: whether the party of a cleared run regrouped. This build doesn't record it
+NOT measured by anybody on this build: a person in the group at Corla; mod-leeroy's rules in a boss fight; a group at level 80
+stimuli 20261220_100000-brc-stim-bbbbbbbb <sha256> passed: G8, G9, C8, by the judge <judge>; they are the build's last ones
+G1 pass, by the judge's own code, in the boots of 20261220_080000-brc-rounds-dddddddd: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
+G1 pass, by the judge's own code, in the boots of 20261220_120000-brc-sets-aaaaaaaa: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
+G1 pass, by the judge's own code, in the boots of 20261220_160000-brc-sets-99999999: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
+full runs on this build and these rows: 4 cleared, 2 lost, 0 held, 0 broken off
+  cleared 20261220_080000-brc-rounds-dddddddd full-rows 59 tp-59-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82
+  cleared 20261220_120000-brc-sets-aaaaaaaa A 17 tp-17-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82
+  cleared 20261220_120000-brc-sets-aaaaaaaa A 18 tp-18-2: 5 of 5 bosses dead in 1800 s, 1 death, level 82
+  cleared 20261220_160000-brc-sets-99999999 A 19 tp-19-1: 5 of 5 bosses dead in 1800 s, 0 deaths, level 82
+  lost 20261220_160000-brc-sets-99999999 B 27 tp-27-2: 2 of 5 bosses dead in 1800 s, 5 deaths, level 82
+  lost 20261220_160000-brc-sets-99999999 B 28 tp-28-3: it left no record
+sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: G6 fail, C7 no data
+sets 20261220_160000-brc-sets-99999999 <sha256>, whose verdict was NOT asked: no bar of it failed
+worlds of this build: 33, in 9 run folders; not in order: worldserver-20261220_184100.out, by the restart test
+rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
+ticks above 1 s in the 33 worlds of this build: none
+NOT in that log: each world's last tick, and how long its shutdown took
+restart test: The restart test with bots inside, on the judged build <sha256>
+restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out
+restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
+restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
+restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: from the order to stop until the process was gone, by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s after `server shutdown 30`, w4 33 s after `server shutdown 30`, w5 33 s after `server shutdown 30`
+restart test: killed on purpose at 2026-12-20 18:59:08, 8 s after its last sign of life, in its output
+strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
+strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
+strand 20261220_020000-sota-00000002 <sha256> full run of the judged build
+strand 20261220_030000-sota-00000003 <sha256> full run of the judged build
+approvals <sha256>
+  used: guard <data>/covered.txt <sha256>
+    for: the guard's `covered`, from its start to its end, for claude-brc's worldserver-20261220_100100.out, 2026-12-20 10:01:00 to 2026-12-20 10:06:00; claude-brc's worldserver-20261220_101100.out, 2026-12-20 10:11:00 to 2026-12-20 10:16:00; claude-brc's worldserver-20261220_080100.out, 2026-12-20 08:01:00 to 2026-12-20 08:51:00; claude-brc's worldserver-20261220_120100.out, 2026-12-20 12:01:00 to 2026-12-20 12:51:00; claude-brc's worldserver-20261220_160100.out, 2026-12-20 16:01:00 to 2026-12-20 16:51:00
+  used: rounds <data>/data/runs/20261220_080000-brc-rounds-dddddddd <sha256>
+    for: the rounds before the sets: plan r5-rows: May the sets start? yes
+  used: restart <data>/data/runs/20261220_180000-brc-restart <sha256>
+    for: the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded twice, the way to Rom'ogg, and whether a world was held: that time isn't taken off its 15 minutes
+  used: simple live-rest the owner takes the simpler rule
+    for: a release without the sets' verdict and without the three readings
+  used: failed_bar 20261220_120000-brc-sets-aaaaaaaa G6 the owner knows it
+    for: a bar of the sets that says fail: two bosses
+  used: lost_run 20261220_160000-brc-sets-99999999 tp-27-2 two packs at once
+    for: a full run on this build and these rows that was lost: 2 of 5 bosses dead in 1800 s, 5 deaths, level 82
+  used: lost_run 20261220_160000-brc-sets-99999999 tp-28-3 nobody knows what became of it
+    for: a full run on this build and these rows that was lost: it left no record
+
+REFUSED: 20261220_170000-brc-again-12345678: nobody here knows what is played in a folder of this kind, and it may be full runs
+REFUSED: simple: no signed line for <live-rest or judged-rest> (a release without the sets' verdict and without the three readings); write: simple <live-rest or judged-rest> <the reason, at least 3 words>
+REFUSED: guard: no signed line (the guard's `covered`, from its start to its end, for claude-brc's worldserver-20261220_100100.out, 2026-12-20 10:01:00 to 2026-12-20 10:06:00; claude-brc's worldserver-20261220_101100.out, 2026-12-20 10:11:00 to 2026-12-20 10:16:00; claude-brc's worldserver-20261220_080100.out, 2026-12-20 08:01:00 to 2026-12-20 08:51:00; claude-brc's worldserver-20261220_120100.out, 2026-12-20 12:01:00 to 2026-12-20 12:51:00; claude-brc's worldserver-20261220_160100.out, 2026-12-20 16:01:00 to 2026-12-20 16:51:00); write: guard <evidence file> <its sha256>
+REFUSED: lost_run: no signed line for 20261220_160000-brc-sets-99999999 tp-27-2 (a full run on this build and these rows that was lost: 2 of 5 bosses dead in 1800 s, 5 deaths, level 82); write: lost_run 20261220_160000-brc-sets-99999999 tp-27-2 <why it may go live all the same, at least 3 words>
+REFUSED: lost_run: no signed line for 20261220_160000-brc-sets-99999999 tp-28-3 (a full run on this build and these rows that was lost: it left no record); write: lost_run 20261220_160000-brc-sets-99999999 tp-28-3 <why it may go live all the same, at least 3 words>
+REFUSED: failed_bar: no signed line for 20261220_120000-brc-sets-aaaaaaaa G6 (a bar of the sets that says fail: two bosses); write: failed_bar 20261220_120000-brc-sets-aaaaaaaa G6 <why it may go live all the same, at least 3 words>
+REFUSED: restart: no signed line (the restart test with bots inside, whose lines are above; NOT checked by this script: that no bot was loaded twice, the way to Rom'ogg, and whether a world was held: that time isn't taken off its 15 minutes); write: restart <its run folder> <sha256 of its restart.txt>
+REFUSED: rounds: no signed line (the rounds before the sets); write: rounds <its run folder> <sha256 of its rounds-report.json>

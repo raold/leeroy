@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+from pathlib import Path
+import re
 import shutil
 import unittest
 
@@ -16,6 +18,7 @@ LATER = "20261220_160000-brc-sets-99999999"
 LIKE, CLASH = "20261220_140000-brc-live-like-live-eeeeeeee", "20261220_150000-brc-live-clash-eeeeeeee"
 ALONE = "20261220_170000-brc-full-eeeeeeee"  # `realm full-run`, for a person to read
 REASON = "the owner takes the simpler rule"
+PAGES = Path(__file__).with_name("release_simple_pages.txt")  # what it says of Blackrock, by main of 2027-01-01
 LOST = dict(good.ended("karsh"), deaths=5)  # two bosses dead, and then no more
 SIGNED = ("Each loss, each failed check and each missing yes has its own signed reason below; a check that measured "
           "nothing has none.")
@@ -135,6 +138,22 @@ class YesTest(SimpleCase):
         self.assertNotIn("THE NORMAL TESTS", said)
         self.assertNotIn("goes by in silence", said)  # every world of the build was asked
 
+    def test_the_whole_page_stays_as_it_is(self):
+        """Word for word, whatever the rule learns of other dungeons: a yes, one over failed sets and a refusal."""
+        pages = [self.goes_on()]
+        self.verdict(("G6", "fail", "two bosses"), ("C7", "no data", "none"))
+        self.full(LATER, ("A", 19, good.run()), ("B", 27, good.run(**LOST)), ("B", 28, good.run(crashed=True)))
+        self.approvals = [f"failed_bar {SETS} G6 the owner knows it", f"lost_run {LATER} tp-27-2 two packs at once",
+                          f"lost_run {LATER} tp-28-3 nobody knows what became of it"]
+        pages.append(self.goes_on())
+        self.approvals, self.beside, self.simple, self.guard = [], {}, [], None
+        (self.runs / "20261220_170000-brc-again-12345678").mkdir()
+        pages.append(self.answer()[1])
+        said = "\n".join(pages).replace(self.build, "<build>").replace(self.judge, "<judge>")
+        said = re.sub("[0-9a-f]{64}", "<sha256>", said.replace(str(self.data.resolve()), "<data>").replace(
+            str(self.data), "<data>").replace("\\", "/"))
+        self.assertEqual(said, PAGES.read_text(encoding="utf-8"))
+
     def test_what_the_release_takes_from_it_comes_from_the_stimuli_and_the_full_runs(self):
         yes = self.yes()
         self.assertEqual((yes.core, yes.judge), ("1" * 40, self.judge))
@@ -151,9 +170,9 @@ class YesTest(SimpleCase):
                 self.simple = lines
                 self.refused("simple: no signed line.* write: simple .*live-rest")
 
-    def test_it_is_for_blackrock_alone(self):
-        self.dungeon = "tott"
-        self.refused("dungeon")
+    def test_another_dungeon_can_t_go_live_by_its_stimuli(self):
+        self.dungeon = "tott"  # test_release_dungeons.py has the rule for that one
+        self.refused(f"kind: {STIM} is of the kind dojo-brc-stim, and tott was asked for")
 
     def test_a_group_at_level_80_is_no_longer_named_once_one_was_played(self):
         self.full(SETS, ("A", 17, good.run()), ("B", 27, good.run(level=80)))
@@ -363,6 +382,21 @@ class FullRunTest(SimpleCase):
         self.full(SETS, ("A", 17, good.run()))
         self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
 
+    def test_a_clear_whose_folder_was_copied_counts_once(self):
+        """Each run has a number of its own."""
+        copy = SETS[:-8] + "c" * 8
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()))
+        shutil.copytree(self.runs / SETS, self.runs / copy)
+        said = self.goes_on()
+        self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+        for n in (1, 2):
+            self.assertRegex(said, f"(?m)^  cleared, not counted {copy} A {16 + n} tp-{16 + n}-{n}: a copy of the one "
+                                   f"in {SETS}, 5 of 5 bosses dead in 1800 s")
+        self.full(SETS, ("A", 17, good.run()))
+        shutil.rmtree(self.runs / copy)
+        shutil.copytree(self.runs / SETS, self.runs / copy)
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
     def test_a_lost_one_needs_a_line_of_its_own_and_is_named(self):
         for run, text in ((good.run(**LOST), "2 of 5 bosses dead in 1800 s, 5 deaths, level 82"),
                           (good.run(duration=2701), "5 of 5 bosses dead in 2701 s"),
@@ -376,6 +410,82 @@ class FullRunTest(SimpleCase):
                 self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
                 self.assertRegex(said, f"  lost {SETS} A 19 tp-19-3: {text}")
                 self.approvals = []
+
+    def test_one_whose_party_regrouped_is_none_of_the_three(self):
+        """PM, 2027-01-01. It is named, and needs a line like any other that wasn't won."""
+        again = good.run()
+        again.record.update(schema=15, regroups=[dict(t=60, entry=39665)])
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, again))
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 1800 s")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the party regrouped at Rom'ogg"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  lost {SETS} A 19 tp-19-3: 5 of 5 bosses dead in 1800 s", said)
+        self.full(SETS, ("A", 17, good.run()), ("A", 19, again))
+        self.approvals = [f"lost_run {SETS} tp-19-2 the party regrouped at Rom'ogg"]
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
+    def test_its_own_judge_asks_for_no_word_of_dungeon_clear(self):
+        """The other dungeons need `success` too. Blackrock's rule is the one that its release was asked by."""
+        last = good.run()
+        last.record["result"] = "wipe"
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, last))
+        said = self.goes_on()
+        self.assertIn("4 cleared, 0 lost, 0 held, 0 broken off", said)
+        self.assertNotIn("NO CLEAR", said)
+
+    def test_a_lost_one_says_when_its_party_regrouped(self):
+        """Every boss may be dead in such a run, and nothing after it counts."""
+        for at, said in (((), ""), ((600,), "; the party regrouped at 600 s, so it is no clear"),
+                         ((600, 1500), "; the party regrouped at 600 s, 1500 s, so it is no clear")):
+            with self.subTest(at=at):
+                lost = good.run(duration=2701)
+                lost.record["regroups"] = [dict(t=t, entry=39665, name="Rom'ogg Bonecrusher") for t in at]
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost))
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 2701 s, 0 deaths, "
+                             f"level 82{said}[)]")
+
+    def regrouped(self, **record):
+        """A run that its judge calls a clear, and what dungeon-clear's record says of its party."""
+        its = good.run()
+        its.record.update(record)
+        return its
+
+    def test_one_whose_party_regrouped_is_no_clear_whatever_its_judge_says(self):
+        """This judge knows nothing of it yet (PM, 2027-01-01)."""
+        gone = self.regrouped(schema=15, regroups=[dict(t=600, entry=39665, name="Rom'ogg Bonecrusher")])
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, gone))
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, gone))
+        text = "5 of 5 bosses dead in 1800 s, 0 deaths, level 82; the party regrouped at 600 s, so it is no clear"
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 [(]a full run on this build and these rows that was "
+                     f"lost: {text}[)]")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the group pulled two packs at once"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  lost {SETS} A 19 tp-19-3: {text}\n", said)
+        self.approvals = []
+        self.hold_in(SETS, "tp-19-3")
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*lost and held by the guard [(]game[)], {text}")
+
+    def test_one_of_which_nobody_can_read_whether_it_regrouped_is_none_either(self):
+        """From its record's form 15 on dungeon-clear always says it."""
+        for record in (dict(schema=15), dict(schema=16), dict(schema=15, regroups=None), dict(schema=15, regroups={}),
+                       dict(schema=15, regroups=["x"]), dict(schema=15, regroups=[dict(entry=39665)]),
+                       dict(schema=14, regroups=None)):
+            with self.subTest(record=record):
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, self.regrouped(**record)))
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*level 82; nobody can read whether its "
+                             "party regrouped, so it is no clear[)]")
+
+    def test_the_page_says_if_the_build_doesn_t_record_it(self):
+        line = "NOT known: whether the party of a cleared run regrouped. This build doesn't record it\n"
+        self.assertIn(line, self.goes_on())
+        for record, there in ((dict(schema=14), True), (dict(schema=15, regroups=[]), False)):
+            with self.subTest(record=record):
+                for folder in (ROUNDS, SETS):
+                    self.rewrite(folder, lambda state: [entry["record"].update(record) for entry in state["runs"]])
+                self.assertEqual(line in self.goes_on(), there)
 
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
@@ -754,6 +864,64 @@ class EvidenceTest(SimpleCase):
                 shutil.rmtree(run)
                 (self.realm.logs / output).unlink()
 
+    def test_a_line_for_one_is_signed_only_if_the_server_didn_t_crash(self):
+        (self.runs / LATER).mkdir()
+        self.realm.world("16:01", CRASHED)
+        self.refused("crash: no signed line for worldserver-20261220_160100.out .*a cause that was found and that lies "
+                     "outside the code that goes live: the PC restarted or the world was killed on purpose, and not "
+                     "because it hung, of which no log has a word; never for a crash of the server")
+
+    def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
+        """The owner's rule begins with it: the server didn't crash on this build (PM, 2027-01-01)."""
+        (self.runs / LATER).mkdir()
+        for word in ("ABORTED", "ASSERTION FAILED", "FATAL ERROR"):
+            with self.subTest(word=word):
+                world = self.realm.world("16:01", f"a line before it\n>> {word}\n\nand where it was")
+                self.approvals = [f"crash {world.name} {sha(world)} somebody killed it on purpose"]
+                self.refused(f"{LATER}: the server crashed, and no signed line lifts that: {world.name} says itself "
+                             "why it ended")
+        world = self.realm.world("16:01", CRASHED)
+        self.approvals = [f"crash {world.name} {sha(world)} somebody killed it on purpose"]
+        self.goes_on()
+
+    def test_so_does_its_dump_in_the_time_of_any_run_of_the_build(self):
+        """An access violation has no word in the world's own output (2026-12-24), and one came after the last line of
+        a world that had played everything."""
+        (self.runs / LATER).mkdir()
+        self.realm.world("16:01")
+        (self.realm.server.parent / "Crashes").mkdir()  # the yes says whether it is there
+        before = self.goes_on()
+        for hour, folder in ((8.5, ROUNDS), (10.5, STIM), (12.5, SETS), (16.1, LATER),
+                             (18.5, "20261220_180000-brc-restart")):
+            with self.subTest(folder=folder):
+                dump = self.realm.dump(hour)
+                self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
+                dump.unlink()
+        self.realm.dump(-1)  # before the first run of the build
+        self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
+        self.assertEqual(self.goes_on(), before)
+
+    def test_a_yes_names_the_folder_in_which_it_found_none(self):
+        """The server makes it at its first crash, so a folder that isn't there says only that none came before."""
+        where = str(self.realm.server.parent / "Crashes")
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}, which isn't there: the server "
+                      "makes it at its first crash\n", self.goes_on())
+        self.realm.dump(-1)
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}\n", self.goes_on())
+
+    def test_without_the_server_beside_it_nobody_knows_whether_that_is_the_place(self):
+        self.realm.server.unlink()
+        self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in "
+                     f"{re.escape(str(self.realm.server.parent))}, and it leaves its crash dumps beside itself")
+
+    def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
+        self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20
+        self.sessions("20261220_111000-brc-control-88888888", source=dict(
+            self.source, revisions=dict(self.source["revisions"], source="c" * 40)))
+        self.goes_on()
+        self.realm.dump(11.4)
+        self.refused(f"{CONTROL}: the server crashed, and no signed line lifts that: ")
+
     def test_a_world_of_a_folder_that_names_no_build_is_this_build_s_after_its_first_run(self):
         folder = self.runs / "20261220_170000-brc-something"
         folder.mkdir()
@@ -815,6 +983,36 @@ class EvidenceTest(SimpleCase):
                 self.refused(f"crash: no signed line for {killed} ")
                 self.approvals.append(f"crash {killed} {sha(self.realm.logs / killed)} that test killed it on purpose")
                 self.assertIn("worldserver-20261220_184100.out, by the restart test", self.goes_on())
+
+    def test_such_a_folder_of_any_dungeon_is_named_and_is_no_restart_test(self):
+        tried = [f"20261220_170000-{key}-{what}" for key in ("brc", "sc", "tjs", "tott") for what in ("broken-off",
+                                                                                                    "trial")]
+        named = [*tried, *(f"20261220_170000-{key}-restart" for key in ("sc", "tjs", "tott"))]
+        for name in named:
+            (self.runs / name).mkdir()
+        for name in ("brc-trial-2", "sc-broken-off-12345678"):  # no runner of ours gives such a name
+            (self.runs / f"20261220_170000-{name}").mkdir()
+            self.refused(f"20261220_170000-{name}: nobody here knows what is played in a folder of this kind")
+            (self.runs / f"20261220_170000-{name}").rmdir()
+        said = self.goes_on()
+        self.assertIn("played on this build and NOT read here, but for how its worlds ended: "
+                      f"{', '.join(sorted(named))}\n", said)
+        self.assertIn("restart test: R1 passed: five bots inside", said)
+        test = self.runs / "20261220_180000-brc-restart"
+        for what in ("trial", "broken-off"):
+            with self.subTest(what=what):
+                other = test.rename(test.with_name(f"20261220_180000-brc-{what}"))
+                self.beside["restart"] = lambda: f"restart {other} {sha(other / 'restart.txt')}"
+                self.refused("a line lacks a folder <date>_<time>-brc-restart beside the stimuli's")
+                other.rename(test)
+
+    def test_what_the_guard_held_of_another_build_is_not_asked_either(self):
+        """Nobody can read the voids of a run with only an older guard's notes of one, or ever write them for it."""
+        before = self.goes_on()
+        old = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        folder = self.stim("20261210_011513-brc-stim-41ab60e4", source=old).parent
+        (folder / "guard-notes.json").write_text(json.dumps(dict(void=[dict(seed=17)])), encoding="utf-8")
+        self.assertEqual(self.goes_on(), before)
 
     def test_another_build_s_world_is_not_asked(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40))

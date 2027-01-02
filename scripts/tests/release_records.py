@@ -32,6 +32,11 @@ DAY = datetime(2026, 12, 20)
 STAMP = "%Y%m%d_%H%M%S"
 UP = "WORLD: World Initialized In 2 Minutes 11 Seconds"
 HALTING = "Halting process..."
+TICK = """Update time diff: {ms}ms with 0 players online
+Last 2 diffs summary:
+|- Mean: 279ms
+|- Median: 11ms
+|- Percentiles (95, 99, max): 20ms, 33ms, {ms}ms"""
 CLOSED = "All connections on DatabasePool 'dojobrc_auth' closed."
 # The last ten lines and more of a real output, 2026-12-25.
 ENDED = "\n".join(["Server shutdown in 1 second(s).", "Logging out all bots...", HALTING, *(
@@ -125,6 +130,18 @@ class Realm:
         self.logs, self.layout = home / "logs", home / "layout.json"
         self.runs.mkdir(parents=True)
         self.logs.mkdir(parents=True)
+        self.server = home / "bin" / "worldserver.exe"
+        self.server.parent.mkdir()
+        self.server.write_bytes(b"MZ")
+        self.ticks = set()
+
+    def tick(self, at, ms):
+        """A tick in the realm's own log, as the core writes it once it is over: at this time, or at "hh:mm:ss"."""
+        if isinstance(at, str):
+            at = datetime.fromisoformat(f"{DAY:%Y-%m-%d} {at}")
+        self.ticks.add((at, ms))
+        (self.logs / "Ticks.log").write_text("".join(f"{at:%Y-%m-%d %H:%M:%S} {line}\n" for at, ms in sorted(self.ticks)
+                                                     for line in TICK.format(ms=ms).splitlines()), encoding="utf-8")
 
     def world(self, at, end=ENDED, up=True, minutes=5):
         """The output of a world that started at this time, a datetime or "hh:mm", and what it ended with."""
@@ -132,7 +149,16 @@ class Realm:
             at = DAY + timedelta(hours=int(at[:2]), minutes=int(at[3:]))
         path = self.logs / f"worldserver-{at:{STAMP}}.out"
         path.write_text("\n".join([*[UP] * up, "a line of the world's own", end, ""]), encoding="utf-8")
+        if up:
+            self.tick(at + timedelta(minutes=2, seconds=12), 541)  # every real one has such a line
         return dated(path, at + timedelta(minutes=minutes))
+
+    def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
+        """What the core leaves of a crash at this hour, in the folder that it makes at the first one."""
+        folder = self.server.parent / "Crashes"
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_bytes(b"MDMP")
+        return dated(folder / name, DAY + timedelta(hours=at))
 
     def strand(self, hour, run, *, source=None, spoil=None, played=None, worlds=None, kept=None, seen=None,
                killed=False, **more):
@@ -338,6 +364,18 @@ class JudgedCase(unittest.TestCase):
                for n, end in enumerate(ends)]
         (folder / "restart.txt").write_text(RESTARTED.format(
             *(world.name for world in its), build=self.source["worldserver_sha256"]), encoding="utf-8")
+        (folder / "steps.txt").write_text("".join(
+            f"{at + timedelta(minutes=minutes, seconds=seconds)} {text}\n" for minutes, seconds, text in sorted((
+                *((20 * n + 2, 0, f"w{n + 1}: up, {world.name}") for n, world in enumerate(its)),
+                (18, 27, "w1 +1040 s: server shutdown 30"), (19, 0, "not running"),
+                (19, 0, "w1 +1073 s: ended in order"),
+                (38, 27, "w2 +1040 s: server shutdown 30"), (39, 0, "not running"),
+                (45, 0, "w3 +240 s: the boss in instance 2: pulled and killed"),
+                (59, 8, "w3 +1088 s: the process is killed; its output was last written at +1080 s"),
+                (59, 10, "not running"),
+                (78, 27, "w4 +1040 s: server shutdown 30"), (79, 0, "not running"),
+                (98, 27, "w5 +1040 s: server shutdown 30"), (99, 0, "not running")), key=lambda line: line[:2])),
+            encoding="utf-8")
         return folder / "restart.txt"
 
     def passed(self, source):

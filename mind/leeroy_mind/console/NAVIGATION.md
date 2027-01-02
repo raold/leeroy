@@ -1,6 +1,6 @@
 # Getting around the console
 
-How the page is laid out and addressed since the 2026-11 audit. Everything here is page code
+How the page is laid out and addressed. Everything here is page code
 (`static/`) plus four small server pieces: `GET /api/unread`, the `lab` count on
 `GET /api/ops/badge`, `last_ts` on each DM of `GET /api/discord`, and the caching and gzip of the
 page and its files.
