@@ -30,6 +30,7 @@ Refused, tell, _git = release.Refused, release.tell, release._git
 
 CONFIGS = "build/bin/RelWithDebInfo/configs"
 PLAN = "config.json"
+STATE = "state"  # beside the copies: "written" from before the first one is put in place, "untouched" if it refused
 SECRET = ("DatabaseInfo", "Secret", "Token", "ApiKey", "Password")
 LEEROY = "modules/mod-leeroy"
 RULES, OVERLAY = "scripts/dojo/training-rules.json", "dungeon-gate"  # what the judged sets' realm was set to
@@ -152,12 +153,40 @@ def _opened(copy: Path, name: str, tool: dict) -> None:
         raise Refused([f"{name}: the tool changed more than {', '.join(tool['keys'])}"])
 
 
+def other_rest(root: Path, build: str) -> list[str]:
+    """Which of live's rest settings aren't those that the judged runs were played with."""
+    file = "modules/mod_dungeon_clear.conf"
+    judged = json.loads(_git(root, "show", f"{build}:{RULES}"))["overlays"][OVERLAY]["files"].get(file, {})
+    usual = _defaults(root / "azerothcore-wotlk/modules/mod-dungeon-clear", "HEAD", "")
+    bad = []
+    for name in REST:
+        usually = usual.get(Key(file, name))
+        want = judged.get(name, {}).get("value", usually)
+        there = _values(_text(root / CONFIGS / file), name).get(name, [usually])
+        if len(there) > 1:
+            bad.append(f"{name} stands there {len(there)} times")  # the core takes the first
+        elif want is None or there[0] is None:
+            bad.append(f"the build has no judged value for {name}")
+        elif not _same(there[0], want):
+            bad.append(f"{name} is {there[0]}, not {want}")
+    return bad
+
+
 def plan(root: Path, out: Path, settings: Path, rest: bool, strand_off: bool) -> None:
+    _plan(root, out, settings, lambda: _wanted(root, out, rest, strand_off))
+
+
+def plan_open(root: Path, out: Path, settings: Path) -> None:
+    """Without a build there are no new keys: only the settings file's tools have something to write."""
+    _plan(root, out, settings, lambda: ({}, {}))
+
+
+def _plan(root: Path, out: Path, settings: Path, asked) -> None:
     tell(f"plan the new keys of the configs below {root / CONFIGS} on copies in {out / 'config'}",
          "none needed: no config changes")
     if (out / PLAN).exists():
         raise Refused([f"{out / PLAN} is there already: another plan needs another folder"])
-    wanted, free = _wanted(root, out, rest, strand_off)
+    wanted, free = asked()
     tools = json.loads(settings.read_text(encoding="utf-8"))["open"]
     copies, files, keys = out / "config", [], set()
     shutil.rmtree(copies, ignore_errors=True)  # of a plan that was refused
@@ -188,8 +217,9 @@ def plan(root: Path, out: Path, settings: Path, rest: bool, strand_off: bool) ->
     os.replace(pending, out / PLAN)
 
 
-def _move(root: Path, out: Path, to: int, done: str) -> None:
-    """Every planned file to its state before (0) or after (1), and none of them if one is in neither."""
+def _looked(root: Path, out: Path) -> list[tuple[Path, bytes, list[bytes]]]:
+    """Each planned file's place, what it holds now, and what it held before and after. Refuses if one is in neither
+    state."""
     try:
         files = json.loads((out / PLAN).read_text(encoding="utf-8"))["files"]
         states = [[(out / "config" / copy).read_bytes() for copy in file["copies"]] for file in files]
@@ -199,10 +229,23 @@ def _move(root: Path, out: Path, to: int, done: str) -> None:
         raise Refused([f"no plan that can be read in {out} ({type(error).__name__})"]) from error
     places = [root / CONFIGS / file["name"] for file in files]
     now = [place.read_bytes() if place.is_file() else None for place in places]
-    bad += [f"{file['name']} was edited since" for file, raw, both in zip(files, now, states) if raw not in both]
+    bad += [f"{file['name']} was edited since: it has to be as planned or as before, {file['copies'][1]} or "
+            f"{file['copies'][0]} in {out / 'config'}. Keep your own version first: a later release may have "
+            "changed it"
+            for file, raw, both in zip(files, now, states) if raw not in both]
     if bad:
         raise Refused(bad)
-    moved = [(place, both[to]) for place, raw, both in zip(places, now, states) if raw != both[to]]
+    return list(zip(places, now, states))
+
+
+def _state(out: Path) -> str:
+    """Nothing in the folder of an older release, which may have been written all the same."""
+    return path.read_text(encoding="utf-8") if (path := out / "config" / STATE).is_file() else ""
+
+
+def _move(out: Path, files: list[tuple[Path, bytes, list[bytes]]], to: int, done: str) -> None:
+    """Every planned file to its state before (0) or after (1)."""
+    moved = [(place, both[to]) for place, raw, both in files if raw != both[to]]
     for number, (place, raw) in enumerate(moved):
         pending = out / "config" / f"{number}.pending"
         pending.write_bytes(raw)
@@ -213,15 +256,31 @@ def _move(root: Path, out: Path, to: int, done: str) -> None:
           ("already written" if to else "nothing to take back"))
 
 
+def ready(root: Path, out: Path, back: bool = False) -> None:
+    """Refuses as `write` would, or `undo`, and changes nothing. It is asked while the servers still run."""
+    if not back or _state(out) != "untouched":
+        _looked(root, out)
+
+
 def write(root: Path, out: Path) -> None:
     tell(f"put the planned configs in place below {root / CONFIGS}",
          "`undo` with the same folder: the files from before, byte for byte")
-    _move(root, out, 1, "written")
+    try:
+        files = _looked(root, out)
+    except Refused:
+        if (out / "config").is_dir() and not _state(out):
+            (out / "config" / STATE).write_text("untouched", encoding="utf-8")
+        raise
+    (out / "config" / STATE).write_text("written", encoding="utf-8")
+    _move(out, files, 1, "written")
 
 
 def undo(root: Path, out: Path) -> None:
+    """What was never written needs no way back, whatever somebody has made of the configs since."""
     tell(f"put the configs from before back below {root / CONFIGS}", "`write` with the same folder")
-    _move(root, out, 0, "as before")
+    if _state(out) == "untouched":
+        return print("nothing to take back: none was written")
+    _move(out, _looked(root, out), 0, "as before")
 
 
 def main(argv: list[str]) -> int:

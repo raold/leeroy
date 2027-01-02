@@ -8,8 +8,7 @@ few stills of it and is told it is a short video she cannot hear.
 
 `[videos] enabled = true` in `mind.toml` (default true; an unknown or non-boolean key
 reads as off and logs `videos_config_invalid key=...` once). It also needs `[photos] enabled`
-and `ffmpeg` and `ffprobe` on the PATH of the console's process (on this PC they come from
-Chocolatey, `C:\ProgramData\chocolatey\bin`). Restart the mind and the console after changing
+and `ffmpeg` and `ffprobe` on the PATH of the console's process. Restart the mind and the console after changing
 it. The console looks for ffmpeg once at its start: without it the page does not offer videos,
 says "Videos need ffmpeg and ffprobe on this PC's PATH." when one is dropped, and logs
 `videos_need_tools code=ffmpeg_not_on_path`. Ops lists it as **Discord videos from him**.
@@ -83,7 +82,6 @@ name, a token's file contents or what the video shows.
 
 ## Trying it
 
-Turn on `[videos] enabled = true` (with `[photos] enabled = true`) and restart the mind and the
-console (open console tabs reload themselves into the new page), open a DM in Comms and drag a
-short phone video onto the conversation. Check the poster and inline player, and that her
+With `[videos] enabled` and `[photos] enabled` on, open a DM in Comms and drag a short phone
+video onto the conversation. Check the poster and inline player, and that her
 answer engages what happens in it.

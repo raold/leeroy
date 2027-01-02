@@ -24,18 +24,15 @@ enabled = true
 public_cap = false  # owner ruling 2026-11-25
 ```
 
-**On and not set is exactly today.** With `enabled = true` and no world heat stored, heat governs
+**On and not set changes nothing.** With `enabled = true` and no world heat stored, heat governs
 nobody (`HeatLive.reaches`): the world romance dial, each woman's own dial, every clock and every
-photo rate keep their exact effect, at whatever the romance dial is (the live one is 10, not 9).
+photo rate keep their exact effect, at whatever the romance dial is.
 Offsets stored before a world value wait for it. The page says "Heat is on but not set: the
 romance dial (N) ... in force exactly as before", and its slider starts at the value that dial
-stands for but never above 9 (today: the live dial 10 would be heat 10, which goes further than
-the dial 10 does). `tests/heat/test_heat_neutral.py` holds it:
+stands for but never above 9 (a romance dial of 10 would be heat 10, which goes further than
+the dial does). `tests/heat/test_heat_neutral.py` holds it:
 the full prompt over every stance, arc stage, channel, own dial (none, 1-10) and world dial
-0-10, the clocks, the photo side and the dials the older readers take. A replay of the 500
-newest captured turns (`bakeoff_turn`) plus turns to him from every woman with an attitude, on a
-copy of the live database, composed the same prompts on and unset as on main (review of #373,
-fix round 1).
+0-10, the clocks, the photo side and the dials the older readers take.
 
 **Heat takes over when the owner sets a world value.** Heat 9 is the wording from before the
 dial: with the world set to 9 the tuning goldens are byte-identical
@@ -54,7 +51,7 @@ override, then how far his own lines have led, then (with `public_cap`) the publ
 - **World** 0-10. Once set, the romance dial the older readers take is derived from it
   (`[romance] dial` in `mind.toml` is never written, so clearing heat gives it back exactly).
 - **Her offset** -5 to +5, women only.
-- **A dial of her own** (`persona.romance.dial`, two women at 10 live) counts as her offset once
+- **A dial of her own** (`persona.romance.dial`) counts as her offset once
   heat is set: her dial minus 9, within -5..+5. So the world value reaches her too (world 0
   quiets everyone; she is then at 1), and her card reads "Heat 10 (world 9, hers +1 from her
   own dial)". A pinned offset, 0 included, replaces it. At world 9 she is as today: the wording
@@ -64,7 +61,7 @@ override, then how far his own lines have led, then (with `public_cap`) the publ
   (below) take the dial they took. Her full prompt at world 9 is the one without heat
   (`test_heat_neutral.py`, every stage and channel). Note that the offset
   is in heat steps: an own dial of 6 or 8 at world 9 is heat 6 (suggestive) or 8 (frank), where
-  the old dial 6 was flirty and 8 suggestive; no live persona has such a dial.
+  the old dial 6 was flirty and 8 suggestive.
 - **Groups'** offsets add up.
 
 | Heat | Wording (private, to him) | Wants | His lead | She starts it | Photos | Photo offers |
@@ -105,14 +102,14 @@ override, then how far his own lines have led, then (with `public_cap`) the publ
   derived from the world heat; her heat can only lower that dial for her (her offset, her
   groups, a clean evening), never raise it, and at a heat with no romance wording (0) each
   leaves romance out. A raise (her own 10, a positive offset, an open evening) stays with the
-  wording, voice and photos, so at world 9 the two women at their own 10 read what they read
+  wording, voice and photos, so at world 9 a woman at her own 10 reads what she read
   before. Unset, each reads the dial it always read (`tests/heat/test_heat_reach.py`).
 - `resolve` is monotonic over its whole input space (`tests/heat/test_heat_property.py`):
   raising the world, an offset, a group, her own dial or his lead, opening the session, lifting
   the cap, going private or late never lowers any field; nor, while heat is unset, does raising
   the romance dial a session override's derived value stands for.
 
-## Photo tiers (a proposal for the owner to edit)
+## Photo tiers
 
 `photos.py`. Every tier is a subset of the lists that already exist in `selfies/kind.py`, each
 tier is a subset of the next, and **P4 is those lists exactly as they are**. Nothing is added: no
@@ -265,7 +262,7 @@ and the old behaviour returns exactly. Or set `[heat] enabled = false` and resta
 the `[heat]` table (older code warns on an unknown section); the stored `heat` rows are ignored
 by it.
 
-## Not built, or built differently from the design
+## Not covered
 
 - `heat/voice.txt` is listed but not read: a voice note is decided after the line is written, so
   there is no point before generation at which "say it differently" could be told.

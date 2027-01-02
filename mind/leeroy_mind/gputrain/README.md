@@ -204,7 +204,7 @@ recovers first, then wires `GpuRuns` into the mind:
   leaves `live_gpu` None and writes no marker.
 - `refusal()` answers once in the refused pause's own words (D1).
 - `bot_chat_model` comes from the live `mod_ollama_chat.conf` only when its `OllamaChat.Url` is this
-  machine. Today it names another machine, so it is None.
+  machine; otherwise it is None.
 - `waits()` reads the night scheduler and `OfflineRaids.due_within`, which is `_due`'s own decision.
 - `health()` counts the `health --json` FAILs that are new since the go.
 
@@ -368,11 +368,11 @@ Exit codes (also in `--help`):
   (15), `vram_gib` 0, the mind venv's python with `-m leeroy_mind.gputrain.fake_trainer --steps <60 x
   hold> --every-ms 1000`, checks `kill within 5 s on login` and `first reply within 30 s`.
 
-**CLI mode** runs the same Runner through `CliHost` (mode `cli`), with the r004 guards in place of the
+**CLI mode** runs the same Runner through `CliHost` (mode `cli`), with its own guards in place of the
 mind's pause and hooks:
 - Presence from `scripts/ac-soap.py server info`: `Connected players: 0` is offline, more is in game.
   Any other answer (no answer, not set up, no players line) is offline while the worldserver's port is
-  closed (WorldWatch's rule, the 11-30 fix), and unknown while it is open or when the dial fails.
+  closed (WorldWatch's rule), and unknown while it is open or when the dial fails.
   Unknown is refused.
 - His newest Discord post (`discord_message`, his rows, mind.db read-only) must be at least
   `DISCORD_QUIET_S` (900 s) old, else `owner_active` (MindHost's code for his Discord conversation;
@@ -394,8 +394,8 @@ mind's pause and hooks:
   while a CLI-mode run is under way, and the mid-run post check never fires in practice. His WoW login
   (SOAP) and the request files are the stops that can.
 - In CLI mode `live_gpu` true means only that Ollama answers and lists the live model: nothing loads it
-  with the mind stopped. RP3 (the live model 100% on the GPU, the first reply time) is therefore not
-  measurable on a CLI-mode receipt; the rehearsals run through the mind.
+  with the mind stopped. Whether the live model is wholly on the GPU, and how long the first reply
+  takes, can therefore not be read from a CLI-mode receipt; the rehearsals run through the mind.
 - Logs go to `<data>/logs/gputrain-cli.log` (codes only); the receipt's `gpu_run` row goes to mind.db
   when it exists.
 

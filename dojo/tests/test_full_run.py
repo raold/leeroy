@@ -62,6 +62,25 @@ class FullRunTest(Fixture):
         self.assertIsNone(brc_rounds._launched(folder))
         self.assertIn("not a gate", full_run.text(report).splitlines()[0])
 
+    def test_its_first_line_says_the_one_place_where_it_counts(self):
+        """The owner's shorter rule (2027-01-01) asks for three clears by groups of bots. Nothing else may read one."""
+        report = self.play()
+        for key in ("tjs", "sc", "tott"):
+            with self.subTest(key):
+                first = full_run.text({**report, "dungeon": key}).splitlines()[0]
+                self.assertIn("one of the three clears of the owner's shorter rule, and nowhere else", first)
+                self.assertIn("no set and no gate of a set may read it", first)
+                self.assertNotIn("no gate may read it", first)
+
+    def test_a_dungeon_outside_the_shorter_rule_keeps_the_plain_first_line(self):
+        """The release check only names Blackrock Caverns' full runs; none of them is a clear."""
+        report = self.play()
+        self.assertEqual(report["dungeon"], "brc")
+        for key in ("brc", "a later one"):
+            with self.subTest(key):
+                self.assertEqual(full_run.text({**report, "dungeon": key}).splitlines()[0],
+                                 "This is one full run for a person to read, not a gate: no gate may read it.")
+
     def test_no_story_is_forced_and_no_party_refused(self):
         """The Jade Serpent's sets choose the Lorewalker's story and refuse some healers; here the instance chooses, as
         it does on live."""
@@ -78,7 +97,7 @@ class FullRunTest(Fixture):
             cleared=False, result="wipe", why="party wiped to trash: Rock Borer", seconds=1330,
             bosses=[dict(name="Corborus", at=754), dict(name="Slabhide", at=None)], steps=[3, 6],
             deaths=[dict(at=711, who="priest heal", fighting=""),
-                    dict(at=1329, who="rogue dps", fighting="Rock Borer")],
+                    dict(at=1329, who="rogue dps", fighting="Rock Borer")], regrouped=[],
             last="En route to Slabhide.", stall="", tank=dict(map=725, x=1150.3, y=880.5, z=285.0)))
         self.assertEqual(full_run.text(report).splitlines()[1:], [
             f"Test full run, seed 101, level 82, item level 245: NOT cleared, 1 of 2 bosses, 22:10 ({report['out']})",
@@ -95,6 +114,49 @@ class FullRunTest(Fixture):
             f"Test full run, seed 101, level 82, item level 245: cleared, 2 of 2 bosses, 22:10 ({report['out']})",
             "     Corborus: 12:34", "     Slabhide: 21:40", "     steps: 6 of 6", "     ended: success",
             "     last: En route to Slabhide.", "     tank: map 725, 1150.3 880.5 285.0", "     deaths: 0"])
+
+    def test_a_run_whose_group_regrouped_is_no_clear_though_every_boss_died(self):
+        """It gave up its dead and began again at the entrance, so the group didn't get through (PM, 2027-01-01)."""
+        self.dc.rested["tp-1"] = dict(WON, schema=15, regroups=[dict(t=900, entry=43214), dict(t=600, entry=43438)])
+        report = self.play()
+        self.assertTrue(report["ok"], report)
+        self.assertEqual((report["run"]["cleared"], report["run"].get("regrouped")), (False, [600, 900]))
+        self.assertIn("item level 245: 2 of 2 bosses dead, but the group regrouped at 10:00, 15:00, so it does NOT "
+                      "count as a clear, 22:10", self.head(report))
+        self.assertIn("     regrouped: at 10:00, 15:00", full_run.text(report).splitlines())
+        for key in full_run.COUNTED:
+            self.assertIn("Cleared without a regroup, it counts as one of the three clears",
+                          full_run.text({**report, "dungeon": key}).splitlines()[0])
+
+    def test_one_that_hides_whether_its_group_regrouped_is_no_clear_either(self):
+        for name, hidden in (("missing", {}), ("null", dict(regroups=None)), ("no list", dict(regroups=3)),
+                             ("no time", dict(regroups=[dict(entry=43438)])),
+                             ("after its end", dict(regroups=[dict(t=9999, entry=43438)]))):
+            with self.subTest(name):
+                self.setUp()
+                self.dc.rested["tp-1"] = dict(WON, schema=15, **hidden)
+                report = self.play()
+                self.assertTrue(report["ok"], report)
+                self.assertEqual((report["run"]["cleared"], report["run"].get("regrouped")), (False, None))
+                self.assertIn("2 of 2 bosses dead, but it is not known whether the group regrouped, so it does NOT "
+                              "count as a clear, 22:10", self.head(report))
+                self.assertIn("     regrouped: not known", full_run.text(report).splitlines())
+
+    def test_a_record_that_names_no_regroup_or_is_older_than_the_regroup_is_a_clear_as_before(self):
+        for name, its in (("older", dict(schema=14)), ("none", dict(schema=15, regroups=[]))):
+            with self.subTest(name):
+                self.setUp()
+                self.dc.rested["tp-1"] = dict(WON, **its)
+                report = self.play()
+                self.assertEqual((report["run"]["cleared"], report["run"].get("regrouped")), (True, []))
+                self.assertIn("item level 245: cleared, 2 of 2 bosses, 22:10", self.head(report))
+                self.assertNotIn("     regrouped", full_run.text(report))
+
+    def test_a_lost_run_names_its_regroup_too(self):
+        self.dc.rested["tp-1"] = dict(LOST, schema=15, regroups=[dict(t=600, entry=43438)])
+        report = self.play()
+        self.assertIn("item level 245: NOT cleared, 1 of 2 bosses, 22:10", self.head(report))
+        self.assertIn("     regrouped: at 10:00", full_run.text(report).splitlines())
 
     def test_a_run_that_was_switched_off_or_stood_still_says_why(self):
         self.dc.rested["tp-1"] = dict(LOST, result="disabled", failReason="", disableReason="no path to Slabhide",

@@ -28,9 +28,8 @@ flasks or combat emotes are changed.
 The mind requests styles only while the owner is in game: at his login (for the
 online cast), then at member login, online-cast discovery and new owner-group
 membership. While he is away a hello still restores every owned member (the
-reconciliation below) and adds nothing back: a style changes how his bots fight
-beside him, and the restore-then-reapply of about 190 `bot_do` at each of 46
-hellos in three days ran for nobody. Repeated unchanged snapshots do not reapply. It rejects
+reconciliation below) and adds nothing back: a style only matters while his bots
+fight beside him. Repeated unchanged snapshots do not reapply. It rejects
 known instance maps, raid groups and observed engaged members. Native is the final
 combat/instance authority: it refuses every dungeon/raid instance, raid group,
 combat, travel, casting, trade, PvP, foreign controller, Realm group/body hold,
@@ -84,10 +83,7 @@ Native holds it for this connection only and styles each member itself, once a s
 game outside a raid group (the same admission as a single request: alive, out of combat, no
 instance, raid group, PvP, foreign controller or other owner). A refused, offline or already-styled
 member is checked again 15 seconds later, so a member in a battleground, dead or held by the Realm
-at his login is styled once she is free, and again after a cleanup took the style back. Until
-then the mind tried each member once at his login and at a few other events, and on 2026-11-11..25
-63% of those attempts were refused for a passing state (busy:pvp 1,040, busy:body 322,
-realm_owner 173, dead 66) and never retried: his login passes styled 34% of the cast on average.
+at his login is styled once she is free, and again after a cleanup took the style back.
 
 The mind sends the table at hello (after restoring any receipts the one-`bot_do` path left), at
 every login of his whatever native was last sent, and on a member login or cast when it differs

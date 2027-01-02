@@ -55,10 +55,8 @@ must be close: neither dislikes the other, and both affinities are 30 or more (a
 established friendship), or 1 or more with three raids or accepted scenes together in
 30 days (one that grew). The starter is the member he writes most; each further seat
 goes to whoever is closest to everyone already seated (`groups/night.py` `closeness`,
-`pick`). The first rule, 40 both ways, was the seed value of a friendship: the first
-weekly regression (1%) put all 53 seeded rows at 39, so no group could form (live,
-2026-11-17: 0 pairs at 40, 19 at 30; member-to-member affinity otherwise moves by a
-point or two a night from scenes, reflection and gossip, and 99% of rows are 0). Each
+`pick`). The bar must stay below 40, the value a friendship is seeded with: a weekly
+regression takes 1% off, so at 40 no group would ever form. Each
 night logs `groups_night formed= talks_to= close_pairs= open=`. The night never makes a
 group of members (or a subset of them) whose group closed in the last 60 days, and never
 again one he left, unless he later made a group of those members himself (`barred`). Its screened name uses the starter's character name and

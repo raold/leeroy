@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -303,6 +304,74 @@ class ReleaseTests(Installation):
         self.assertFalse((self.db.parent / "snapshots").exists())
         self.assertEqual(self.db.read_bytes(), before)
         self.original()
+
+    def set_aside(self, *files, tree=None, **other):
+        """The record of edits to these files, as ac-release-edits.py keeps it; with a tree, merged onto that one."""
+        folder = self.root / "mind-data/edits"
+        record = dict(version=2, head=self.base, stash=None, home=False, files=[
+            dict(path=path, state=" M", sha="0" * 64, index=None, copy=f"{number:04d}", mode=0o644)
+            for number, path in enumerate(files)])
+        if tree:
+            record["onto"] = dict(tree=tree, files=[])
+        record |= other
+        if record["version"] > 1:
+            whole = json.dumps(record, sort_keys=True).encode("ascii")
+            record["sum"] = hashlib.sha256(whole).hexdigest()
+        self.write(folder / "edits.json", json.dumps(record))
+        return folder
+
+    def test_only_a_release_that_the_edits_can_come_home_to(self):
+        clone = self.root.parent / "rehearsal"
+        self.git("clone", "-q", str(self.root), str(clone))
+        self.git_at(clone, "checkout", "-q", "--detach", self.base)
+        for commit in (["-m", "1", self.merge], [self.single]):
+            self.git_at(clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "cherry-pick", *commit)
+        both = self.git_at(clone, "rev-parse", "HEAD^{tree}")
+        folder_in = self.publish({"mind/deep/new.py": "new\n"})
+        app, met = "mind/app.py", "the release changes {}, which the owner edited, and nothing was merged"
+        for files, more, commits, words in (
+                ([app], dict(tree=both), [self.merge, self.single], None),
+                ([app], {}, [self.merge], None),
+                ([app], dict(version=1), [self.merge], None),
+                (["mind/feature"], {}, [self.merge], None),
+                ([app], {}, [self.merge, self.single], met.format(app)),
+                ([app], dict(version=1), [self.merge, self.single], met.format(app)),
+                (["mind/deep"], {}, [folder_in], met.format("mind/deep/new.py")),
+                (["mind/feature.py/mine.py"], {}, [self.merge], met.format("mind/feature.py")),
+                ([app], dict(tree=both), [self.merge], "another release than the one"),
+                ([app], dict(head=self.merge), [self.merge], "isn't where it was"),
+                ([app], dict(home=True), [self.merge], "have come home"),
+                ([app], dict(version=3), [self.merge], "no set-aside edits that can be read"),
+                ([app], dict(head=None), [self.merge], "no set-aside edits that can be read")):
+            with self.subTest(words, files=files, commits=len(commits), more=more):
+                folder = self.set_aside(*files, **more).as_posix()
+                output = self.run_release("--edits", folder, "--dry-run", *commits, rc=int(bool(words)))
+                self.assertIn(words or "the release fits the edits set aside", output)
+        folder = self.set_aside(app)
+        self.assertIn(met.format(app), self.run_release("--edits", folder.as_posix(), self.merge, self.single, rc=1))
+        record = json.loads((folder / "edits.json").read_text(encoding="utf-8"))
+        for change in (dict(files=[]), dict(sum=None), dict(version=1)):
+            with self.subTest(change=change):
+                self.write(folder / "edits.json", json.dumps(record | change))
+                self.assertIn("no set-aside edits that can be read", self.run_release(
+                    "--edits", folder.as_posix(), self.merge, self.single, rc=1))
+        self.assertEqual(self.actions(), "")
+        self.original()
+        self.assertIn("--edits requires the folder", self.run_release("--edits", "nowhere", self.merge, rc=1))
+
+    def test_edits_of_two_folders_are_never_asked_about_as_one(self):
+        folder = self.set_aside("mind/app.py").as_posix()
+        self.assertIn("--edits can be given once", self.run_release(
+            "--edits", folder, "--edits", folder, "--dry-run", self.merge, rc=1))
+
+    def test_the_way_back_says_that_the_edits_go_first(self):
+        """It stops the mind, and then refuses a checkout with edits."""
+        folder = self.set_aside("mind/other.py")
+        output = self.run_release("--edits", folder.as_posix(), self.merge)
+        self.assertLess(output.index("ac-release-edits.py aside --undo "), output.index("\n  cd "))
+        output = self.run_release(self.single)
+        self.assertIn("\n  cd ", output)
+        self.assertNotIn("aside --undo", output)
 
     def test_owner_refusals(self):
         for env in ({"OWNER_ONLINE": "1"}, {"MYSQL_FAIL": "1"}, {"OWNER_ONLINE": ""}):
@@ -1170,11 +1239,12 @@ printf 'new server start\\n' >> "$AC_ROOT/actions.log"
 class SuiteTest(unittest.TestCase):
     def test_ci_runs_every_file_of_these_tests(self):
         """One that nobody names passes in silence."""
-        named = re.search(r"(?ms)^files=\((.*?)^\)", (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))[1]
+        named = re.findall(r"(?ms)^(?:scripts|checks|sets)=\((.*?)^\)",
+                           (SCRIPTS / "tests/ac-release.sh").read_text(encoding="utf-8"))
         steps = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         there = {path.name for path in (SCRIPTS / "tests").glob("test_*release*.py")}
         self.assertEqual(there - {name for name in there if f"run: python3 scripts/tests/{name}" in steps},
-                         set(named.split()))
+                         set(" ".join(named).split()))
 
 
 if __name__ == "__main__":

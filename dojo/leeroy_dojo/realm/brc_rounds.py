@@ -400,6 +400,8 @@ def full_report(out: Path, state: dict, t: Try) -> dict:
     elif parsed.killed < len(brc.BOSSES):
         boss = next(boss for boss in brc.BOSSES if boss not in parsed.done)
         report.update(lost_at=boss, lost=f"{'at' if boss in parsed.engaged else 'on the way to'} {LABELS[boss]}")
+    elif gates.has_regrouped(run):
+        report["problem"] = "all five died, but the party had regrouped, and such a run is no clear"
     elif not parsed.cleared():  # the runner lets a run go on for longer than a set's clear may take
         report["problem"] = (f"all five died, but it took {parsed.duration} s, and a clear takes {brc.CLEAR_LIMIT_S} s "
                              "at most")

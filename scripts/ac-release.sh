@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Release merged main commits onto the installed release branch. Never fetches.
-# Usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...
+# Usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--edits FOLDER] [--dry-run] COMMIT...
 # --build builds although no commit and no module patch is missing: a judged release's native folders
 # are on the branch before this runs. Without it such a run ends early and changes nothing.
+# --edits: the folder of `ac-release-edits.py aside`; refuses a release that its edits couldn't come home to.
 # AC_ROOT/LEEROY_MIND_DATA select the installation; AC_RELEASE_PYTHON and
 # AC_RELEASE_MYSQL select executables (also used by the isolated self-test).
 # Bash reads scripts incrementally. A release may replace this very file: run an
@@ -34,7 +35,7 @@ snapshot_ready=0 binary_ready=0 completed=0 services_touched=0
 voice_changes=0 modules_applied=0 planned_changes=0 pending_patches=0 recovery_ready=0
 build_anyway=0 although=''
 allow=() commits=() resolved=()
-pre=unavailable branch=unavailable release_lock='' snapshot='' binary_backup=''
+edits='' pre=unavailable branch=unavailable release_lock='' snapshot='' binary_backup=''
 python="${AC_RELEASE_PYTHON:-$AC_ROOT/mind/.venv/Scripts/python.exe}"
 mysql="${AC_RELEASE_MYSQL:-$MYSQL_DIR/mysql.exe}"
 data="${LEEROY_MIND_DATA:-$AC_ROOT/mind-data}"
@@ -127,6 +128,10 @@ rollback_note() {
     printf '; reset target %s):\n' "$pre"
     if [[ $pre == unavailable ]]; then printf '  no checkout change; reset target unavailable\n'; return; fi
     if ((!recovery_ready)); then printf '  no release changes; no rollback required\n'; return; fi
+    if [[ -n $edits ]]; then
+        printf '  if the edits are home again, set them aside first, or this stops halfway (without --undo if nothing was merged):\n'
+        printf '  ac-release-edits.py aside --undo %s --root %s --out NEW_FOLDER\n' "$(quote "$edits")" "$(quote "$AC_ROOT")"
+    fi
     printf '  cd %s && ( export AC_ROOT=%s LEEROY_MIND_DATA=%s && ' "$(quote "$AC_ROOT")" "$(quote "$AC_ROOT")" "$(quote "$data")"
     printf 'release_recovery_lock=$(git rev-parse --git-path ac-release.lock) && mkdir "$release_recovery_lock" && trap %s EXIT && ' \
         "$(quote 'rmdir -- "$release_recovery_lock"')"
@@ -212,11 +217,16 @@ while (($#)); do
         --allow-raid)
             if (($# < 2)) || [[ ! $2 =~ ^[1-9][0-9]*$ ]]; then bad '--allow-raid requires a positive integer'; exit 1; fi
             allow+=("$2"); shift 2 ;;
+        --edits)
+            if (($# < 2)) || [[ ! -d $2 ]]; then bad '--edits requires the folder of the edits set aside'; exit 1; fi
+            if [[ -n $edits ]]; then bad '--edits can be given once'; exit 1; fi
+            edits=$(cd "$2" && pwd) || exit 1
+            shift 2 ;;
         --*) bad "unknown option: $1"; exit 1 ;;
         *) commits+=("$1"); shift ;;
     esac
 done
-if ((${#commits[@]} == 0)); then bad 'usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--dry-run] COMMIT...'; exit 1; fi
+if ((${#commits[@]} == 0)); then bad 'usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--edits FOLDER] [--dry-run] COMMIT...'; exit 1; fi
 if ((build_anyway && !native)); then bad '--build requires --native'; exit 1; fi
 cd "$AC_ROOT"
 # Serialize the state snapshot and every preflight, not merely the mutation phase.
@@ -269,6 +279,10 @@ done
 ((failed == 0)) || exit 1
 if ! "$python" "$git_helper" plan "$(native_path "$AC_ROOT")" "$main_tip" "$(native_path "$plan")" "$native" "${resolved[@]}"; then
     bad 'release plan refused; no checkout or service changes'; exit 1
+fi
+if [[ -n $edits ]]; then
+    if "$python" "$git_helper" fits "$(native_path "$plan")" "$(native_path "$edits")"; then ok "the release fits the edits set aside in $edits";
+    else bad 'release plan refused; no checkout or service changes'; exit 1; fi
 fi
 read -r planned_changes pending_patches voice_changes < <("$python" "$git_helper" stats "$(native_path "$plan")")
 if ((planned_changes == 0 && pending_patches == 0)); then

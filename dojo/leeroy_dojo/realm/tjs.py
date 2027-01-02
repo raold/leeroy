@@ -431,9 +431,9 @@ TOUGH_PCT_S = 2.0
 WIPES_MAX = 2  # G5: a boss wiped in at most 2 of 10 runs
 XP_LEVEL = 86
 # G1: the four files' staged rows as ids.load_ids reads them (the two install_cata slugs whole, the two layers through
-# G1's tables; task10d-sets-design.md, PM 2026-12-23): creature_template 46 + gameobject_template 9 entries, creature
+# G1's tables; task10d-sets-design.md, PM 2026-12-23): creature_template 47 + gameobject_template 9 entries, creature
 # 150 + gameobject 9 guids (159 numbers, 8 in both), spell_dbc 147 from jade-serpent-spells.
-LOAD_COUNTS = {"entries": 55, "guids": 151, "spells": 147}
+LOAD_COUNTS = {"entries": 56, "guids": 151, "spells": 147}
 XP_NEEDED = 1791300  # level 86's XP
 XP_RANGE = (537390, 644868)  # 30-36% of it
 XP_MEMBERS = frozenset(range(1, 6))  # A13: the dc party's five members
@@ -652,7 +652,7 @@ class _Parsed:
         return p
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -824,8 +824,8 @@ class _Parsed:
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable. The done mask is read on
-        its own, so a bad field elsewhere never hides a non-clear (A19 M4)."""
-        if self.run.crashed or self.run.manual:
+        its own, so a bad field elsewhere never hides a non-clear (A19 M4). Never True once the party regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         mask = self.done_mask()
         if mask is not None and mask != ALL_DONE:
@@ -853,8 +853,8 @@ class _Parsed:
 
 
 def cleared(run: Run) -> bool | None:
-    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run; None
-    when the record or the mech line is unusable."""
+    """A clear as G2 and G3 count it: all four bosses done within the clear limit, never a crashed or manual run nor one
+    whose party regrouped; None when the record or the mech line is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -926,7 +926,8 @@ def _lost(p: _Parsed, boss: str) -> bool:
     """Whether a boss without a done line may have lost his lines: another one tells of his death or can't be read, or
     anything tells of him while no encounter line does. A run that fought him and never killed him has those, and is
     none of his kills."""
-    return boss not in p.done and (p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
+    return boss not in p.done and boss not in g.late(p) and (
+        p.torn or boss in p.dead or boss not in p.engaged and _fought(p, boss))
 
 
 def _lost_note(lost: list[_Parsed], boss: str) -> str:
@@ -1326,19 +1327,23 @@ def _suns(runs: list[_Parsed], unread: list[_Parsed]):
     return [_with(_counted((verdict, detail), off), _variant_note(apart)), _reached(runs, "lorewalker")]
 
 
-def _every_read(runs: list[_Parsed], unread: int, never, torn, ok, label: str):
+def _every_read(runs: list[_Parsed], unread: int, never, torn, ok, label: str, closers=()):
     """Rule E for a reading that begins somewhere in the run. `never` is (missing(run), why) for a run that ended before
     it, left out by name; each of `torn` the same for one that got there without the reading, which is unread. A read
-    run that fails the bar fails it at any count."""
+    run that fails the bar fails it at any count. One whose party regrouped before the `closers` were dead is left out
+    by name too."""
+    everyone = len(runs)
+    runs, left = g.before_regroup(runs, *closers)
     absent, reason = never
     gone = [p for p in runs if absent(p)]
     blank = [(p, why) for p in runs for missing, why in torn if missing(p) and not absent(p)]
     out = {id(p) for p in gone} | {id(p) for p, _ in blank}
     verdict, detail = g.every([p for p in runs if id(p) not in out], ok, label, unread + len(blank))
-    there = SET_86 - unread - len(gone)
+    there = SET_86 - unread - len(gone) - (everyone - len(runs))
     detail += "".join(f"; run {p.number}: {why}, no reading" for p, why in blank)
     detail += f"; {there} of {SET_86} runs got there (needs {REACHED_NEED})" + (
         ", not " + ", ".join(f"run {p.number} ({reason})" for p in gone) if gone else "")
+    detail += "".join(f"; {text}" for _, text in left)
     return (False if verdict is False else None if there < REACHED_NEED else verdict), detail
 
 
@@ -1365,7 +1370,8 @@ def _doors(stim: dict[str, Gate]):
                           "door 213545 never loaded in Mari's fight"),
                          (lambda p: unsampled(p, "mari") and "mari" not in p.engaged,
                           "no Mari pull, though she, the courtyard or a later boss may have been reached")),
-                        lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights"),
+                        lambda p: _m(p, "door_mari_wrong") == 0, "door 213545 shut exactly while Mari fights",
+                        ("mari",)),
             # An early opening is a known fail even without both DONEs (A19 M10, A20).
             _every_read(runs, u, (lambda p: not both(p) and not _m(p, "doors_early") and not _fought(p, "liu", "sha")
                                   and not _counted_any(p, BEHIND_DOORS) and not lost(p),
@@ -1376,13 +1382,14 @@ def _doors(stim: dict[str, Gate]):
                          (lambda p: not both(p) and not _m(p, "doors_early") and lost(p),
                           "Mari and Lorewalker not both done, though the encounter lines of one may be lost")),
                         twin,
-                        "door 213544 and both exits open within 2 s of the second DONE, none before it"),
+                        "door 213544 and both exits open within 2 s of the second DONE, none before it",
+                        ("mari", "lorewalker")),
             _every_read(runs, u, (lambda p: unsampled(p, "sha") and not _fought(p, "sha")
                                   and not _counted_any(p, SHA_PULLS), "no Sha pull"),
                         ((lambda p: unsampled(p, "sha"), "door 213548 never loaded in the Sha's fight"),
                          (lambda p: not unsampled(p, "sha") and "sha" not in p.engaged,
                           "door 213548 read without a Sha pull")),
-                        lambda p: _m(p, "door_sha_wrong") == 0, "door 213548 shut while the Sha fights"),
+                        lambda p: _m(p, "door_sha_wrong") == 0, "door 213548 shut while the Sha fights", ("sha",)),
             _part(stim["C1-S2"]), _part(stim["C1-S4"])]
     return parts
 
@@ -1398,7 +1405,7 @@ def _liu_summon(stim: dict[str, Gate]):
                              (lambda p: not before(p) and _m(p, "liu_summoned") == 0
                               and _m(p, "liu_after_ms") < LIU_SUMMON_MS, "closed within 10 s of its 17th kill")),
                             lambda p: _m(p, "liu_summoned") == 1 and _m(p, "liu_after_ms") <= LIU_SUMMON_MS,
-                            "Liu summoned within 10 s of the 17th courtyard kill"),
+                            "Liu summoned within 10 s of the 17th courtyard kill", ("liu",)),
                 _part(stim["C2-S2"])]
     return parts
 
@@ -1439,7 +1446,7 @@ def _liu_guard(p: _Parsed):
     never saw and that has no known fail (A21 Q17, A22 N2: only the lethal hit's time is unread, so a guard's kill or a
     late DONE still fails), one without her beaten line in its pull (A29: that line alone shows a pull stuck after she
     was beaten, so a kill without it says that it can't be trusted) or a run closed too soon; "out" for a run with no
-    lethal hit."""
+    lethal hit or with his kill left out."""
     lethal, breath = _m(p, "lethal_to_breath_ms"), _m(p, "breath_to_done_ms")
     if "liu" in p.done:
         events = p.kill_pull("liu").events
@@ -1452,6 +1459,8 @@ def _liu_guard(p: _Parsed):
         if not any(e == "beaten" for e, _ in events):
             return None, f"run {p.number}: no beaten line in Liu's kill pull, no reading"
         return True, ""
+    if "liu" in g.late(p):
+        return "out", ""
     last = p.pulls.get("liu", [])[-1:]
     if last and any(e == "beaten" for e, _ in last[0].events):
         if lethal is None or breath is None:  # the script's pull, none on the observer's line
@@ -1467,7 +1476,7 @@ def _mari_open(p: _Parsed):
     when Bubble Burst came late or she stayed bubbled past her window, each read long to the pull's close; "gone" and
     why when bubble_gone_seen shows 106062 went inside it (not stuck, adding nothing to the kill-pull clauses); else
     None and why; "out" for any other run."""
-    if "mari" in p.done or not p.pulls.get("mari"):
+    if "mari" in p.done or "mari" in g.late(p) or not p.pulls.get("mari"):
         return "out", ""
     if any(_m(p, name) is None for name in LAST_PULL["mari"]):  # the script's pull, none on the observer's line
         return None, f"run {p.number}: the observer saw no Mari pull, no reading"
@@ -1509,13 +1518,14 @@ def _stuck(runs: list[_Parsed], unread: list[_Parsed]):
     guards = {id(p): known(p, "liu", *_liu_guard(p)) for p in runs}
     liu = [p for p in runs if guards[id(p)][0] is True or guards[id(p)][0] is False]
     closed = [guards[id(p)][1] for p in runs if guards[id(p)][0] is None]
+    rest, left = g.before_regroup(runs, "mari")
     return [
         _with(mari_part, "".join(f"; {why}" for why in short + blank + gone)),
-        g.every(runs, lambda p: _m(p, "bubble_stuck_pulls") == 0, "no Mari pull stuck in her bubble", u),
+        g.every(rest, lambda p: _m(p, "bubble_stuck_pulls") == 0, "no Mari pull stuck in her bubble", u),
         _with(g.every(liu, lambda p: guards[id(p)][0] is True,
                       "Liu done within 10 s of the breath, the breath within 15 s of Yu'lon's lethal hit, no guard's "
                       "kill", u + len(closed)), "".join(f"; {why}" for why in closed)),
-        _reached(runs, "mari", "liu"),
+        _reached(runs, "mari", "liu"), *left,
     ]
 
 
@@ -1528,6 +1538,8 @@ def _waters(hits: list[dict], other: list[_Parsed]):
     dry = _dry(hits)
 
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        everyone = len(runs)
+        runs, left = g.before_regroup(runs, "mari")
         gone = [p for p in runs if not _fought(p, "mari", "liu", "sha")
                 and not _counted_any(p, MARI_PULLS + BEHIND_DOORS)]
         blind = [p for p in runs if _most(p, "waters_hits_dry") == 0 and _m(p, "waters_hits_unknown") > 0]
@@ -1547,11 +1559,11 @@ def _waters(hits: list[dict], other: list[_Parsed]):
             if n := p.least["waters_hits_dry"] if "mech" in p.bad else _most(p, "waters_hits_dry"):
                 detail += (f"; not judged here: {n} Corrupted Waters hit{'s' * (n > 1)} on dry floor in set B's run "
                            f"{p.number}")
-        there = SET_86 - len(unread) - len(gone)
+        there = SET_86 - len(unread) - len(gone) - (everyone - len(runs))
         return [(verdict, detail + "".join(f"; run {p.number}: {_m(p, 'waters_hits_unknown')} Corrupted Waters hits "
                                            f"with no floor reading" for p in blind) + "".join(split.values())),
                 (True if there >= REACHED_NEED else None, f"{there} of {SET_86} runs got there (needs {REACHED_NEED})"
-                 + (", not " + ", ".join(f"run {p.number} (no Mari pull)" for p in gone) if gone else ""))]
+                 + (", not " + ", ".join(f"run {p.number} (no Mari pull)" for p in gone) if gone else "")), *left]
     return parts
 
 
@@ -1571,6 +1583,8 @@ def _amounts(runs: list[_Parsed]) -> Gate:
 
 def _touch(stim: dict[str, Gate]):
     def parts(runs: list[_Parsed], unread: list[_Parsed]):
+        # A Touch counts its holder at once, so the most at a time is 1 in any part of a run with one in all of it.
+        runs, left = g.before_regroup(runs, "sha")
         pulls = [p for p in runs if "sha" in p.engaged]
         lost = [p for p in runs if "sha" not in p.engaged and _fought(p, "sha")]
         shown = [p for p in lost if _m(p, "touch_holders_max") > 1]
@@ -1587,7 +1601,7 @@ def _touch(stim: dict[str, Gate]):
         detail += f"; Nothingness {hits / pulses:.2f} hits a pulse" if pulses else "; no Nothingness pulse"
         return [(verdict, detail), (True if len(pulls) >= REACHED_NEED else None,
                                     f"the Sha pulled in {len(pulls)} of {SET_86} (needs {REACHED_NEED})"),
-                _part(stim["C8-S5"])]
+                _part(stim["C8-S5"]), *left]
     return parts
 
 
@@ -1601,23 +1615,26 @@ def judge(set_86: list[Run], set_85: list[Run], stimuli: dict[str, list[str]], b
     b = [_Parsed.of(r, i) for i, r in enumerate(set_85, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     hits = [h for p in a + b if "hit" not in p.bad for h in p.hits] + _whole_hits(named)
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
-        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES,
-                     OWN_EVENTS),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim, hits), True),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
-        "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
-        "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
-        "C2": _set_gate("C2", a, ("mech",), _liu_summon(stim), True),
-        "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
-        "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
-        "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
-        "C6": _set_gate("C6", a, ("mech",), _waters(hits, b), True),
-        "C7": _amounts(a),
-        "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
-    }
+
+    def gates_of(a, b):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": g.clears("G2", a, SET_86, CLEARS_86, True), "G3": g.clears("G3", b, SET_85, CLEARS_85, True),
+            "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
+            "G5": g.ends(_set_gate("G5", a, ("record", "encounter", "mech"), _deaths, True), a, "tjs", BOSSES,
+                         OWN_EVENTS),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+            "G7": _set_gate("G7", a, ("encounter", "fight", "mech"), _mechanics(stim, hits), True),
+            "G8": stim["G8"], "G9": stim["G9"], "G10": _xp(a), "G11": stim["G11"],
+            "G12": _set_gate("G12", a, ("encounter", "fight", "mech"), _suns, True),
+            "C1": _set_gate("C1", a, ("encounter", "mech"), _doors(stim), True),
+            "C2": _set_gate("C2", a, ("mech",), _liu_summon(stim), True),
+            "C3": _set_gate("C3", a, ("encounter", "fight", "mech"), _credit, True),
+            "C4": _set_gate("C4", a, ("encounter", "mech"), _figment_count(stim), True),
+            "C5": _set_gate("C5", a, ("encounter", "mech"), _stuck, True),
+            "C6": _set_gate("C6", a, ("mech",), _waters(hits, b), True),
+            "C7": _amounts(a),
+            "C8": _set_gate("C8", a, ("encounter", "mech"), _touch(stim), True),
+        }
+    gates = g.after_regroups(gates_of, (a, b), ENTRIES)
     return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

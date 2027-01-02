@@ -63,6 +63,7 @@ would have seen one."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import re
 import statistics
 from collections import Counter
@@ -122,11 +123,11 @@ DROPS = {"corborus": 1, "slabhide": 1, "ozruk": 1, "azil": 2}
 DROPPED = (52325, 52506, 55822, 58256, 58268, 68197, 68198, 63043)
 GOLD_RANGE = (1673, 11712)  # C8: ToT's trash gold, which is BRC's (the PM's correction of 2026-12-23, before data)
 
-# G1's sizes of the rows staged on 2026-12-31, and the sha256 of each --sql-out file they were counted from, by its
+# G1's sizes of the rows staged on 2027-01-02, and the sha256 of each --sql-out file they were counted from, by its
 # name. On other files the sets neither start nor judge, so rows staged anew change both in one commit.
 LOAD_COUNTS = {"entries": 31, "guids": 292, "spells": 107}
 LOAD_FILES = {"stonecore.sql": "5d653a32543b3591731b7463fe7f56797372d61500e5976ab01c504134d4f3c3",
-              "stonecore-creatures.sql": "4ae402e123c969d06c6c501f9d9225eaad67ec642af61a9b095a05316d51738c"}
+              "stonecore-creatures.sql": "40f523566a1ea1f8dce0f6c51de52b37de4f79bfca14bae55a981c9e27daaf5e"}
 
 # G9: StonecorePolicy::PlayerAuras(boss), and every creature the Stonecore's scripts name, Millhouse and the Gravity
 # Well among them (a caster of one of these is a Stonecore creature).
@@ -549,7 +550,7 @@ class _Parsed:
         return p
 
     def _record(self):
-        got = g.read_record(self.run)
+        got = g.read_record(self.run, ENTRIES)
         if got is not None:
             self.killed, self.duration, self.deaths = got
 
@@ -653,7 +654,7 @@ class _Parsed:
             raise Malformed(f"dungeon-clear's hook 77 {what}")
         if damaged:
             raise Malformed("a hook line of dungeon-clear's that can't be read")
-        g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE)
+        g.got_no_further(self.run, FROM_SLABHIDE, BEFORE_SLABHIDE, ENTRIES)
         if len(_rows(self.run.lines, OPEN_TAG, OPEN)) != 1:
             raise Malformed("not one opening line")
         if self.moved("corborus") is None:
@@ -734,8 +735,10 @@ class _Parsed:
         self.mech = mech
 
     def healed(self) -> "_Parsed":
-        """This run with its suspect mech line read as written."""
-        return replace(self, bad={k: v for k, v in self.bad.items() if k != "mech"}, mech=self.suspect, suspect=None)
+        """This run with its suspect mech line read as written. What a regroup left out of it stays so (g.late)."""
+        p = copy.copy(self)
+        p.bad, p.mech, p.suspect = {k: v for k, v in self.bad.items() if k != "mech"}, self.suspect, None
+        return p
 
     def _hit(self):
         self.hits = _rows(self.run.lines, HIT_TAG, HIT)
@@ -807,8 +810,8 @@ class _Parsed:
 
     def cleared(self) -> bool | None:
         """True or False for a judged run, None when its record or its mech line is unusable. The done mask is read on
-        its own, so a bad field elsewhere never hides a non-clear."""
-        if self.run.crashed or self.run.manual:
+        its own, so a bad field elsewhere never hides a non-clear. Never True once the party regrouped."""
+        if self.run.crashed or self.run.manual or g.has_regrouped(self.run):
             return False
         mask = self.done_mask()
         if mask is not None and mask != ALL_DONE:
@@ -860,7 +863,7 @@ class _Parsed:
                "the mask names {}'s kill, its lines are lost")
         return {b: why.format(b) if mask is None or mask >> i & 1 else
                 g.TORN if self.torn else f"{b}'s encounter lines are lost"
-                for i, b in enumerate(BOSSES) if b not in self.done and (
+                for i, b in enumerate(BOSSES) if b not in {*self.done, *g.late(self)} and (
                     mask is None or mask >> i & 1 or self.torn or b in self.dead or b in self.told - self.engaged)}
 
     def clear_problem(self) -> str:
@@ -869,7 +872,7 @@ class _Parsed:
 
 def cleared(run: Run) -> bool | None:
     """A clear as G2 and G3 count it: all four bosses done in the instance's boss states within the clear limit, never
-    a crashed or manual run; None when the record or the mech line is unusable."""
+    a crashed or manual run nor one whose party regrouped; None when the record or the mech line is unusable."""
     return _Parsed.of(run).cleared()
 
 
@@ -1094,17 +1097,22 @@ def _stall_note(runs: list[_Parsed], hook: int) -> str:
     return "".join(f"; run {p.number}: stall=hook{hook}" for p in runs if hook in (stalls(p.run) or ()))
 
 
-def _every_run(name: str, runs: list[_Parsed], reading, label: str, note: str = "", out: _Parsed | None = None) -> Gate:
+def _every_run(name: str, runs: list[_Parsed], reading, label: str, closer: str, note: str = "",
+               out: _Parsed | None = None) -> Gate:
     """An every-run bar from a per-run reading (True, False, or None with its reason): a read run that fails it fails
-    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out."""
+    the bar whatever the unread ones hold, and an unread run is named. `out` is the one that rule E leaves out. So is
+    one whose party regrouped before the `closer` was dead, and LATE_NEED others have to be there."""
     if len(runs) != SET_84:
         return Gate(name, "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    got = [(p,) + reading(p) for p in runs if p is not out]
+    rest, left = g.before_regroup([p for p in runs if p is not out], closer, need=LATE_NEED)
+    got = [(p,) + reading(p) for p in rest]
     unread = [f"run {p.number}: {why}" for p, ok, why in got if ok is None]
     good = sum(1 for _, ok, _ in got if ok)
     bad = sum(1 for _, ok, _ in got if ok is False)
-    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note
-    return Gate(name, "fail" if bad else "no data" if unread else "pass", detail)
+    detail = f"{label} {good}/{len(got)}" + "".join(f"; {u}" for u in unread) + note + "".join(
+        f"; {text}" for _, text in left)
+    short = any(ok is None for ok, _ in left)
+    return Gate(name, "fail" if bad else "no data" if unread or short else "pass", detail)
 
 
 def _millhouse(runs: list[_Parsed]) -> Gate:
@@ -1123,7 +1131,8 @@ def _millhouse(runs: list[_Parsed]) -> Gate:
         missing = [why for ok, why in parts if ok is None]
         return (None, missing[0]) if missing else (True, "")
     return _every_run("C1", runs, reading, "Corborus's intro moved, Millhouse and formations 5403002 and 5403075 gone "
-                      f"within {GONE_MS // 1000} s, no party kill of the last group in", _stall_note(runs, 76))
+                      f"within {GONE_MS // 1000} s, no party kill of the last group in", "corborus",
+                      _stall_note(runs, 76))
 
 
 def _intro_order(runs: list[_Parsed]) -> Gate:
@@ -1149,7 +1158,8 @@ def _intro_order(runs: list[_Parsed]) -> Gate:
             id(p), f"{len(early)} runs ended before it, at most 1 is left out") + ")"
     out = early[0] if len(early) == 1 else None
     note = f", not run {out.number}, which ended before it" if out else ""
-    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", note + _stall_note(runs, 77), out)
+    return _every_run("C2", runs, reading, "Corborus's intro before Slabhide's in", "slabhide",
+                      note + _stall_note(runs, 77), out)
 
 
 def _walls(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1166,14 +1176,17 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
     fifth at once is the wipe, above 0 once in the build, and holding what dungeon-clear recorded."""
     if len(runs) != SET_84:
         return Gate("C4", "no data", f"{len(runs)} runs; the bar needs {SET_84}")
-    read = [p for p in runs if "mech" not in p.bad and _m(p, "fol_engaged") > 0]
+    rest, left = g.before_regroup(runs)
+    read = [p for p in rest if "mech" not in p.bad and _m(p, "fol_engaged") > 0]
     unread = [f"run {p.number}: {p.bad['mech']}" if "mech" in p.bad else f"run {p.number}: no follower engaged"
-              for p in runs if p not in read]
+              for p in rest if p not in read]
+    out = {id(p) for p in runs} - {id(p) for p in rest}  # of the ten, and none of the nine without a wipe
     deaths = [_m(p, "fol_deaths") for p in read]
-    median = (None, "median deaths in the pack's pull: needs every run") if unread else (
+    median = (None, "median deaths in the pack's pull: needs every run") if unread or not read else (
         statistics.median(deaths) <= FOLLOWER_DEATHS,
         f"median deaths in the pack's pull {statistics.median(deaths):g} (max {FOLLOWER_DEATHS})")
-    wipes = g.ratio(read, lambda p: _m(p, "fol_wipe") == 0, FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
+    wipes = g.ratio(read + [p for p in runs if id(p) in out], lambda p: id(p) not in out and _m(p, "fol_wipe") == 0,
+                    FOLLOWER_NEED, "no wipe in the pack's pull", len(unread))
     for p in read:
         try:
             if p.follower_deaths() > _m(p, "fol_deaths"):
@@ -1181,7 +1194,7 @@ def _followers(runs: list[_Parsed], most: dict) -> Gate:
         except Malformed as why:
             unread.append(f"run {p.number}: {why}")
     parts = [g.shown(part, most, "fol_deaths") for part in (median, wipes)]
-    return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []), fail_first=True)
+    return g.gate("C4", parts + ([(None, "; ".join(unread))] if unread else []) + left, fail_first=True)
 
 
 def _summons(runs: list[_Parsed], unread: list[_Parsed]):
@@ -1380,25 +1393,28 @@ def judge(set_84: list[Run], set_82: list[Run], clear_83: list[Run], stimuli: di
     c = [_Parsed.of(r, i) for i, r in enumerate(clear_83, 1)]
     stim = {gate.name: gate for gate in stimulus_gates(stimuli)}
     most = _seen(a + b + c, stimuli, named)
-    gates = {
-        "G1": g.load(boot, ids, counts, MAP, LABEL),
-        "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
-        "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
-        "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
-        "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
-                     "sc", BOSSES),
-        "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
-        "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
-                                            lambda read, unread: _mechanics(read, unread, most), True), a),
-        "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
-        "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
-        "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
-        "C4": _stricter(lambda r: _followers(r, most), a),
-        "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
-        "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
-        "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"),
-                                            lambda read, unread: _evades(read, unread, most, stim), True), a),
-        "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
-        "W": _watch(a, stimuli),
-    }
+
+    def gates_of(a, b, c):
+        return {
+            "G1": g.load(boot, ids, counts, MAP, LABEL),
+            "G2": _stricter(lambda r: g.clears("G2", r, SET_84, CLEARS_84, True), a),
+            "G3": _stricter(lambda r: g.clears("G3", r, SET_82, CLEARS_82, True), b),
+            "G4": _set_gate("G4", a, ("encounter", "fight"), _fight_length, True),
+            "G5": g.ends(_stricter(lambda r: _set_gate("G5", r, ("record", "encounter", "mech"), _deaths, True), a), a,
+                         "sc", BOSSES),
+            "G6": _set_gate("G6", a, ("encounter", "fight"), _not_trivial),
+            "G7": _stricter(lambda r: _set_gate("G7", r, ("encounter", "fight", "mech"),
+                                                lambda read, unread: _mechanics(read, unread, most), True), a),
+            "G8": stim["G8"], "G9": stim["G9"], "G10": _stricter(_xp, c), "G11": stim["G11"],
+            "C1": _stricter(_millhouse, a), "C2": _intro_order(a), "C2b": stim["C2b"],
+            "C3": _set_gate("C3", a, ("encounter", "fight", "door"), _walls, True),
+            "C4": _stricter(lambda r: _followers(r, most), a),
+            "C5": _stricter(lambda r: _set_gate("C5", r, ("encounter", "mech"), _summons, True), a),
+            "C5b": stim["C5b"], "C6": _flat(a), "C7": stim["C7"], "C8": _loot(a, b, items),
+            "C9": _stricter(lambda r: _set_gate("C9", r, ("encounter", "mech"),
+                                                lambda read, unread: _evades(read, unread, most, stim), True), a),
+            "C10": _stricter(lambda r: _set_gate("C10", r, ("encounter", "mech"), _phase_3, True), a),
+            "W": _watch(a, stimuli),
+        }
+    gates = g.after_regroups(gates_of, (a, b, c), ENTRIES)
     return g.both_say([gates[n] for n in ORDER], a, LEAVES, _unproven)

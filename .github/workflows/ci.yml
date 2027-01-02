@@ -51,7 +51,11 @@ jobs:
             python3 "$RUNNER_TEMP/suites.py" narrowed scripts/ci/suites.py
           fi
 
+  # A required check, which the release jobs below are not: it waits for them and fails for them in its last step.
+  # `always()` keeps it from being skipped when one of them fails, since that would count as passed.
   shellcheck:
+    needs: [plan, release-tests, release-checks, release-sets]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -64,14 +68,12 @@ jobs:
         run: bash scripts/tests/ac-guild-backup.sh
       - name: guild backup schedule self-test (no task registration)
         run: pwsh -NoProfile -File scripts/tests/ac-guild-backup-schedule.ps1
-      - name: release self-test (temporary repositories and stub services)
-        run: bash scripts/tests/ac-release.sh
+      - name: module folder names self-test (made-up modules, no build)
+        run: bash scripts/tests/ac-build-preflight.sh
       - name: server wrapper self-test (scratch install, stub process list)
         run: bash scripts/tests/ac-server.sh
       - name: database backup self-test (scratch install, stand-in mysqldump)
         run: bash scripts/tests/ac-backup.sh
-      - name: release module patch self-test (temporary repositories only)
-        run: python3 scripts/tests/test_ac_release_patches.py
       - name: reviewer outcome accounting (synthetic records, no GitHub writes)
         run: python3 -m unittest discover -s scripts/tests -p test_review_quality.py
       - name: SOAP client self-test (fake server on loopback)
@@ -94,6 +96,54 @@ jobs:
         run: python3 scripts/tests/test_ci_suites.py
       - name: dojo syntax check self-test (fake compiler only)
         run: python3 scripts/tests/test_ci_dojo_syntax.py
+      # Last, and whatever the steps above said, so that neither hides the other. Not on main: main-red and main-stale
+      # wait for the release jobs themselves, and a run that a person cancelled is no failure there.
+      - name: the release jobs passed, or the plan left them out
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/suites.py passed release-tests release-checks release-sets
+
+  # The release scripts' tests, in three jobs beside each other, since one would take longer than its ten minutes: the
+  # scripts themselves, what a release checks, and the judged sets. Like every suite they wait for the plan alone, never
+  # for each other: a job that is skipped because another failed would count as passed.
+  release-tests:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-tests]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/suites.py mark
+      - name: release self-test of the scripts (temporary repositories and stub services)
+        run: bash scripts/tests/ac-release.sh scripts
+      - name: release module patch self-test (temporary repositories only)
+        run: python3 scripts/tests/test_ac_release_patches.py
+      - run: python3 scripts/ci/suites.py check release-tests
+
+  release-checks:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-checks]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/suites.py mark
+      - name: release self-test of what a release checks (temporary repositories only)
+        run: bash scripts/tests/ac-release.sh checks
+      - run: python3 scripts/ci/suites.py check release-checks
+
+  release-sets:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-sets]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/suites.py mark
+      - name: release self-test of the judged sets (temporary repositories only)
+        run: bash scripts/tests/ac-release.sh sets
+      - run: python3 scripts/ci/suites.py check release-sets
 
   secrets:
     runs-on: ubuntu-latest
@@ -381,8 +431,8 @@ jobs:
   # also when a person cancelled the run afterwards. A job that reaches its timeout-minutes ends as cancelled, but in a
   # run that nobody cancelled, so cancelled() is false and it counts.
   main-red:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
-            dojo-microsim, voice-rehearsal]
+    needs: [plan, shellcheck, release-tests, release-checks, release-sets, secrets, leeroy-tests, mind, console-e2e,
+            voice, selfie, picker, dojo-tests, dojo, dojo-microsim, voice-rehearsal]
     if: >-
       ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure')
       || !cancelled() && (contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))) }}
@@ -402,8 +452,8 @@ jobs:
 
   # main-stale: a person cancelled the run. That is fine while another full run on main finished within the last day.
   main-stale:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
-            dojo-microsim, voice-rehearsal]
+    needs: [plan, shellcheck, release-tests, release-checks, release-sets, secrets, leeroy-tests, mind, console-e2e,
+            voice, selfie, picker, dojo-tests, dojo, dojo-microsim, voice-rehearsal]
     if: >-
       ${{ cancelled() && github.event_name != 'pull_request' && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest

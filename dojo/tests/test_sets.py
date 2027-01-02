@@ -6478,12 +6478,12 @@ class TjsTableTest(unittest.TestCase):
                     dataclasses.replace(sets.BRC, specs=specs, xp_lines=xp)
 
     def test_tjs_s_load_counts_are_the_staged_rows(self):
-        """The four files' rows as load_ids reads them: creature_template 46 + gameobject_template 9 entries; creature
+        """The four files' rows as load_ids reads them: creature_template 47 + gameobject_template 9 entries; creature
         150 + gameobject 9 guids, 151 numbers (8 are both); spell_dbc 147, all from the spell layer."""
-        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 55, "guids": 151, "spells": 147})
+        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 56, "guids": 151, "spells": 147})
 
     @staticmethod
-    def ids(entries=55, guids=151, spells=147):
+    def ids(entries=56, guids=151, spells=147):
         return tjs.LoadIds(entries=frozenset(range(56000, 56000 + entries)),
                            guids=frozenset(range(9601000, 9601000 + guids)),
                            spells=frozenset(range(106000, 106000 + spells)),
@@ -6548,7 +6548,7 @@ class StonecoreTableTest(unittest.TestCase):
         loot = [i for found in stonecore.LOOT.values() for i in found]
         self.assertEqual((sorted(sets.TABLES["sc"].item_ids), len(set(loot))), (sorted(loot), 19))
 
-    def test_its_counts_are_those_of_the_rows_staged_on_2026_12_31_and_bound_to_both_files(self):
+    def test_its_counts_are_those_of_the_rows_staged_on_2027_01_02_and_bound_to_both_files(self):
         """Counted by ids.load_ids over the two files: the map's own share is one entry and one guid, its teleporter's.
         Rows staged anew change these numbers and the hashes in one commit."""
         self.assertIs(sets.TABLES["sc"].counted, stonecore.LOAD_FILES)

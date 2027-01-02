@@ -20,7 +20,7 @@ normal output checks, changes a claim, or promises that the model will follow it
 
 ## Storage and undo
 
-No migration is added. The existing `meta` table holds current projections under
+The `meta` table holds current projections under
 `tuning:nudge:value:<id>` and append-only before/after receipts under
 `tuning:nudge:change:<change>`. The receipt and its ordinary `tuning_change` row
 commit atomically. IDs share the dial history. Undo checks that the affected

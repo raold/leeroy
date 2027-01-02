@@ -16,7 +16,7 @@ my way" unless the move was taken.
   `Leeroy.Strings.Enable`. While it is 0 native refuses them `off`: the first invitation is
   answered honestly ("can't make it right now"), and his lines are plain talk again for 10
   minutes or until the next hello (`invites_native_off code=`).
-- A worldserver whose hello lacks the `invites` feature (before this release) has no `go_to` or
+- A worldserver whose hello lacks the `invites` feature has no `go_to` or
   `fish`: "meet me at X" then brings her to him only when X is in the city he stands in (else she
   can't get there), and fishing brings her to keep him company. Its come_to_me, sit, follow and
   join_group still go (an older native ignores the mark and answers to `Leeroy.Strings.Enable`).

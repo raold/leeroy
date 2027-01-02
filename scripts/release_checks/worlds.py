@@ -23,7 +23,9 @@ FOLDER = re.compile(r"\d{8}_\d{6}")
 TIME = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
 WATCHED = re.compile(rf"watched from ({TIME}) to ({TIME}): (.+)")
 SOON = timedelta(minutes=10)  # a world begins by then if its start isn't held; in the real runs in 2 to 135 seconds
-CAUSE = "signed only with a cause that was found and that lies outside the code that goes live"
+CAUSE = ("signed only with a cause that was found and that lies outside the code that goes live: the PC restarted or "
+         "the world was killed on purpose, and not because it hung, of which no log has a word; never for a crash of "
+         "the server")
 
 
 class World(NamedTuple):
@@ -126,6 +128,34 @@ def ended(found: list[World], run: Path) -> tuple[list[str], Needs]:
             {("crash", world.file, world.sha): Need(
                 f"a world of {run.name} that {_how(world)}; {CAUSE}",
                 reason="the cause") for world in found if not (world.up and world.ended)})
+
+
+def crashes(folder: Path) -> Path:
+    """Where this realm's server leaves its crash dumps: beside itself, in a folder that it makes at its first crash. So
+    none there says that it never crashed, if the server itself is there."""
+    server = folder.parent / "bin" / "worldserver.exe"
+    if not server.is_file():
+        raise ValueError(f"no worldserver.exe in {server.parent}, and it leaves its crash dumps beside itself")
+    return server.parent / "Crashes"
+
+
+def dumps(run: Path, folder: Path, sessions=()) -> list[str]:
+    """What the realm's server left of its crashes in the run's time. Of some the output has no word."""
+    spans = times(run, sessions)
+    return [path.name for path in sorted(crashes(folder).glob("*.dmp"))
+            if any(start <= stamp(path.stat().st_mtime) < end for start, end in spans)]
+
+
+def no_dumps(folders) -> str:
+    """Where none was found, for a yes to name: the realms of these logs folders."""
+    return ", ".join(str(where) + ", which isn't there: the server makes it at its first crash" * (not where.is_dir())
+                     for where in sorted({crashes(folder) for folder in folders}))
+
+
+def crashed(found: list[World], run: Path, folder: Path, sessions=()) -> list[str]:
+    """What shows that the server itself crashed under the run."""
+    shown = [f"{world.file} says itself why it ended" for world in found if world.broke] + dumps(run, folder, sessions)
+    return [f"{run.name}: the server crashed, and no signed line lifts that: {', '.join(shown)}"] if shown else []
 
 
 def watch(found: list[World]) -> Need:

@@ -18,6 +18,12 @@ from .approvals import again, Refused, _once
 
 SETTINGS = dict(root=str, client=str, mysql=str, bash=str, owner=int, open=list, rows=dict, health=list, patches=list)
 ROWS = dict(installer=str, map=str, creatures=str, map_id=int)
+# A release without a build has no judged map and creatures alone, but parts in their order (parts.py), and the data
+# folder of the realm that they were played in. A part's `data` holds the map files that it brings, if it does.
+PARTS = dict(map_id=int, parts=list, played=str, beside=list, stays=list)
+PART = dict(kind=str, of=str, file=str, installer=str, data=str)
+KINDS = ("scale", "exit", "package")
+DUMPS = ("--single-transaction", "--routines", "--triggers", "--events", "--default-character-set=utf8mb4")
 PATCH = dict(name=str, file=str, sha256=str, command=str)
 CLIENT = ["S", "W", "Y"]  # the client's own patches that a dungeon of ours lies in
 REPO = "raold/leeroy"
@@ -105,24 +111,54 @@ class Machine:
             raise ValueError(f"worldserver.conf has not one whole {name}")
         return parts
 
-    def sql(self, database: str, query: str) -> list[list[str]]:
-        """The rows of one SELECT."""
-        if not query.startswith("SELECT ") or SQL_TRAPS.search(query):
-            raise ValueError("only a SELECT is asked here")
+    @contextlib.contextmanager
+    def _login(self, database: str):
+        """The word that names a file with the login, and the database's own name."""
         host, port, user, password, name = self._database(database)
         with tempfile.TemporaryDirectory(prefix="leeroy-release-") as folder:  # open to this user alone
             lines = [f'{key}="{value.translate({92: chr(92) * 2, 34: chr(92) + chr(34)})}"' for key, value in
                      dict(host=host, port=port, user=user, password=password).items()]
             (secret := Path(folder) / "client.cnf").write_text("\n".join(["[client]", *lines, ""]), encoding="utf-8")
-            out = self._ask("mysql", self.mysql, f"--defaults-extra-file={secret}", "-N", "-B", name, "-e", query)
+            yield f"--defaults-extra-file={secret}", name
+
+    def sql(self, database: str, query: str) -> list[list[str]]:
+        """The rows of one SELECT."""
+        if not query.startswith("SELECT ") or SQL_TRAPS.search(query):
+            raise ValueError("only a SELECT is asked here")
+        with self._login(database) as (login, name):
+            out = self._ask("mysql", self.mysql, login, "-N", "-B", name, "-e", query)
         return [line.rstrip("\r").split("\t") for line in out.split("\n") if line.strip()]
 
-    def programs(self) -> list[tuple[str, str | None]]:
+    def dump(self, database: str, path: Path, tables: list[str] | tuple = ()) -> None:
+        """With ac-backup.sh's own words, so that the same rows are the same text as in its dumps. All tables, or
+        these."""
+        with self._login(database) as (login, name), path.open("wb") as file:
+            done = self._run([re.sub(r"mysql(\.exe)?$", r"mysqldump\1", self.mysql), login, *DUMPS, name,
+                              *tables], stdout=file, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        if done.returncode:
+            raise OSError(f"mysqldump ended with {done.returncode}")
+
+    def load(self, database: str, path: Path) -> None:
+        """A dump back into its database. Each table that it has is dropped first."""
+        with self._login(database) as (login, name), path.open("rb") as file:
+            done = self._run([self.mysql, login, "--default-character-set=utf8mb4", name], stdin=file,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done.returncode:
+            raise OSError(f"mysql ended with {done.returncode}")
+
+    def _processes(self) -> list[tuple[int, str, str | None]]:
         lines = self._ask("the list of programs", "powershell", "-NoProfile", "-NonInteractive", "-Command",
                           PROGRAMS).splitlines()
         if len(lines) < 2 or lines[-1] != "end":
             raise ValueError("the list of programs was cut off")
-        return [(name, path or None) for _pid, name, path in (line.split("\t") for line in lines[:-1])]
+        return [(int(pid), name, path or None) for pid, name, path in (line.split("\t") for line in lines[:-1])]
+
+    def programs(self) -> list[tuple[str, str | None]]:
+        return [(name, path) for _pid, name, path in self._processes()]
+
+    def file_of(self, pid: int | None) -> str | None:
+        """The program file that this process runs. None if it is hidden or gone."""
+        return next((path for its, _name, path in self._processes() if its == pid), None)
 
     def began(self, pid: int) -> float | None:
         """When the program with this number began, or None if there is none. Windows soon gives a number to another."""
@@ -289,6 +325,20 @@ def _pattern(said) -> bool:
         return False
 
 
+def _parts(said: dict) -> bool:
+    """`beside`: what the installers read outside their own folders, below the root. `stays`: what went in before the
+    release and a way back leaves, in words."""
+    if not _formed(said, PARTS) or not all(isinstance(part, dict) for part in said["parts"]):
+        return False
+    if not all(isinstance(name, str) and name for name in (*said["beside"], *said["stays"])) or not all(
+            re.fullmatch(r"[\w-][\w.-]*(?:/[\w-][\w.-]*)*", name) for name in said["beside"]):
+        return False
+    return (bool(files := [part.get("file") for part in said["parts"]]) and len(set(files)) == len(files)
+            and all(_formed(dict(part, data="none") if part.get("data") == "" else part, PART)
+                    and part["kind"] in KINDS and re.fullmatch(r"[\w-]+\.sql", part["file"])
+                    for part in said["parts"]))
+
+
 def _patches(said: list, client: str) -> bool:
     """Whether they are the client's own three. A staged copy would say nothing of what the client has."""
     return (all(_formed(patch, PATCH) and re.fullmatch("[0-9a-f]{64}", patch["sha256"])
@@ -296,11 +346,12 @@ def _patches(said: list, client: str) -> bool:
             and sorted(patch["name"] for patch in said) == CLIENT)
 
 
-def read(path: Path, run=subprocess.run) -> Machine:
+def read(path: Path, run=subprocess.run, parts: bool = False) -> Machine:
+    """`parts`: for a release without a build, whose `rows` is another one."""
     said = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_once)
-    if (not _formed(said, SETTINGS) or not _formed(said["rows"], ROWS) or not all(map(_pattern, said["health"]))
-            or not _patches(said["patches"], said["client"])):
+    if (not _formed(said, SETTINGS) or not (_parts(said["rows"]) if parts else _formed(said["rows"], ROWS))
+            or not all(map(_pattern, said["health"])) or not _patches(said["patches"], said["client"])):
         raise Refused([f"{Path(path).name}: it names {', '.join(SETTINGS)}, each once, and nothing else; rows names "
-                       f"{', '.join(ROWS)}; health holds patterns; patches holds {', '.join(CLIENT)}, "
-                       f"each with {', '.join(PATCH)}, and its file is the one in the client"])
+                       f"{', '.join(PARTS if parts else ROWS)}; health holds patterns; patches holds "
+                       f"{', '.join(CLIENT)}, each with {', '.join(PATCH)}, and its file is the one in the client"])
     return Machine(**said, run=run)

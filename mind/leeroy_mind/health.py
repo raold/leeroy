@@ -26,10 +26,13 @@ What it looks at:
   no tg_pull in 48 h (a note while the gate is in its A/B phase, which records only alternate
   pulls of his raids and offline raids, or has failed), the gate still in its A/B phase with no
   new A/B evidence for 7 days (a note), a realm body hold or an unknown root older than 1 h,
+  realm commands this worldserver.exe refuses over a module's script mod-leeroy does not know (a FAIL),
   cast members without a persona. A table an older mind.db lacks is unavailable, a note;
 - the Realm on in mind.toml with a screen that cannot be ready (realm/blocklist.txt unavailable, or
   no cached guild name: a FAIL), the newest weekly evaluation incomplete, no secret probe ever
   recorded while secrets exist, and offline raids blocked on each of the last 3 days (notes);
+- the copy of mind.db the newest start made (storage/startcopy.py): a FAIL while the last finished
+  one failed, since the mind runs on without it;
 - GPU runs (gputrain): a FAIL while a run's live model is marked not restored
   (restore_failed.json) or a run held the GPU with its detector blind (detector_blind.json),
   each named by its code; a note while a run is under way (active.json);
@@ -896,6 +899,35 @@ def _table_check(name, operation):
         return Check(name, FAIL, f"{name}: cannot read ({type(exc).__name__})")
 
 
+def _realm_scripts(conn, root: Path) -> Check:
+    """The game server refuses a realm command because an installed module has a script mod-leeroy's list does not
+    know (`..._scripts_unsupported`, as after a module update). Only what the worldserver.exe of today refused
+    counts: after a repair nothing may be due for a week. A command of that kind accepted since clears the two reasons
+    that each such command is checked for; a mail is checked for bags, money and items only when it carries them."""
+    name = "realm-scripts"
+    try:
+        built = (bin_dir(root) / "worldserver.exe").stat().st_mtime
+    except OSError:
+        return Check(name, NOTE, "realm commands: cannot tell whether a module's script stops them, the date of "
+                     "worldserver.exe cannot be read")
+
+    def check():
+        refused: dict[str, list[str]] = {}
+        for kind, reason, count, first in conn.execute(
+                "SELECT kind, reason, count(*), min(settled_ms) FROM realm_direct AS r "
+                "WHERE state = 'refused' AND reason LIKE '%\\_scripts\\_unsupported' ESCAPE '\\' AND settled_ms >= ? "
+                "AND NOT (reason IN ('calendar_scripts_unsupported', 'mail_scripts_unsupported') AND EXISTS ("
+                "SELECT 1 FROM realm_direct AS a WHERE a.kind = r.kind AND a.state = 'acked' "
+                "AND a.dispatched_ms >= r.settled_ms)) GROUP BY kind, reason ORDER BY kind, reason", (built * 1000,)):
+            refused.setdefault(_code(reason), []).append(f"{_code(kind)} ({count} since {_when(first / 1000)})")
+        if not refused:
+            return Check(name, OK, "realm commands: none refused over a module's script")
+        said = "; ".join(f"{', '.join(kinds)} as {reason}" for reason, kinds in refused.items())
+        return Check(name, FAIL, f"realm commands: the game server refuses {said}: "
+                     "an installed module has a script that mod-leeroy's list does not know")
+    return _table_check(name, check)
+
+
 def _offline_raid(conn, now: float) -> Check:
     name = "offline-raid"
 
@@ -1237,6 +1269,19 @@ def _weekly_eval(conn) -> Check:
     return _table_check(name, check)
 
 
+def _start_copy(conn) -> Check:
+    """The copy of mind.db the newest start made (storage/startcopy.py): a FAIL while the last
+    finished one failed, which the mind itself outlives."""
+    name = "start-copy"
+    from .storage.startcopy import META, result
+
+    def check():
+        made, text = result(conn)
+        unread = made is None and conn.execute("SELECT 1 FROM meta WHERE key = ?", (META,)).fetchone()
+        return Check(name, FAIL if made is False else NOTE if unread else OK, text)
+    return _table_check(name, check)
+
+
 def _secret_gate(conn) -> Check:
     """No secret probe was ever recorded (probe_run) while a secret memory or fact exists: the
     secret gate (nightly.knowledge.secret_probe_passed) stays closed, so secrets never spread,
@@ -1293,6 +1338,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
         return [_guarded("telemetry", _telemetry, conn, root, data, now),
                 _guarded("training-gate", _gate_stall, conn, data, now),
                 _guarded("realm-holds", _realm_holds, conn, now),
+                _guarded("realm-scripts", _realm_scripts, conn, root),
                 _guarded("offline-raid", _offline_raid, conn, now),
                 _guarded("guild-raids", _guild_raids, conn, now),
                 _guarded("night-failures", _night_failures, conn, data,
@@ -1302,6 +1348,7 @@ def _activity(root: Path, data: Path, now: float, open_log=None) -> list[Check]:
                 _guarded("unvoiced", _unvoiced, conn),
                 _guarded("realm-screen", _realm_screen, conn, data),
                 _guarded("weekly-eval", _weekly_eval, conn),
+                _guarded("start-copy", _start_copy, conn),
                 _guarded("secret-gate", _secret_gate, conn),
                 _guarded("offline-days", _offline_days, conn, now),
                 _guarded("training-lab", _training_lab, conn, now),

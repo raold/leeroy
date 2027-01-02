@@ -141,23 +141,23 @@ class JournalTest(unittest.TestCase):
 
 
 class SelfTest(unittest.TestCase):
-    """CI calls tests/ac-release.sh, which runs these files, and the patches' tests by themselves."""
+    """CI calls tests/ac-release.sh, which runs these files, in three jobs, and the patches' tests by themselves."""
     TESTS = ROOT / "scripts" / "tests"
 
     def setUp(self):
         self.files = {path.name for pattern in ("test_ac_release*.py", "test_release_*.py")
                       for path in self.TESTS.glob(pattern)} - {"test_ac_release_patches.py"}
 
-    def ran(self, jobs, fails=""):
+    def ran(self, jobs, *part, fails=""):
         """How the script ended, the files that it ran and all it said, with a stub that only names each file."""
         with tempfile.TemporaryDirectory() as folder:
             stub = Path(folder) / "python"
             stub.write_text('#!/bin/sh\necho "ran ${1##*/}"\ncase "$1" in */' + (fails or "none")
                             + ') echo "why it failed"; exit 1;; esac\n', encoding="utf-8", newline="\n")
             stub.chmod(0o755)
-            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix()], capture_output=True, text=True,
-                                  env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
-                                       "AC_RELEASE_TEST_JOBS": str(jobs)})
+            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix(), *part], capture_output=True,
+                                  text=True, env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
+                                                  "AC_RELEASE_TEST_JOBS": str(jobs)})
         return done.returncode, sorted(re.findall(r"(?m)^ran (\S+)$", done.stdout)), done.stdout
 
     def test_it_runs_every_file_once(self):
@@ -167,6 +167,21 @@ class SelfTest(unittest.TestCase):
                 self.assertEqual(self.ran(jobs)[:2], (0, sorted(self.files)))
         self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n",
                       (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+    def test_each_part_runs_its_own_files(self):
+        """The scripts' tests, those of what a release checks, and those of the judged sets, which take the longest."""
+        scripts = {name for name in self.files if name.startswith("test_ac_release")}
+        sets = {"test_release_sets.py"}
+        for part, files in (("scripts", scripts), ("checks", self.files - scripts - sets), ("sets", sets)):
+            with self.subTest(part=part):
+                self.assertEqual(self.ran(4, part)[:2], (0, sorted(files)))
+
+    def test_a_part_that_it_does_not_know_runs_nothing_and_fails(self):
+        """A misspelt part must not leave a job that tests nothing and passes."""
+        for part in (("set",), ("",), ("files",), ("scripts checks",), ("scripts", "checks"), ("sets", ""),
+                     ("only", "test_release_sets.py"), ("test_release_sets.py",)):
+            with self.subTest(part=part):
+                self.assertEqual(self.ran(4, *part)[:2], (2, []))
 
     def test_a_file_that_fails_fails_it_and_stops_no_other(self):
         for jobs in (1, 4):

@@ -50,6 +50,7 @@ class MadeUpMachine:
                              sha256=hashlib.sha256(file.read_bytes()).hexdigest()) for name in "SWY"]
         self.clock, self.pids, self.inside, self.last_login = 1_798_700_000.0, 100, [], "5"
         self.commits, self.dead_after, self.env, self.scripts = [case.later], None, {}, {}
+        self.runs_from = self.worldserver  # the file of the world's own process
 
     def now(self):
         return self.clock
@@ -68,6 +69,9 @@ class MadeUpMachine:
             return dict(auth=1, world=None, mind=2)
         return {name: number + len(done) if up and (name != "mind" or done[-1:] != ["mind stop"]) else None
                 for name, number in dict(auth=100, world=200, mind=300).items()}
+
+    def file_of(self, pid):
+        return self.runs_from if pid and pid == self.servers()["world"] else None
 
     def players(self):
         return 0
@@ -544,6 +548,12 @@ class BackTest(ReleaseCase):
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
         self.run_("after", refuses="client: patch W: ")
 
+    def test_a_config_that_was_edited_after_the_plan_is_named_before_the_stop(self):
+        self.patch(self.judged.gate, "twice", lambda *_: self.put(self.bots, "newer\n"))
+        self.run_(refuses="stop: .*playerbots.conf was edited since(.|\n)*everything before it was taken back")
+        self.assertNotIn("server stop", self.machine.actions())
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
     def test_a_finished_release_can_be_taken_back_later(self):
         self.run_()
         self.machine.last_login = str(self.machine.clock + 1)
@@ -562,6 +572,77 @@ class BackTest(ReleaseCase):
         self.assertRegex(self.said, f"(?s)the old server answers.*{SET}-keep keeps its name, so no script deletes it: "
                                     "ac-release.sh was started")
         self.assertEqual(self.run_("back").strip(), "nothing to take back")
+
+    def rows_later(self, at):
+        """The notes of a release of rows."""
+        notes = records.part("steps").Notes(self.machine.data / "snapshots/rows-1/phases.json")
+        notes.keep("rows at", at)
+        notes.keep("way back", "python ac-release-rows.py back --go --out rows-1")
+        notes.put("rows", "done")
+        return notes
+
+    def stands(self):
+        """The release is in, whole, and its server runs."""
+        self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
+        self.assertEqual(self.in_world(), [MAP, CREATURES])
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_it_waits_until_every_later_release_of_rows_is_out(self):
+        """The old server would meet creatures whose scripts only this build has."""
+        self.run_()
+        notes = self.rows_later(self.machine.clock + 5)
+        for how in ("done", "begun"):
+            notes.put("rows", how)
+            self.run_("back", refuses="^rows-1 came later and stands\nfirst take that release back: python "
+                                      "ac-release-rows.py back --go --out rows-1$")
+            self.stands()
+        notes.put("rows", "undone")
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_rows_from_before_it_are_no_hindrance(self):
+        """The old server had them, too."""
+        self.rows_later(self.machine.clock - 5)
+        self.run_()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_release_that_never_started_its_server_asks_for_no_later_one(self):
+        self.rows_later(self.machine.clock + 10 ** 6)
+        self.broken_off()
+        self.run_("back")
+        self.untouched(restarted=False)
+
+    def test_an_installer_that_outlives_a_killed_release_holds_every_other_command(self):
+        """It may still write, whichever release started it, and only the file that it has open says so."""
+        self.assertTrue(hasattr(self.judged, "HELD"), "its installer gets no such file")
+        ran, seen, held = self.release.installers, set(), self.machine.data / self.judged.HELD
+
+        def sees(argv, **how):
+            seen.add(how["stdin"].name)
+            return ran(argv, **how)
+        self.release.installers = sees
+        self.run_()
+        self.assertEqual(seen, {str(held)})
+        self.patch(records.part("approvals").time, "sleep", lambda _: None)
+        with records.part("parts").holding(held):
+            for command in ("back", "check", "go"):
+                with self.subTest(command=command):
+                    self.run_(command, refuses="still open. An installer that an earlier run started may have it")
+                    self.stands()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_config_that_was_edited_since_is_named_before_the_stop(self):
+        """Nothing overwrites it, and the same command goes on once it is one of the two again."""
+        self.run_()
+        planned = self.bots.read_bytes()
+        self.put(self.bots, "newer\n")
+        self.run_("back", refuses="^[^:]*playerbots.conf was edited since: ")
+        self.stands()
+        self.bots.write_bytes(planned)
+        self.run_("back")
+        self.untouched(restarted=True)
 
     def test_a_way_back_that_fails_ends_there_and_says_what_is_left(self):
         self.run_()
@@ -703,7 +784,7 @@ class DumpsTest(ReleaseCase):
                 self.assertEqual(heard, [("ac-backup.sh", hears)])
 
 
-class MainTest(ReleaseCase):
+class MainCase(ReleaseCase):
     def main(self, command="check", *more, out=None, go=()):
         self.patch(self.judged.machines, "read", lambda _: self.machine)
         with contextlib.redirect_stdout(io.StringIO()) as said, contextlib.redirect_stderr(said):
@@ -713,6 +794,117 @@ class MainTest(ReleaseCase):
                 self.ended = error.code
         return said.getvalue()
 
+
+class NotedTest(MainCase):
+    """Which server a release left running: the next one that needs this build asks for that note (`--live`)."""
+    def setUp(self):
+        super().setUp()
+        self.noted, self.exe = self.out / "worldserver.sha256", self.bin / "worldserver.exe"
+
+    def go(self):
+        said = self.main("go", go=["--go"])
+        self.assertEqual(self.exe.read_text(), "new binary", said)
+        self.assertEqual(set(self.release.notes.steps().values()), {"done"})
+        return said
+
+    def sha(self):
+        return hashlib.sha256(self.exe.read_bytes()).hexdigest()
+
+    def change(self, step, how):
+        """How a step of this release stands, or that it never began."""
+        said = json.loads((notes := self.out / "phases.json").read_text(encoding="utf-8"))
+        said["steps"][step] = how
+        if how is None:
+            del said["steps"][step]
+        notes.write_text(json.dumps(said), encoding="utf-8")
+
+    def last(self, said):
+        return said.rstrip().splitlines()[-1]
+
+    def test_go_notes_it_and_the_next_release_takes_that(self):
+        said = self.go()
+        self.assertEqual(self.ended, 0)
+        self.assertIn(f"  worldserver.sha256: {self.sha()}\n", said)
+        self.assertEqual(self.noted.read_bytes().decode(), f"{self.sha()}\n")
+        found = records.part("live").runs(records.part("approvals").Files(), self.root, self.out, self.build)
+        self.assertEqual(found.bad, [])
+        self.assertIn(f"live runs this build: its worldserver.exe {self.sha()}", found.rests[0])
+
+    def test_what_is_noted_already_stays_if_it_is_the_same(self):
+        self.write(self.noted, text := f"{hashlib.sha256(b'new binary').hexdigest()} *worldserver.exe\n")
+        self.go()
+        self.assertEqual((self.ended, self.noted.read_text(encoding="utf-8")), (0, text))
+        self.main("after")
+        self.assertEqual((self.ended, self.noted.read_text(encoding="utf-8")), (0, text))
+
+    def test_another_hash_refuses_and_is_never_written_over(self):
+        for text, why in ((f"{'a' * 64}\n", f"its worldserver.sha256 names {'a' * 64}, and the server that runs is "),
+                          ("no hash\n", "its worldserver.sha256 holds no one hash")):
+            with self.subTest(text=text):
+                self.setUp()
+                self.write(self.noted, text)
+                said = self.go()
+                self.assertEqual(self.ended, 1)
+                self.assertIn(f"REFUSED: {self.out.name}: {why}", said)
+                self.change("look", "undone")  # what is there is compared, however the release stands
+                self.assertIn(f"REFUSED: {self.out.name}: {why}", self.main("after"))
+                self.assertEqual((self.ended, self.noted.read_text(encoding="utf-8")), (1, text))
+
+    def test_one_that_can_t_be_written_is_the_last_line_and_takes_nothing_back(self):
+        other = self.root.parent / "elsewhere/worldserver.exe"
+        self.write(other, "another binary")
+        for runs_from, why in ((str(other), f"live's server runs from {other}"), (None, "the file of live's server ")):
+            with self.subTest(why=why):
+                self.setUp()
+                self.machine.runs_from = runs_from
+                said = self.go()
+                self.assertEqual(self.ended, 0)
+                self.assertRegex(self.last(said), rf"^worldserver.sha256 wasn't written .*{re.escape(why)}")
+                self.assertFalse(self.noted.exists())
+        self.setUp()
+        self.noted.mkdir(parents=True)
+        self.assertRegex(self.last(self.go()), "^worldserver.sha256 wasn't written ")
+        self.assertEqual(self.ended, 0)
+
+    def test_after_adds_it_to_a_finished_release_that_is_well(self):
+        self.go()
+        for step, how in (("look", "done"), ("look", "begun")):  # `after` is that step's own look
+            with self.subTest(how=how):
+                self.noted.unlink()
+                self.change(step, how)
+                self.main("after")
+                self.assertEqual((self.ended, self.noted.read_text(encoding="utf-8")), (0, f"{self.sha()}\n"))
+
+    def test_after_only_says_that_it_is_missing_otherwise(self):
+        self.go()
+        self.noted.unlink()
+        for step, how, why in (("release", "undone", "release is undone"), ("server", "begun", "server is begun"),
+                               ("edits home", None, "edits home never began"), ("look", "undone", "look is undone"),
+                               ("look", None, "look never began")):
+            with self.subTest(why=why):
+                notes = (self.out / "phases.json").read_bytes()
+                self.change(step, how)
+                said = self.main("after")
+                self.assertEqual(self.ended, 0)
+                self.assertRegex(self.last(said), f"^worldserver.sha256 is missing, and .* its step {why}$")
+                self.assertFalse(self.noted.exists())
+                (self.out / "phases.json").write_bytes(notes)
+        built = (log := self.out / "release.log").stat().st_mtime
+        os.utime(self.exe, (built + 60, built + 60))  # as a later release leaves it that changes none of its modules
+        self.assertEqual(self.last(self.main("after")), "worldserver.sha256 is missing, and the server that live has "
+                                                        "now was built after this release")
+        os.utime(self.exe, (built, built))
+        log.rename(log.with_name("another.log"))
+        self.assertRegex(self.last(self.main("after")), "^worldserver.sha256 wasn't written ")
+        self.assertEqual((self.ended, self.noted.exists()), (0, False))
+        self.found = ["health: FAIL something"]
+        said = self.main("after")
+        self.assertEqual(self.ended, 1)
+        self.assertIn("worldserver.sha256 is missing, and only a look that finds nothing writes it\n", said)
+        self.assertFalse(self.noted.exists())
+
+
+class MainTest(MainCase):
     def test_every_end_prints_how_each_step_stands(self):
         said = self.main()
         self.assertEqual(self.ended, 0, said)
