@@ -749,7 +749,11 @@ class CutTest(RowsCase):
         self.run_("tables", refuses="tables-replaced-2.sql is no whole dump")
         self.assertEqual(self.now_in()["in"], [CREATURES])
         self.patch(self.machine, "dump", dump)
+        load, flushed, written = self.machine.load, self.rows.flushed, []
+        self.patch(self.rows, "flushed", lambda path: (written.append(path.name), flushed(path)))
+        self.patch(self.machine, "load", lambda *args: (written.append("load"), load(*args)))
         self.assertIn("tables-replaced-3.sql has what they held until now", self.run_("tables"))
+        self.assertEqual(written, ["tables-replaced-3.sql", "load"])
         self.assertEqual(older.read_text(encoding="utf-8"), "of an earlier try")
         self.assertIn(CREATURES, (self.out / "tables-replaced-3.sql").read_text(encoding="utf-8"))
         self.assertEqual(self.now_in()["in"], [])
@@ -794,7 +798,27 @@ class CutTest(RowsCase):
         with self.assertRaises(PowerCut):
             self.run_()
         self.release = self.a_release(self.out)
-        self.run_("back")
+        self.started(row=True, runs=False)
+        self.more = [("creature", ["the server's own"])]
+        self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_tables_that_are_back_by_half_are_told_as_well_once_a_server_has_run(self):
+        """`tables` refuses then, so it would be a dead end."""
+        self.cut(rows=noted(MAP))
+        self.release.notes.keep("tables begun", "tables-replaced.sql")
+        self.started(row=True, runs=False)
+        self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_a_record_that_was_torn_before_the_first_part_is_not_called_new(self):
+        """To rename it would say that nothing of it is in."""
+        self.release._keep_records = lambda *_: self.raises()
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        (self.installers / "older.json").write_bytes(b"\0" * 30)
+        self.assertIn("live's world is as in the dump from before", self.run_("back"))
         self.untouched(restarted=True)
 
     def test_tables_that_aren_t_as_before_even_then_are_no_way_back(self):
