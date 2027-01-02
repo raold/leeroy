@@ -461,7 +461,9 @@ output in `patches/`:
   Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
-  shadows ([details](patches/mod-playerbots/BRC.md)).
+  shadows ([details](patches/mod-playerbots/BRC.md)). Live since 2027-01-01,
+  by a shorter release rule than the full gate: the bots won 13 of the 17 full
+  runs that counted, and how often a group wins isn't known beyond that.
 - **More ported dungeons** (playerbots): Throne of the Tides (map 643, patch
   0094, [details](patches/mod-playerbots/TOTT.md)), Temple of the Jade Serpent
   (map 960, patch 0097, [details](patches/mod-playerbots/TJS.md)) and The
@@ -559,7 +561,8 @@ output in `patches/`:
   guard or run away keeps that command. No bot takes a demolisher or
   cannon he sits in or stands by. Random bots get
   no auto-join setting for it. `Playerbots.SotaTactics = 0` restores the stock
-  behaviour.
+  behaviour; the live server has it at 0 since 2027-01-01, until these tactics
+  have passed their own test.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.

@@ -116,7 +116,8 @@ install.
 - A switch is off only by an explicit owner ruling, recorded as an explicit `false` (or `0`) in
   the live config with a comment, and in the PR that adds it. Current rulings: `[heat]
   public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`,
-  `[voice] autostart`.
+  `[voice] autostart`. And for a time (owner ruling 2027-01-01): `Playerbots.SotaTactics`, until the
+  new Strand of the Ancients tactics have passed their own test.
 - Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`, `YoggBrainSupport`,
   `RaidVehicleSupport`, `RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in the
   live config but default off in their patches
