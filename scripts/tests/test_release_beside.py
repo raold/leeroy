@@ -674,6 +674,10 @@ class RestartTest(BesideCase):
         self.realm.dump(began + 2)  # the next run's own
         self.goes_on()
 
+    def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
+        self.realm.server.unlink()
+        self.lacks("restart", r"a report of the sets and worlds that can be read [(]ValueError: no worldserver.exe in ")
+
     def lacks_a_crash(self, dump):
         self.lacks("restart", f"a time in which no world crashed: .*{re.escape(dump.name)}")
 

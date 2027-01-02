@@ -154,12 +154,12 @@ class BehindTest(HangCase):
                          line=f"hang {WORLD} 2026-12-20 12:20:12 9713ms")
         self.assertIn("The last two nobody can read here: that the hold itself is the cause was shown, with the code "
                       "that is busy then, and the owner has read how long and how often", why)
-        self.assertNotIn("of them its own", why)  # they share less than a second
 
     def test_one_that_seems_to_begin_in_the_hold_s_last_second_began_with_its_end(self):
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"))
-        self.hangs(("12:20:09", 9713), f"began 0 s after a hold of 600 s: {self.SOON}yes",
-                   line=f"hang {WORLD} 2026-12-20 12:20:09 9713ms")
+        why = self.hangs(("12:20:09", 9713), f"began 0 s after a hold of 600 s: {self.SOON}yes",
+                         line=f"hang {WORLD} 2026-12-20 12:20:09 9713ms")
+        self.assertNotIn("of them its own", why)  # they share less than a second
 
     def test_a_hold_of_the_world_before_it_says_nothing(self):
         self.events(("11:50:30", "suspend"), ("12:00:59", "resume"))

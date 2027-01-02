@@ -130,6 +130,9 @@ class Realm:
         self.logs, self.layout = home / "logs", home / "layout.json"
         self.runs.mkdir(parents=True)
         self.logs.mkdir(parents=True)
+        self.server = home / "bin" / "worldserver.exe"
+        self.server.parent.mkdir()
+        self.server.write_bytes(b"MZ")
         self.ticks = set()
 
     def tick(self, at, ms):
@@ -152,8 +155,8 @@ class Realm:
 
     def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
         """What the core leaves of a crash at this hour, in the folder that it makes at the first one."""
-        folder = self.logs.parent / "bin" / "Crashes"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = self.server.parent / "Crashes"
+        folder.mkdir(exist_ok=True)
         (folder / name).write_bytes(b"MDMP")
         return dated(folder / name, DAY + timedelta(hours=at))
 

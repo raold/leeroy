@@ -833,6 +833,19 @@ class EvidenceTest(SimpleCase):
         self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
         self.assertEqual(self.goes_on(), before)
 
+    def test_a_yes_names_the_folder_in_which_it_found_none(self):
+        """The server makes it at its first crash, so a folder that isn't there says only that none came before."""
+        where = str(self.realm.server.parent / "Crashes")
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}, which isn't there: the server "
+                      "makes it at its first crash\n", self.goes_on())
+        self.realm.dump(-1)
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}\n", self.goes_on())
+
+    def test_without_the_server_beside_it_nobody_knows_whether_that_is_the_place(self):
+        self.realm.server.unlink()
+        self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in "
+                     f"{re.escape(str(self.realm.server.parent))}, and it leaves its crash dumps beside itself")
+
     def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
         self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20
         self.sessions("20261220_111000-brc-control-88888888", source=dict(
