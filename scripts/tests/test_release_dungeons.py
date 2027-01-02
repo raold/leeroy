@@ -15,7 +15,7 @@ import test_stonecore_judge as stonecore_runs  # the dojo's own whole runs of th
 import test_tjs_judge as tjs_runs  # of the Temple of the Jade Serpent
 import test_tott_judge as tott_runs  # and of the Throne of the Tides
 from instance_lines import pulls_of
-from leeroy_dojo.realm import ids, sets, stonecore, tjs, tott, tott_stim
+from leeroy_dojo.realm import gates, ids, sets, stonecore, tjs, tott, tott_stim
 
 REASON = "the owner takes the simpler rule"
 SETTINGS = dict(restManaPct=65, restHealthPct=0, smartRest=False, pauseGraceS=60)
@@ -239,6 +239,25 @@ class Cases:
         (self.realm.logs / "worldserver-20261220_130100.out").unlink()
         self.approvals.append(f"lost_run {folder} tp-150000 {line}")
         self.refused("full runs: 2 cleared")
+
+    def test_one_whose_party_regrouped_is_no_clear_though_it_is_a_success(self):
+        """A group that gave up its dead and began again at the entrance didn't get through (PM, 2027-01-01)."""
+        folder, unknown = f"20261220_150000-{self.key}-full-15aaaaaa", "nobody can tell whether its party regrouped"
+        boss = next(of["entry"] for of in self.run_of().record["bossTimeline"] if of.get("entry"))
+        for its, seconds, why in (  # of a record with a part that it can't read, the judge takes no number at all
+                ({}, None, unknown), (dict(regroups=None), None, unknown), (dict(regroups={}), None, unknown),
+                (dict(regroups=[dict(t=60, entry=boss)]), 2400, f"its party regrouped: .*60.*{boss}")):
+            with self.subTest(its=its):
+                run = self.run_of()
+                run.record.update(schema=15, **its)
+                self.full(folder, run, seed=104)
+                self.refused(f"lost_run: no signed line for {folder} tp-150000 .*"
+                             f"lost: 4 of 4 bosses dead in {seconds} s.*{why}")
+        self.approvals.append(f"lost_run {folder} tp-150000 its party regrouped")
+        self.assertIn("full runs on this build and these rows: 3 cleared, 1 lost", self.goes_on())
+
+    def test_the_first_record_that_tells_of_a_regroup_is_the_judges_own(self):
+        self.assertEqual(records.part("simple").REGROUP_SCHEMA, gates.REGROUP_SCHEMA)
 
     def test_a_clear_without_every_boss_is_not_proven(self):
         """`success` is dungeon-clear's word alone, and its roster doesn't say that a boss of it is missing."""
