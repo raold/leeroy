@@ -696,8 +696,9 @@ class RestartTest(BesideCase):
         self.assertEqual((code, [line for line in said.splitlines() if line.startswith("restart test: ")]), (0, page))
         self.assertEqual(said.splitlines()[-1], f"nothing lacks in it; its line: restart {proof.parent.resolve()} "
                                                 f"{sha(proof)}")
-        older = self.restarted(15)
+        older, before = self.restarted(15), self.restarted(6)  # one after that run of the build, and one before it
         code, said = asked()
+        self.assertNotIn(before.parent.name, said)
         self.assertIn((0, True), [(code, f"needs its line too: restart_run {older.parent.name} " in said)])
         for path, left, why in (
                 (steps, whole.replace("not running", "", 1), "steps.txt: it can't be read whole, it lacks"),
@@ -761,6 +762,8 @@ class RestartTest(BesideCase):
         self.goes_on()
         (self.realm.logs / last).unlink()
         self.lacks("restart", f"the outputs of its worlds.*{last}")
+        (self.realm.logs / self.KILLED).unlink()  # its silence can't be told then, and the reason is the same
+        self.lacks("restart", "the output of the one world that it killed")
 
     def test_a_world_that_was_started_after_it_needs_no_name(self):
         self.world(ENDED)
