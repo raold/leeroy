@@ -11,8 +11,8 @@ by the server's own lines and by dungeon-clear's record, and dungeon-clear calls
 clear. The owner's rule names no time, so there the runner's own limit counts, and a clear above the judge's, which is
 for sets, is marked. A folder of a kind that isn't known here refuses, or the next new command would play full runs that
 nobody asks for. What counts as cleared is the judge's own code to say, as in the sets (`judge`). A run whose folder was
-copied counts once. One whose party regrouped is none, whatever the judge says: one that is older than dungeon-clear's
-word for it doesn't know.
+copied counts once. One whose party regrouped is none, whatever the judge says: an older judge doesn't know
+dungeon-clear's word for it.
 
 What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
 from __future__ import annotations
