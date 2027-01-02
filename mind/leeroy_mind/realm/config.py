@@ -1,5 +1,6 @@
 """Optional realm settings and the fixed pacing limits from the realm design."""
 
+import logging
 import re
 import tomllib
 from dataclasses import dataclass, fields
@@ -8,11 +9,15 @@ from pathlib import Path
 
 from leeroy_mind.config import ConfigError
 
+log = logging.getLogger(__name__)
+# Nothing ever read this switch. An old mind.toml that still sets it is told so and otherwise
+# read as usual, never as an unknown key, which would turn the whole Realm off.
+RETIRED = frozenset({"gank_human"})
+
 
 @dataclass(frozen=True)
 class RealmConfig:
     enabled: bool = True
-    gank_human: bool = True
     trial_rank: int = 4
     member_cap: int = 120
     his_birthday: str = ""
@@ -108,12 +113,13 @@ def load_realm_config(path: Path) -> RealmConfig:
     defaults = RealmConfig()
     known = {field.name for field in fields(defaults)}
     for key in given:
-        if key not in known:
+        if key in RETIRED:
+            log.warning("realm.%s is ignored: nothing reads it", key)
+        elif key not in known:
             _bad(key, "a known setting")
     values = {key: given.get(key, getattr(defaults, key)) for key in known}
-    for key in ("enabled", "gank_human"):
-        if type(values[key]) is not bool:
-            _bad(key, "a boolean")
+    if type(values["enabled"]) is not bool:
+        _bad("enabled", "a boolean")
     if type(values["trial_rank"]) is not int or not 2 <= values["trial_rank"] <= 9:
         _bad("trial_rank", "an integer 2-9")
     # Root's conservative configuration range; this is not a core-capacity claim.
