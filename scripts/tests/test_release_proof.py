@@ -333,6 +333,13 @@ class MysqlTest(unittest.TestCase):
         self.assertNotEqual(self.server.port, 3306)
         self.assertTrue(all(argv[1].startswith("--defaults-extra-file=") for argv in asked), asked)
 
+    def test_what_it_writes_for_a_while_stays_in_its_own_folder(self):
+        """The system's folder for such files is on a smaller drive."""
+        self.start()
+        its = f"--tmpdir={self.folder / 'tmp'}"
+        self.assertEqual([its in argv for argv in self.ran if "mysqld" in argv[0]], [True, True])
+        self.assertTrue((self.folder / "tmp").is_dir())
+
     def test_its_password_is_its_own_and_in_no_command(self):
         said = self.start()
         password = self.server.line("acore_world").split(";")[3]
