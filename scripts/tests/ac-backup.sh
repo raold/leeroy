@@ -233,6 +233,7 @@ check 'the release reads the set from the last line' is "$(tail -n 1 <<< "$out" 
 mkdir "$scratch/no-du"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$scratch/no-du/du"
 chmod +x "$scratch/no-du/du"
+fresh # the set of the run before may be of the same second, and so have the same name
 PATH="$scratch/no-du:$PATH" run new
 check 'sizes that cannot be read are no failure' is "$rc $(new)" '0 1'
 check 'and it says so' says 'not everything in'
