@@ -867,9 +867,12 @@ class RestartTest(BesideCase):
         self.assertIn("restart_run 20261220_180000-brc-restart a member was pinned too late", self.goes_on())
 
     def test_one_between_the_stimuli_and_the_end_of_the_sets_refuses(self):
-        """It writes to the characters' database. One from before the stimuli was another build's."""
+        """It writes to the characters' database. One from before the stimuli says nothing of them, but it was played on
+        this build too, which ran already, so the world that it killed needs its line."""
         self.restarted(6)
-        self.of_another(8)
+        killed = "worldserver-20261220_064100.out"
+        self.refused(f"crash: no signed line for {killed} ")
+        self.approvals.append(f"crash {killed} {sha(self.realm.logs / killed)} killed on purpose by the test")
         self.goes_on()
         for hour in (11, 12.5, 13.5):  # and one is made while the last session of the sets still plays
             with self.subTest(hour=hour):
