@@ -57,14 +57,15 @@ class TickTest(HangCase):
         self.assertNotIn(f"no signed line for {LINE[5:]}", said)
 
     def test_so_does_one_in_any_run_of_the_build(self):
-        for at, folder, world in (("10:30:00", STIM, "20261220_100100"),
+        for at, folder, world in (("10:05:00", STIM, "20261220_100100"),
                                   ("18:10:00", "the restart test", "20261220_180100")):
             with self.subTest(folder=folder):
                 self.hangs((at, 7452), line=f"hang worldserver-{world}.out 2026-12-20 {at} 7452ms")
 
     def test_it_takes_more_than_five_seconds(self):
         self.realm.tick("12:20:00", 5000)
-        self.assertIn(f"worlds of this build: 1 in {WORLD}\n", self.goes_on())
+        self.assertIn(f"worlds of this build: 1 in {WORLD}\n", said := self.goes_on())
+        self.assertNotIn("that the guard's hold explains", said)
         self.hangs(("12:20:00", 5001), "a tick of 5.0 s", line=LINE.replace("23832", "5001"))
 
     def test_shorter_ones_are_counted_for_each_world(self):
@@ -74,8 +75,8 @@ class TickTest(HangCase):
         self.assertRegex(self.goes_on(), rf"worlds of this build: 2 in {WORLD}, 1 in worldserver-20261220_180100.out\n")
 
     def test_the_day_counts_and_not_only_the_time(self):
-        for day in (-1, 1):
-            self.realm.tick(DAY + timedelta(days=day, hours=12, minutes=20), 23832)
+        for day in (1, 7):
+            self.realm.tick(DAY + timedelta(days=-day, hours=12, minutes=20), 23832)
         self.goes_on()
 
     def test_one_of_another_build_is_not_asked(self):
@@ -140,7 +141,8 @@ class HoldTest(HangCase):
 
 class BehindTest(HangCase):
     """What the PM may sign right behind a hold: two of the conditions are read here (PM, 2027-01-01)."""
-    SOON, BACK = "within 60 s of one of 10 minutes or more: ", "back under 1 s within 2 minutes, and it ran on: "
+    SOON = "within 60 s of one of 10 minutes or more: "
+    BACK = "back under 1 s within 2 minutes, for 2 more, and it ran on: "
 
     def setUp(self):
         super().setUp()
@@ -153,6 +155,11 @@ class BehindTest(HangCase):
         self.assertIn("The last two nobody can read here: that the hold itself is the cause was shown, with the code "
                       "that is busy then, and the owner has read how long and how often", why)
         self.assertNotIn("of them its own", why)  # they share less than a second
+
+    def test_one_that_seems_to_begin_in_the_hold_s_last_second_began_with_its_end(self):
+        self.events(("12:10:00", "suspend"), ("12:20:00", "resume"))
+        self.hangs(("12:20:09", 9713), f"began 0 s after a hold of 600 s: {self.SOON}yes",
+                   line=f"hang {WORLD} 2026-12-20 12:20:09 9713ms")
 
     def test_a_hold_of_the_world_before_it_says_nothing(self):
         self.events(("11:50:30", "suspend"), ("12:00:59", "resume"))
@@ -170,7 +177,8 @@ class BehindTest(HangCase):
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"))
         self.realm.tick("12:22:13", 900)
         self.hangs(("12:20:12", 9713), f"{self.BACK}yes", line=f"hang {WORLD} 2026-12-20 12:20:12 9713ms")
-        for at, ms, back in (("12:22:13", 1001, "NO"), ("12:22:10", 4000, "yes"), ("12:22:20", 4000, "yes")):
+        for at, ms, back in (("12:22:13", 1001, "NO"), ("12:22:10", 4000, "yes"), ("12:22:20", 4000, "NO"),
+                             ("12:24:15", 4000, "NO"), ("12:24:16", 4000, "yes")):
             with self.subTest(at=at):
                 self.realm.ticks = {of for of in self.realm.ticks if of[1] <= 900}
                 self.realm.tick(at, ms)
@@ -204,7 +212,8 @@ class LogTest(HangCase):
         whole = log.read_text(encoding="utf-8")
         lines = whole.splitlines(keepends=True)
         for text in (None, whole[:-1], whole[:-20], "".join(lines[:-1]), "".join(lines[1:]),
-                     "".join(lines[:5] + lines[7:]), "".join(lines[5:10] + lines[:5] + lines[10:]), "a word\n" + whole):
+                     "".join(lines[:5] + lines[7:]), "".join(lines[5:10] + lines[:5] + lines[10:]), "a word\n" + whole,
+                     whole + lines[-5][:30]):
             with self.subTest(text=text and text[-30:]):
                 log.unlink(missing_ok=True)
                 if text is not None:
@@ -229,9 +238,9 @@ class LogTest(HangCase):
     def test_the_guard_may_have_held_it_just_then(self):
         first, = (of for of in self.realm.ticks if f"{of[0]:%H:%M}" == "12:03")
         self.realm.ticks.remove(first)
-        self.realm.tick("12:13:20", 600_500)
+        self.realm.tick("12:13:13", 600_500)
         self.events(("12:03:12", "suspend"), ("12:13:12", "resume"), kinds=("world",))
-        self.assertIn("that the guard's hold explains: 2026-12-20 12:13:20 600 s", self.goes_on())
+        self.assertIn("that the guard's hold explains: 2026-12-20 12:13:13 600 s", self.goes_on())
 
     def test_one_that_never_came_up_has_none(self):
         (self.runs / simple.LATER).mkdir()

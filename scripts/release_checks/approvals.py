@@ -17,7 +17,7 @@ FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, 
 # How many words of a line name its thing, behind the first.
 NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
              crash=2, set_run=3, rounds_run=1, simple=1, without=1, lost_run=2, reading_run=2, failed_bar=2,
-             no_verdict=1)
+             no_verdict=1, hang=4, holds=0)
 
 
 def again(does, tries: int = 5):

@@ -1,8 +1,8 @@
 """The simpler rule for a dungeon, by one signed word of the PM's: the build's last stimuli passed, the server didn't
-crash on the build, each of its worlds that didn't end in order has a line that says why, and at least three full runs
-on its rows killed every boss before the restart test. The sets' verdict and the three readings aren't asked, and the
-yes says so. Sets that failed, or whose verdict nobody can read, are its first line. Each failed bar needs a line of its
-own, and so has every other no (PM, 2027-01-01).
+crash on the build, each of its worlds that hung or didn't end in order has a line that says why, and at least three
+full runs on its rows killed every boss before the restart test. The sets' verdict and the three readings aren't asked,
+and the yes says so. Sets that failed, or whose verdict nobody can read, are its first line. Each failed bar needs a
+line of its own, and so has every other no (PM, 2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
 its own, also if the guard held it. Of Blackrock's only those of rounds and sets count; one of a reading, or for a
@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from . import beside, judge, restart, sets, worlds
+from . import beside, hangs, judge, restart, sets, worlds
 from .approvals import Files, Found, Need, Needs, Refused
 from .dungeons import DUNGEONS, FIRST
 
@@ -210,11 +210,12 @@ def _no_result(report: dict | None) -> str:
 
 
 def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dungeon: str,
-            found: Found) -> tuple[list[Played], dict[str, str], list[str]]:
+            found: Found) -> tuple[list[Played], dict[str, str], list[str], hangs.Seen]:
     """How every world of the build ended, whatever was played in it: the folders that full runs may be in, each world
-    with what a yes says of its end, and the folders of rounds or sets that are still being played. The stimuli's
-    worlds and the newest restart test's have their own checks. An older one's killed world needs its line like any."""
-    played, every, going, rule = [], {}, [], DUNGEONS[dungeon]
+    with what a yes says of its end, the folders of rounds or sets that are still being played, and every world for
+    whoever asks whether one hung. The stimuli's worlds and the newest restart test's have their own checks of their
+    end. An older one's killed world needs its line like any."""
+    played, every, going, seen, rule = [], {}, [], [], DUNGEONS[dungeon]
     newest = max((its.folder.name for its in kept if restart.is_one(its.folder, dungeon)), default="")
     for folder, records, _ in kept:
         state, kind = records.get("state.json"), rule.kind.fullmatch(folder.name)
@@ -230,6 +231,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
             starts = [f"{of.start:{worlds.STAMP}}" for of in sessions]
             its = worlds.of(files, folder, home, starts)
             found.bad.extend(worlds.crashed(its, folder, home, starts))
+            seen.append((home, its))
             tests = folder.name == newest
             every.update({world.file: "" if world.up and world.ended else
                           f"{world.file}{', by the restart test' * tests}" for world in its})
@@ -256,7 +258,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
                 of.get(name) != source.get(name) for name in beside.BUILT), bool(of.get("rows_sha256")) and (
                     of["rows_sha256"] != source.get("rows_sha256")), full in rule.named, told, torn,
                 _no_result(records.get("report.json")) if full == "full" and full in rule.counted else ""))
-    return played, every, going
+    return played, every, going, seen
 
 
 def _open(state: dict) -> list[dict]:
@@ -521,7 +523,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
           found: Found) -> dict[str, str]:
     """What the judge's own code and the build's folders say, into `found`."""
     realm, source = worlds.logs(report), report["source"]
-    played, every, going = _worlds(files, mine, realm, source, dungeon, found)
+    played, every, going, seen = _worlds(files, mine, realm, source, dungeon, found)
     judged = [its for its in played if not its.other and not its.beside]
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
         [its.folder.name for its in judged]))
@@ -583,7 +585,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
     if others := [its.folder.name for its in mine
                   if (kind := DUNGEONS[dungeon].kind.fullmatch(its.folder.name)) and kind["other"]]:
         found.rests.append(f"played on this build and NOT read here, but for how its worlds ended: {', '.join(others)}")
-    for part in (sets._signable(report, said), stimuli._replace(rests=[]),
+    for part in (sets._signable(report, said), stimuli._replace(rests=[]), hangs.check(files, seen, signed),
                  restart.since(files, run.parent, realm, source, dungeon, run.name[:15], last, "the stimuli"),
                  *([beside.check(files, run, report, dungeon, signed, simple=True)] if dungeon == FIRST else [])):
         found.bad.extend(part.bad)
