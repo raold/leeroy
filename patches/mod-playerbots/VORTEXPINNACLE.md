@@ -1,8 +1,8 @@
 # The Vortex Pinnacle (patch 0101)
 
 The Vortex Pinnacle is a Cataclysm 5-man for this server, as map 657. Patch 0101 teaches the bots
-its three bosses and its trash. It needs mod-leeroy's scripts for them (#754,
-`modules/mod-leeroy/src/Dungeons/VortexPinnacle/`) and does nothing without them.
+its three bosses and its trash. It needs mod-leeroy's scripts for them, which are not on `main` yet
+(#754), and does nothing without them.
 `PlayerbotAI::ApplyInstanceStrategies` adds the `cata-vortex-pinnacle` strategy
 on map 657, like every other dungeon strategy. Healing, dispels and interrupts stay stock.
 

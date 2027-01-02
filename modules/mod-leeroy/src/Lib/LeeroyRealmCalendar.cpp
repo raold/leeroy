@@ -13,9 +13,11 @@ bool CalendarPacketHooksSupported(CalendarPacketBoundary boundary, std::span<std
     // whose classes inherit the default method. Empty is the supported set.
     if (boundary == CalendarPacketBoundary::CanSend) return providers.empty();
     if (boundary != CalendarPacketBoundary::Sent) return false;
-    constexpr std::array<std::string_view, 5> supported = {"PlayerbotsServerScript",
+    // mod-ollama-chat's AutopilotServerScript returns at once for every packet but the dungeon finder's proposal,
+    // of which it only reads a copy: it touches no calendar object and registers no script.
+    constexpr std::array<std::string_view, 6> supported = {"PlayerbotsServerScript",
         "DungeonClearQueueFillProposalScript", "leeroy_realm_speech_receipt",
-        "LeeroyRealmPvpPackets", "LeeroyRealmLfgReceiptPackets"};
+        "LeeroyRealmPvpPackets", "LeeroyRealmLfgReceiptPackets", "AutopilotServerScript"};
     for (std::size_t i = 0; i < providers.size(); ++i)
     {
         bool known = false;
