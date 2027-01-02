@@ -5,6 +5,7 @@
     suites.py mark          before a suite's tests: makes every tracked file and folder look unread
     suites.py check SUITE   after them: exits 1 when the suite read a file whose change would not run it
     suites.py narrowed FILE names each path that runs fewer suites by the table in FILE than by this one
+    suites.py passed SUITE...  for a required job that waits for others: exits 1 unless each passed or was left out
 
 A pull request runs a suite when it changes a path the suite reads, and every suite when it changes a path in
 EVERYTHING, a path the table does not know, or carries the full-ci label. A push to main always runs every suite.
@@ -199,6 +200,18 @@ def narrowed(repo, table: Path) -> dict[str, list[str]]:
     return dict(sorted(out.items()))
 
 
+def unproven(needs: dict, names: list[str]) -> list[str]:
+    """Each of these suites that neither passed nor was left out by a plan that ended well. `needs` is what GitHub says
+    of the jobs that this one waited for."""
+    plan = needs.get("plan") or {}
+    if plan.get("result") != "success":
+        return [f"plan ended with {plan.get('result') or 'nothing'}, so nobody knows what had to run"]
+    results = {name: (needs.get(name) or {}).get("result") for name in names}
+    skip = (plan.get("outputs") or {}).get("skip") or ""
+    return [f"{name} ended with {result or 'nothing'}" for name, result in results.items()
+            if result != "success" and not (result == "skipped" and f"[{name}]" in skip)]
+
+
 def main(argv: list[str]) -> int:
     command, *rest = argv or ["help"]
     if command == "plan" and not rest:
@@ -213,6 +226,11 @@ def main(argv: list[str]) -> int:
             out.write("\n".join(lines) + "\n")
         print("\n".join(lines[2:]))
         return 0
+    if command == "passed" and rest and set(rest) <= SUITES.keys():
+        bad = unproven(json.loads(os.environ["NEEDS"]), rest)
+        for why in bad:
+            print(f"::error::{why}")
+        return 1 if bad else 0
     repo = _git(".", "rev-parse", "--show-toplevel").strip()
     if command == "mark" and not rest:
         mark(repo)

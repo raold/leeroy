@@ -51,7 +51,11 @@ jobs:
             python3 "$RUNNER_TEMP/suites.py" narrowed scripts/ci/suites.py
           fi
 
+  # A required check, which the two release jobs below are not: it waits for them and fails for them in its last step.
+  # `always()` keeps it from being skipped when one of them fails, since that would count as passed.
   shellcheck:
+    needs: [plan, release-tests, release-sets]
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -92,10 +96,17 @@ jobs:
         run: python3 scripts/tests/test_ci_suites.py
       - name: dojo syntax check self-test (fake compiler only)
         run: python3 scripts/tests/test_ci_dojo_syntax.py
+      # Last, and whatever the steps above said, so that neither hides the other. Not on main: main-red and main-stale
+      # wait for the release jobs themselves, and a run that a person cancelled is no failure there.
+      - name: the release jobs passed, or the plan left them out
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/suites.py passed release-tests release-sets
 
   # The release scripts' own tests, in two jobs beside each other: those of the judged sets take as long as all others.
-  # Like every suite they wait for the plan alone, never for the job above or for each other: a job that is skipped
-  # because another failed would count as passed.
+  # Like every suite they wait for the plan alone, never for each other: a job that is skipped because another failed
+  # would count as passed.
   release-tests:
     needs: plan
     if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-tests]') }}
