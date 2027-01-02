@@ -829,9 +829,10 @@ class WorldTest(JudgedCase):
         """It may have gone on beside later runs."""
         path = self.sessions(ELSEWHERE) / "state.json"
         whole = json.loads(path.read_text(encoding="utf-8"))
-        for name in ("runs", "sessions"):
-            with self.subTest(name=name):
-                path.write_text(json.dumps({key: of for key, of in whole.items() if key != name}), encoding="utf-8")
+        for name, state in (*((gone, {key: of for key, of in whole.items() if key != gone})
+                              for gone in ("runs", "sessions")), ("runs", {})):
+            with self.subTest(name=name, empty=not state):
+                path.write_text(json.dumps(state), encoding="utf-8")
                 self.refused(f"{ELSEWHERE}: its worlds can't be read [(]KeyError: '{name}'[)]")
 
     def test_a_dump_in_the_time_of_an_empty_folder_refuses(self):
@@ -858,9 +859,26 @@ class WorldTest(JudgedCase):
         self.refused(crashed)  # this build's too
 
     def test_one_that_names_no_server_is_nobody_s(self):
-        self.server_named(TESTED, ">> ABORTED", build=None)
-        self.another(BEFORE, worldserver_sha256=None)
-        self.refused(f"{TESTED}: the server crashed, and no signed line lifts that")
+        for server in (None, ["9" * 64]):
+            with self.subTest(server=server):
+                self.setUp()
+                self.server_named(TESTED, ">> ABORTED", build=None)
+                self.another(BEFORE, worldserver_sha256=server)
+                self.refused(f"{TESTED}: the server crashed, and no signed line lifts that")
+
+    def test_any_record_of_a_run_may_name_that_server(self):
+        self.server_named(TESTED, ">> ABORTED")
+        run = self.another(BEFORE, worldserver_sha256="9" * 64)
+        (run / "state.json").rename(run / "rounds-report.json")
+        (run / "state.json").write_text("{", encoding="utf-8")
+        self.assertIn(f"{BEFORE} is another build's, and its state.json can't be read", self.goes_on())
+
+    def test_a_run_s_own_commit_counts_before_a_server_that_it_names(self):
+        """Then it is no restart test."""
+        self.another(BEFORE, worldserver_sha256="9" * 64)
+        run = self.sessions(ELSEWHERE, ends=(">> ABORTED",))
+        (run / "report.json").write_text(json.dumps(dict(build="9" * 64)), encoding="utf-8")
+        self.refused(f"{ELSEWHERE}: the server crashed, and no signed line lifts that")
 
     def test_a_folder_that_is_taken_for_another_build_s_is_named(self):
         """It names no build, and a run of another one came after it, which may be a restart test."""
@@ -876,10 +894,12 @@ class WorldTest(JudgedCase):
     def test_a_world_between_two_builds_is_named_and_needs_a_line_if_it_crashed(self):
         """Somebody started it without a run's folder, and it may have been either build's (PM, 2027-01-02)."""
         said = f"worlds after {BEFORE}, another build's last run, and before this build's first: no record says whose"
-        self.another(BEFORE, ends=(CRASHED,))
+        again = self.another(BEFORE, ends=(CRASHED,)) / "progress.json"
         self.assertNotIn("no record says whose", self.goes_on())  # the run's own
         late = began(BEFORE) + timedelta(hours=7)
         self.realm.world(late + timedelta(hours=1))
+        again.write_text(json.dumps(dict(source=dict(revisions=dict(source="c" * 40)))), encoding="utf-8")
+        records.dated(again, late + timedelta(hours=1, minutes=30))  # somebody judged the run anew
         for end, dump, how in ((ENDED, None, ""), (CRASHED, None, "did not end in order"),
                                (">> ABORTED", None, "crashed"), (ENDED, -1.95, "crashed")):
             with self.subTest(end=end[-20:], dump=dump):
@@ -893,6 +913,12 @@ class WorldTest(JudgedCase):
                     self.approvals = [f"crash {out.name} {sha(out)} the older build, its own first lines say so"]
                 self.assertIn(f"{said}: 2: {out.name}{f' ({how})' * bool(how)}, worldserver-20261219_230000.out\n",
                               self.goes_on())
+        self.approvals = []
+        self.realm.dump(-0.95)
+        self.refused("crash: no signed line for worldserver-20261219_230000.out .* [(]a world that crashed after")
+        self.assertNotIn(out.name, self.refused("a world that crashed after"))
+        self.realm.dump(17.6)  # in this build's time
+        self.assertNotIn("a world that crashed after", self.refused("the server crashed, and no signed line lifts"))
 
     def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
         self.realm.server.unlink()
