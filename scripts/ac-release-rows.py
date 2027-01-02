@@ -39,6 +39,7 @@ config, native = judged.config, judged.native
 
 BUSY = (*gate.COMPILERS, "msbuild.exe", "link.exe", "worldserver.exe", "wow.exe")
 WORLD = f"{proof.WORLD}.sql"
+DOWN = ("client", "machine", "locks")  # the gate's signs that count while no server runs: nobody plays then
 
 
 class Release(judged.Release):
@@ -72,18 +73,31 @@ class Release(judged.Release):
         yes = native.check_report(self.root, args.run, args.sha, Path(args.run).resolve().parent, args.approvals,
                                   args.build, args.dungeon, sql_out=self.out / "rows", live=Path(args.live).resolve())
         bad = proof.against(self.machine, Path(args.proof), yes.sql)
+        other = config.other_rest(self.root, args.build)
         if yes.judged_rest:
-            bad += config.other_rest(self.root, args.build)
+            bad += other
         if bad:
             raise Refused(bad)
         print("\n".join([*yes.rests, f"the way back is proven: {args.proof}",
+                         *[f"live's rest settings stay as they are: {'; '.join(other)}"] * bool(other),
                          *(f"used: {line}\n  for: {why}" for line, why in yes.used.items())]))
         with Path(self.machine.worldserver).open("rb") as file:
             exe = hashlib.file_digest(file, "sha256").hexdigest()
         return dict(
             build=args.build, judge=yes.judge, sql=yes.sql, exe=exe, live=str(Path(args.live).resolve()),
             proof=str(Path(args.proof).resolve()), data=str(Path(args.run).resolve().parent.parent),
-            bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon)
+            bots_inside=any(line.split()[:2] == ["finding", "bots-inside"] for line in yes.used), dungeon=args.dungeon,
+            map_id=self.map_id, parts=self.machine.rows["parts"])
+
+    def its_own(self) -> None:
+        """The settings file that is given now has to be that of the release in this folder: each part is asked for by
+        what the settings say, and two dungeons' files differ in a few letters."""
+        if not self.notes.holds("judged"):
+            return
+        kept = self.notes.kept("judged")
+        if bad := ["map"] * (kept["map_id"] != self.map_id) + (
+                ["dungeon's parts"] * (kept["parts"] != self.machine.rows["parts"])):
+            raise Refused([f"the settings file names another {what} than the notes in {self.out}" for what in bad])
 
     def _proven(self) -> Path:
         return Path(self.notes.kept("judged")["proof"])
@@ -125,7 +139,15 @@ class Release(judged.Release):
         if down := [name for name, pid in self.machine.servers().items() if not pid]:
             raise Refused([f"{', '.join(down)} didn't start"])
 
+    def _keep_records(self) -> None:
+        """The installers' records from before. They alone say what may come out again, and each part writes them."""
+        for name in proof.read(self._proven())["records"]:
+            (to := self.out / "records" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, to)
+        print(f"  the installers' records from before are in {self.out / 'records'}")
+
     def rows(self) -> None:
+        self._keep_records()
         self.notes.keep("way back", self.command("back", self.out))
         self.notes.keep("rows at", self.machine.now())  # by this a later release is known
         super().rows()
@@ -136,6 +158,12 @@ class Release(judged.Release):
         if any(self.machine.servers().values()):  # somebody started them between two ways back
             self._stopped()
         super().rows_back()
+        for path in maps.broken_off(self.live, self.staged):
+            try:
+                path.unlink()
+                print(f"  {path.name} goes as well: a copy that broke off left it")
+            except OSError as error:
+                print(f"  {path} stays ({type(error).__name__}): a copy that broke off left it, and nothing uses it")
         was, now = self.notes.kept("maps before"), maps.there(self.live, self.staged, self.map_id)
         if bad := [name for name, sha in was.items() if now.get(name) != sha]:
             raise Refused([f"{name} isn't there as it was before" for name in bad])
@@ -195,16 +223,22 @@ class Release(judged.Release):
         for what in (f"the client's patches {', '.join(sorted(patch['name'] for patch in self.machine.patches))}",
                      *self.machine.rows["stays"]):
             print(f"  stays: {what}")
+        where = f"map {self.map_id}"
         try:
-            if maps.files([self.live], self.map_id):
-                return
+            there = maps.files([self.live], self.map_id)
             inside = [guid for guid, in self.machine.sql(
                 "CharacterDatabaseInfo", f"SELECT guid FROM characters WHERE map = {self.map_id}")]
+            (saved,), = self.machine.sql("CharacterDatabaseInfo",
+                                         f"SELECT COUNT(*) FROM instance WHERE map = {self.map_id}")
         except running.UNREADABLE as error:
-            return print(f"  who was last saved on map {self.map_id} can't be read ({type(error).__name__})")
+            return print(f"  who was last saved on {where} can't be read ({type(error).__name__})")
         if inside:
-            print(f"  {len(inside)} characters were last saved on map {self.map_id} ({', '.join(inside)}), which is "
-                  "gone again. By reading the code, not tried: the server moves them to their inn at their login")
+            print(f"  {len(inside)} characters were last saved on {where} ({', '.join(inside)}), " + (
+                "whose map files stay: they come back into it, without what this release had put there" if there else
+                "which is gone again. By reading the code, not tried: the server moves them to their inn at their "
+                "login"))
+        if int(saved):
+            print(f"  {saved} saved instances of {where} stay in {proof.CHARACTERS}")
 
     def steps(self) -> list[Step]:
         nothing = judged.NOTHING
@@ -237,13 +271,18 @@ class Release(judged.Release):
 
 def _run(command: str, release: Release) -> None:
     steps = release.steps()
+    if command in ("after", "back"):
+        release.its_own()
     if command == "after":
         return release.look()
     if command == "back":
         release.alone()
         release.newest()
+        if release.notes.steps().get("configs") in ("begun", "done"):
+            config.ready(release.root, release.out, back=True)
         now = release.machine.servers()
-        if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
+        if found := (gate.look(release.machine, mind_down=not now["mind"]) if any(now.values()) else
+                     gate.look(release.machine, mind_down=True, only=DOWN)):
             raise Refused([f"gate: {why}" for why in found])
         back(steps, release.notes)
         return release.what_stays()
@@ -257,8 +296,11 @@ def _run(command: str, release: Release) -> None:
 def _prove(machine, args: argparse.Namespace) -> None:
     """Its MySQL is a heavy job, so it runs only while nothing else needs the machine."""
     folder = gate._path(machine.client) + "\\"
-    if busy := sorted({f"{name} runs" for name, path in gate._programs(machine)
-                       if name in BUSY or path.startswith(folder)}):
+    busy = sorted({f"{name} runs" for name, path in gate._programs(machine)
+                   if name in BUSY or path.startswith(folder)}) + gate._locks(machine, True)
+    if (free := shutil.disk_usage(machine.root).free / 2 ** 30) < judged.FREE_GB:
+        busy.append(f"{free:.0f} GB are free, not {judged.FREE_GB}")
+    if busy:
         raise Refused(busy)
     args.out.mkdir(parents=True, exist_ok=True)
     proof.prove(machine, args.dump, args.out)
@@ -270,9 +312,12 @@ ABOUT = dict(
     run=(Path, "the folder of the report"), sha=(str, "its report's sha256"), approvals=(Path, "the PM's signed lines"),
     build=(str, "the judged build's commit"), dungeon=(str, "its key, sc for the Stonecore"),
     live=(Path, "the folder of the release that put this build onto live"),
-    proof=(Path, "the folder that `prove` wrote"), dump=(Path, "a set of ac-backup.sh from after that release"))
+    proof=(Path, "the folder that `prove` wrote"),
+    dump=(Path, "a set of ac-backup.sh from after that release, made after the owner's logout. `go` asks for it again, "
+                "so give it a name that ends in -keep, which that script never deletes"))
 COMMANDS = dict(
-    prove=("try everything and its way back on a copy of live's world", ("dump",)),
+    prove=("try everything and its way back on a copy of live's world; the client's patches have to be in place",
+           ("dump",)),
     check=("read, rehearse, tell how the gate is; changes nothing on live",
            ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
     go=("the release", ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
@@ -283,7 +328,7 @@ def main(argv: list[str], wait=time.sleep) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     for name, (about, asks) in COMMANDS.items():
-        command = commands.add_parser(name, help=about)
+        command = commands.add_parser(name, help=about, description=about)
         for argument in ("settings", "out", *asks):
             kind, what = ABOUT[argument]
             command.add_argument(f"--{argument}", required=True, type=kind, help=what)

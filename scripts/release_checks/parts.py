@@ -24,6 +24,10 @@ ONLINE = ("a server that died leaves them marked as online until one has started
           "them, then the same command")
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 class Part:
     """One of them. `of` is the installer's word for it, and `file` the one that its rows were played from."""
     words: list[str] = []  # what every command on it needs
@@ -71,13 +75,15 @@ class Package(Part):
         super().__init__(*args)
         self.words = [self.of]
 
-    def _ledger(self) -> tuple[str | None, list[dict], list[dict]]:
-        """The package of the note, and the rows and the files that are this one's."""
+    def _ledger(self) -> tuple[str | None, list[dict], dict[str, tuple[str, list[str]]]]:
+        """The package of the note, this one's rows, and its files, each with the hash and the owners of its entry. An
+        entry is written before its file is there, and stays until a way back is through with all of them."""
         try:
             ledger = json.loads("\n".join(self.ask("--status")))
             note = ledger["pending"]["slug"] if ledger["pending"] else None
             rows = [row for table in ledger["rows"].values() for row in table.values() if self.of in row["owners"]]
-            return note, rows, [file for file in ledger["files"].values() if self.of in file["owners"]]
+            files = {path: (file["sha256"], file["owners"]) for path, file in ledger["files"].items()}
+            return note, rows, {path: of for path, of in files.items() if self.of in of[1]}
         except (ValueError, LookupError, TypeError, AttributeError) as error:
             raise Refused([f"{self.file}: the installer's ledger can't be read ({type(error).__name__})"]) from error
 
@@ -97,29 +103,37 @@ class Package(Part):
         return bool(rows or files)
 
     def left(self) -> tuple[int, list[str]]:
+        """A file that another dungeon has brought counts until it is noted as this one's as well. One that nobody is
+        noted for ('identical') never will be, so it doesn't."""
         lines = self.ask(self.of)
         found = [line for line in lines if re.match("server data:|CONFLICT|problems|dry run", line)]
-        said = re.fullmatch(r"server data: (?:none staged yet .*|\d+ staged files -> .*)\n((?:.*\n)?CONFLICT \d+)\n"
-                            r"problems: (none|\[.*\])\ndry run: .*, copy (\d+) files, then run (\d+) statements in one "
-                            r"transaction:", "\n".join(found))
+        said = re.fullmatch(
+            r"server data: (?:none staged yet .*|\d+ staged files -> .*: \{'new': (\d+), 'shared': (\d+), "
+            r"'ours': \d+, 'identical': \d+, 'CONFLICT': \d+\})\n((?:.*\n)?CONFLICT \d+)\n"
+            r"problems: (none|\[.*\])\ndry run: .*, copy \d+ files, then run (\d+) statements in one "
+            r"transaction:", "\n".join(found))
         if said is None:
             raise self.unclear(found or lines)
-        if said[1] != "CONFLICT 0":
-            raise Refused([f"{self.file}: {said[1]}"])
-        return int(said[3]) + int(said[4]), [] if said[2] == "none" else list(map(str, ast.literal_eval(said[2])))
+        new, shared, conflicts, problems, statements = said.groups()
+        if conflicts != "CONFLICT 0":
+            raise Refused([f"{self.file}: {conflicts}"])
+        return (int(new or 0) + int(shared or 0) + int(statements),
+                [] if problems == "none" else list(map(str, ast.literal_eval(problems))))
 
     def stays(self) -> list[str]:
-        said = re.search(r"(?m)^  kept: (none|\[.*\])\n  files: delete (\d+), keep (\d+) ",
+        """Its own count of the files that it keeps holds those that are missing, too, as after a copy that broke off.
+        So each file is looked at here."""
+        said = re.search(r"(?m)^  kept: (none|\[.*\])\n  files: delete \d+, keep \d+ ",
                          "\n".join(lines := self.ask(self.of, "--rollback")))
         if said is None:
             raise self.unclear(lines)
-        kept = [] if said[1] == "none" else list(map(str, ast.literal_eval(said[1])))
+        kept, files = [] if said[1] == "none" else list(map(str, ast.literal_eval(said[1]))), self._ledger()[2]
         bad = [row for row in kept if not STAYS.search(row)]
-        shared = sum(len(file["owners"]) > 1 for file in self._ledger()[2])
-        if changed := int(said[3]) - shared:
-            bad.append(f"{changed} of its files were changed since and would stay")
+        bad += [f"{path} was changed since and would stay" for path, (sha, owners) in files.items()
+                if owners == [self.of] and Path(path).is_file() and _sha(Path(path)) != sha]
         if bad:
             raise Refused([f"{self.file}: {row}" for row in bad])
+        shared = sum(len(owners) > 1 for _, owners in files.values())
         return [*kept, *[f"{shared} files that another dungeon has too"] * bool(shared)]
 
 
@@ -218,7 +232,7 @@ class Parts:
 
     def _written(self, part: Part) -> str:
         part.ask(*part.words, "--sql-out", file := self.folder / part.file)
-        return hashlib.sha256(file.read_bytes()).hexdigest()
+        return _sha(file)
 
     def _same(self, part: Part) -> None:
         if (found := self._written(part)) != self.played[part.file]:

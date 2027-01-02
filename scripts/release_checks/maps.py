@@ -11,6 +11,7 @@ from .approvals import Refused
 OWN = r"maps/{0}\d{{4}}\.map|vmaps/{0}(?:\.vmtree|_\d\d_\d\d\.vmtile)|mmaps/{0}(?:\.mmap|\d{{4}}\.mmtile)"
 MODEL = re.compile(rb"[\x20-\x7e]+?\.(?:m2|wmo)", re.IGNORECASE)  # a model that a vmaps file places
 LOGS = (".log", ".err")  # the installer leaves them out
+PENDING = ".cata-tmp"  # what it copies a file to, before that gets its name
 
 
 def files(roots: list[Path], map_id: int) -> dict[str, Path]:
@@ -35,6 +36,11 @@ def _brought(staged: list[Path]) -> set[str]:
     """All that an installer copies. One that the map doesn't name goes in as well."""
     return {path.relative_to(root).as_posix() for root in staged for path in root.rglob("*")
             if path.is_file() and path.suffix.lower() not in LOGS}
+
+
+def broken_off(live: Path, staged: list[Path]) -> list[Path]:
+    """What a copy that broke off has left beside a file's place. Only the installer's next copy would take it away."""
+    return [path for name in sorted(_brought(staged)) if (path := live / f"{name}{PENDING}").is_file()]
 
 
 def there(live: Path, staged: list[Path], map_id: int) -> dict[str, str]:

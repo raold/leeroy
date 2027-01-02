@@ -25,12 +25,18 @@ from .approvals import again, Refused
 from .machine import BINARIES, DUMPS
 from .parts import Parts
 
-PROOF = "proof.json"
+PROOF, VERSION = "proof.json", 1
 KEPT = (".py", ".json", ".sql")  # of the installers' files; the rest are the client's archives, and backups
 WORLD, CHARACTERS = "acore_world", "acore_characters"  # all that the installers read or write
 BEGIN_S, END_S, APART_S = 120, 120, 2
 LOGS = (".log", ".err")
+PID = "mysqld.pid"  # the number of the copy's server, for whoever finds it after this was killed
+OWN = "client.cnf"  # the script's own login
 NOT_ITS_OWN = ("history", "client")  # of an installer's record: what was done once, and the client's own archive
+
+
+def _login(host: str, port, user: str, password: str) -> str:
+    return f'[client]\nhost={host}\nport={port}\nuser={user}\npassword="{password}"\n'
 
 
 class Mysql:
@@ -48,8 +54,8 @@ class Mysql:
         """As worldserver.conf has it."""
         return f"127.0.0.1;{self.port};proof;{self._password};{database}"
 
-    def _asked(self, program: str, *args, **more) -> subprocess.CompletedProcess:
-        return self._run([str(self.programs / program), f"--defaults-extra-file={self.folder / 'client.cnf'}", *args],
+    def _asked(self, program: str, *args, login: str = OWN, **more) -> subprocess.CompletedProcess:
+        return self._run([str(self.programs / program), f"--defaults-extra-file={self.folder / login}", *args],
                          **dict(dict(stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                      errors="replace"), **more))
 
@@ -61,8 +67,7 @@ class Mysql:
 
     def start(self) -> None:
         (brief := self.folder / "tmp").mkdir(parents=True)  # else it writes into the system's, on a smaller drive
-        (self.folder / "client.cnf").write_text(
-            f'[client]\nhost=127.0.0.1\nport={self.port}\nuser=proof\npassword="{self._password}"\n', encoding="utf-8")
+        (self.folder / OWN).write_text(_login("127.0.0.1", self.port, "proof", self._password), encoding="utf-8")
         (begin := self.folder / "begin.sql").write_text(
             f"CREATE USER 'proof'@'127.0.0.1' IDENTIFIED BY '{self._password}';\n"
             "GRANT ALL ON *.* TO 'proof'@'127.0.0.1';\nDROP USER 'root'@'localhost';\n", encoding="utf-8")
@@ -80,6 +85,7 @@ class Mysql:
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
             | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        (self.folder / PID).write_text(str(self.running.pid), encoding="utf-8")
         for _ in range(BEGIN_S // APART_S):
             if not (said := self._where()).returncode:
                 break
@@ -89,15 +95,25 @@ class Mysql:
         self._is_the_copy()
         print(f"the copy's own MySQL runs on 127.0.0.1:{self.port}, in {self.data}")
 
-    def _where(self) -> subprocess.CompletedProcess:
-        return self._asked("mysql.exe", "-N", "-B", "-r", "-e", "SELECT @@port, @@datadir")
+    def _where(self, login: str = OWN) -> subprocess.CompletedProcess:
+        return self._asked("mysql.exe", "-N", "-B", "-r", "-e", "SELECT @@port, @@datadir", login=login)
 
-    def _is_the_copy(self) -> None:
-        said = self._where()
+    def _is_the_copy(self, login: str = OWN) -> None:
+        said = self._where(login)
         port, _, folder = said.stdout.strip("\r\n").partition("\t")
         if said.returncode or port != str(self.port) or not folder or (
                 os.path.normcase(os.path.normpath(folder)) != os.path.normcase(os.path.normpath(self.data))):
-            raise Refused([f"the server on port {self.port} isn't the copy, so nothing is written to it"])
+            whose = f"on port {self.port}" if login == OWN else "that the installers' own login leads to"
+            raise Refused([f"the server {whose} isn't the copy, so nothing is written to it"])
+
+    def same(self, conf: Path) -> None:
+        """The installers open a connection of their own, by this file. It has to lead here as well."""
+        said = dict(re.findall(r'(?m)^(\w+DatabaseInfo)\s*=\s*"([^"]*)"', conf.read_text(encoding="utf-8")))
+        for name in ("WorldDatabaseInfo", "CharacterDatabaseInfo"):
+            if len(login := said.get(name, "").split(";")) != 5:
+                raise Refused([f"{conf} names no {name} that can be read"])
+            (self.folder / "installers.cnf").write_text(_login(*login[:4]), encoding="utf-8")
+            self._is_the_copy("installers.cnf")
 
     def load(self, database: str, dump: Path) -> None:
         self._is_the_copy()
@@ -148,11 +164,31 @@ def _sources(root: Path, rows: dict) -> dict[str, str]:
     return {path.relative_to(root).as_posix(): _sha(path) for path in sorted(found)}
 
 
+def _holds(said):
+    """A record without the tables and keys that hold nothing. A way back leaves them there, and a record that never
+    had them says the same."""
+    if not isinstance(said, dict):
+        return said
+    kept = {name: _holds(of) for name, of in said.items()}
+    return {name: of for name, of in kept.items() if of is not None and of != {}}
+
+
 def _record(path: Path) -> str:
     """What an installer's record says is in, whatever it says of earlier times."""
     said = json.loads(path.read_text(encoding="utf-8"))
-    return hashlib.sha256(json.dumps({name: of for name, of in said.items() if name not in NOT_ITS_OWN} if
-                                     isinstance(said, dict) else said, sort_keys=True).encode()).hexdigest()
+    if isinstance(said, dict):
+        said = {name: of for name, of in said.items() if name not in NOT_ITS_OWN}
+    return hashlib.sha256(json.dumps(_holds(said), sort_keys=True).encode()).hexdigest()
+
+
+def _beside(root: Path, rows: dict, script: Path, text: str) -> list[str]:
+    """What this script names, lies in a folder of the files that the settings name, and isn't named there itself. The
+    copy wouldn't have it, and a change of it since the proof would go unseen."""
+    known = {root / name for name in rows["beside"]}
+    return [f"{script.as_posix()} names {name}, and {(folder / name).relative_to(root).as_posix()} isn't in `beside`"
+            for name in sorted(set(re.findall(r"""["']([\w.-]+\.(?:py|json|sql))["']""", text)))
+            for folder in sorted({path.parent for path in known})
+            if (folder / name).is_file() and folder / name not in known]
 
 
 def _mirror(machine, tree: Path, server) -> list[dict]:
@@ -172,6 +208,8 @@ def _mirror(machine, tree: Path, server) -> list[dict]:
         shutil.copyfile(path, to)
     for script in tree.rglob("*.py"):
         text = script.read_bytes().decode("utf-8")
+        if bad := _beside(root, rows, script.relative_to(tree), text):
+            raise Refused(bad)
         for of in (str, Path.as_posix):
             text = text.replace(of(root / BINARIES), of(tree / BINARIES))
         if re.search(re.escape((root / "build").as_posix()), re.sub(r"[\\/]+", "/", text), re.IGNORECASE):
@@ -193,7 +231,13 @@ def prove(machine, dump: Path, out: Path, server=Mysql, run=subprocess.run) -> N
     """Writes the proof into the release's folder, or refuses with what came otherwise."""
     if (out / PROOF).exists():
         raise Refused([f"{out / PROOF} is there already: another proof needs another folder"])
-    folder, was = out / "proof", tables.read(dump / f"{WORLD}.sql")
+    folder = out / "proof"
+    if (left := folder / "mysql" / PID).is_file():
+        began = machine.began(pid := int(left.read_text(encoding="utf-8")))
+        if began is not None and began <= left.stat().st_mtime:  # a later one only got its number
+            raise Refused([f"the MySQL of an earlier proof still runs in {left.parent} (pid {pid}): a proof that is "
+                           "killed leaves it. Nobody needs it, so end that program first"])
+    was = tables.read(dump / f"{WORLD}.sql")
     tables.read(dump / f"{CHARACTERS}.sql")
     print(f"WILL: put the parts into a copy of {dump.name} in {folder}, take them out again and compare every table "
           "and every map file\nWAY BACK: none needed, live isn't touched")
@@ -209,7 +253,7 @@ def prove(machine, dump: Path, out: Path, server=Mysql, run=subprocess.run) -> N
     finally:
         copy.stop()
     records = {name: _record(machine.root / name) for name in noted.pop("records") if name in sources}
-    noted.update(version=1, dump=dict(folder=str(dump), sha256=_sha(dump / f"{WORLD}.sql")), records=records,
+    noted.update(version=VERSION, dump=dict(folder=str(dump), sha256=_sha(dump / f"{WORLD}.sql")), records=records,
                  sources={name: sha for name, sha in sources.items() if name not in records})
     (pending := out / f"{PROOF}.tmp").write_text(json.dumps(noted, indent=1) + "\n", encoding="utf-8")
     os.replace(pending, out / PROOF)
@@ -234,6 +278,7 @@ def _in_and_out(copy, tree: Path, named: list[dict], dump: Path, was: dict[str, 
         return {path.relative_to(tree).as_posix(): of(path) for path in tree.rglob("*.json")}
     for database in (WORLD, CHARACTERS):
         copy.load(database, dump / f"{database}.sql")
+    copy.same(tree / BINARIES / "configs" / "worldserver.conf")
     if other := tables.differ(was, world("before")):
         raise Refused([f"the copy isn't the dump: {_named(other)}"])
     maps, whole, state = files(), jsons(_sha), jsons(_record)
@@ -241,7 +286,8 @@ def _in_and_out(copy, tree: Path, named: list[dict], dump: Path, was: dict[str, 
     parts.played = parts.write()
     known = parts.look()
     parts.put()
-    touched = tables.differ(was, world("in"))
+    if not (touched := tables.differ(was, world("in"))):
+        raise Refused(["no table of the copy changed, so the parts went somewhere else, or nowhere"])
     parts.take_out(lambda: True)  # a note that isn't settled is no way back that went well
     if other := tables.differ(was, world("after")):
         raise Refused([f"the way back leaves another world: {_named(other)}"])
@@ -257,6 +303,8 @@ def _in_and_out(copy, tree: Path, named: list[dict], dump: Path, was: dict[str, 
 def read(out: Path) -> dict:
     try:
         said = json.loads((out / PROOF).read_text(encoding="utf-8"))
+        if said["version"] != VERSION or not said["touched"]:
+            raise ValueError("another form, or no table: then nothing would be compared")
         return {name: said[name] for name in ("files", "known", "touched", "records", "sources", "dump")}
     except (OSError, ValueError, LookupError, TypeError) as error:
         raise Refused([f"there is no proof of the way back that can be read in {out} ({type(error).__name__}): "

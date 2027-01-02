@@ -385,7 +385,7 @@ class BackTest(RowsCase):
         self.assertIn("map files that stay, and nothing uses them: maps/7250101.map", said)
         self.assertIn("1 characters were last saved on map 725 (17), whose map files stay: they come back into it, "
                       "without what this release had put there", said)
-        self.assertNotIn("inn", said)
+        self.assertNotIn("their inn", said)
         self.assertNotIn("saved instances", said)
 
     def test_it_waits_until_the_machine_is_free(self):

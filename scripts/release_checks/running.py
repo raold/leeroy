@@ -1,7 +1,7 @@
 """Whether the new server lives, and whether it is the one that was judged. Everything here only reads.
 
 A server that doesn't come up or dies raises `Dead`, which takes the release back. Everything else is a finding: by
-then somebody may have played, so what follows from it is the PM's to say."""
+then somebody may have played, so what follows from it is the PM's to say. So is another server in its place."""
 from __future__ import annotations
 
 import hashlib
@@ -82,8 +82,10 @@ def stays(machine, pid: int, since: float, wait=time.sleep) -> None:
         now = machine.now()
         try:
             if (found := machine.servers()["world"]) != pid:
-                raise Dead([f"the new server (pid {pid}) is gone after {(now - since) / 60:.0f} minutes"
-                            + f", another one runs (pid {found})" * (found is not None)])
+                gone = f"the new server (pid {pid}) is gone after {(now - since) / 60:.0f} minutes"
+                if found is None:
+                    raise Dead([gone])
+                raise Refused([f"{gone}, another one runs (pid {found})"])  # whoever started it may be on it
         except UNREADABLE:
             pass
         if now >= end:
