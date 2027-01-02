@@ -445,6 +445,32 @@ class Cases:
                 "judge", "rows_sha256")})
         self.assertIn("live does NOT run this build yet: this release has to build it\n", self.goes_on())
 
+    def of_december(self, folder, void=False):
+        """A stimulus run in the form that those of December 2026 left on the disk: of another build, whose commit it
+        names, but neither its rows nor a judge, and with the notes of a guard that wrote no voids yet."""
+        said = json.loads((self.runs / self.stim_folder / "report.json").read_text(encoding="utf-8"))
+        said = {name: of for name, of in said.items() if name not in ("rows", "rows_unknown", "merges", "instances")}
+        said["source"] = {name: of for name, of in said["source"].items() if name not in ("judge", "rows_sha256")}
+        said["source"]["revisions"] = dict(said["source"]["revisions"], source=self.before)
+        (self.runs / folder).mkdir()
+        (self.runs / folder / "report.json").write_text(json.dumps(dict(said, ok=False)), encoding="utf-8")
+        (self.runs / folder / "guard-notes.json").write_text(json.dumps(dict(void=void, guard_lines=[])),
+                                                             encoding="utf-8")
+
+    def test_an_old_stimulus_run_that_names_another_build_is_passed_over(self):
+        """Whatever else is missing in it, and wherever it stands among those of the build."""
+        said = self.goes_on()
+        for folder in ("20261210_011513-{}-stim-41ab60e4", "20261220_113000-{}-stim-3e7f985c",
+                       "20261220_210000-{}-stim-edd9bdf5"):
+            self.of_december(folder.format(self.key))
+        self.assertEqual(self.goes_on(), said)
+
+    def test_what_the_guard_held_of_another_build_is_passed_over_too(self):
+        """The judge can't read the voids of such a run, and nobody can ever write them for it."""
+        said = self.goes_on()
+        self.of_december(f"20261210_011513-{self.key}-stim-41ab60e4", void=[dict(seed=17)])
+        self.assertEqual(self.goes_on(), said)
+
     def test_another_dungeon_s_stimuli_are_none_of_its_own(self):
         self.dungeon = "sc" if self.key == "tjs" else "tjs"
         self.refused(f"kind: {self.stim_folder} ")
