@@ -94,27 +94,30 @@ def _end(world: worlds.World) -> str:
     return "never came up" if not world.up else "in order" if world.ended else "without a last word"
 
 
-def between(files: Files, runs: Runs, mine: list[sets.Kept], realm: Path) -> Found:
-    """The worlds and crash dumps between this build's runs and another's that no run claims: somebody started those
-    without a run's folder. The page names each, and if any crashed, one line signs them all (PM, 2027-01-02). From here
-    on they are no run's for anybody, so this comes before every other look at the worlds.
+def between(files: Files, runs: Runs, mine: list[sets.Kept], realm: Path,
+            behind: bool = False) -> tuple[Found, set[Path]]:
+    """The worlds and crash dumps between another build's runs and this one's that no run claims: somebody started those
+    without a run's folder. The page names each, and if any crashed, one line signs them all (PM, 2027-01-02). `behind`:
+    also those between this build's runs and another's next one. Until now only the shorter rule asked for these, as for
+    those of the run before, and there no line lifts a crash. So it leaves them to that run. Whoever asks for them anew
+    leaves the paths out that this gives back, and every other check still counts them.
 
     A run claims each that began before it was over, and what its sessions were played in. This build's sets that went
     on beside another build's run claim every one from there to the next run."""
     try:
-        return _between(files, runs, {its.folder for its in mine}, realm)
+        return _between(files, runs, {its.folder for its in mine}, realm, behind)
     except sets.UNREAD as error:
-        return Found([f"the worlds between two builds can't be read ({type(error).__name__}: {error})"], {}, [])
+        return Found([f"the worlds between two builds can't be read ({type(error).__name__}: {error})"], {}, []), set()
 
 
-def _between(files: Files, runs: Runs, ours: set[Path], realm: Path) -> Found:
-    said, fallen, claims = [], [], []
+def _between(files: Files, runs: Runs, ours: set[Path], realm: Path, behind: bool) -> tuple[Found, set[Path]]:
+    said, fallen, claims, apart = [], [], [], set()
     for folder, of in ((folder, of) for folder, sessions in runs.sessions.items() for of in sessions):
         start, played = (f"{at:{worlds.STAMP}}" for at in (of.start, of.played or of.start + worlds.SOON))
         claims.append((start, min(_done(folder, True), worlds.times(folder, [start])[1][1]) if folder in ours
                        else played))
     for before, after in zip([None, *runs.dated], runs.dated):
-        if (before in ours) == (after in ours):
+        if (before in ours) == (after in ours) or before in ours and not behind:
             continue
         done = _done(before, before in ours) if before else ""
         span, broke = [(before.name[:15] if before else "", after.name[:15])], set()
@@ -123,12 +126,12 @@ def _between(files: Files, runs: Runs, ours: set[Path], realm: Path) -> Found:
             whose = next((of for of in reversed(its) if of.began <= at <= worlds.stamp(of.last + SOON)), None)
             if _claimed(whose.began if whose else at, done, claims):
                 continue
-            files.apart.add(path)
+            apart.add(path)
             broke.add(whose.file if whose else path.name)
             said += [f"{path.name} (a crash without an output)"] * (whose is None)
         for world in its:
             if not _claimed(world.began, done, claims):
-                files.apart.add(realm / world.file)
+                apart.add(realm / world.file)
                 broke |= {world.file} if world.broke else set()
                 said.append(f"{world.file} ({'CRASHED' if world.file in broke else _end(world)})")
         fallen += sorted(broke)
@@ -137,18 +140,19 @@ def _between(files: Files, runs: Runs, ours: set[Path], realm: Path) -> Found:
         f"{', '.join(fallen)}; signed only if each was another build's",
         reason="which build it was, and how that is known")} if fallen else {}, [
             f"worlds that no run claims, between this build's runs and another's: {len(said)}: {', '.join(said)}"
-        ] if said else [])
+        ] if said else []), apart
 
 
-def of(files: Files, folder: Path, records: dict[str, dict],
-       realm: Path) -> tuple[Path, list[sets.Session], list[worlds.World], list[str]]:
-    """The logs folder of a run's realm, its sessions, every world of its time, and what shows a crash in one."""
+def of(files: Files, folder: Path, records: dict[str, dict], realm: Path,
+       apart=()) -> tuple[Path, list[sets.Session], list[worlds.World], list[str]]:
+    """The logs folder of a run's realm, its sessions, every world of its time but for those apart, and what shows a
+    crash in one."""
     report = next((records[name] for name in ("report.json", *sets.OF_SHOWN) if name in records), None)
     home, state = sets._realm(report, realm), records.get("state.json")
     sessions = sets._sessions(state) if state is not None else []
     starts = [f"{of.start:{worlds.STAMP}}" for of in sessions]
-    its = worlds.of(files, folder, home, starts)
-    return home, sessions, its, worlds.crashed(files, its, folder, home, starts)
+    its = [world for world in worlds.of(files, folder, home, starts) if home / world.file not in apart]
+    return home, sessions, its, worlds.crashed(its, folder, home, starts, apart)
 
 
 def _by_report(files: Files, folder: Path, records: dict[str, dict], its: list[worlds.World],
@@ -212,8 +216,7 @@ def no_dumps(seen: hangs.Seen) -> str:
 
 
 def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signed: Path) -> Found:
-    """Whether it did in every run of the build, beside the sets in `run`. It is asked before the other checks, which
-    count the worlds of a run without those that it finds to be no run's."""
+    """Whether it did in every run of the build, beside the sets in `run`."""
     found, seen, every = Found([], {}, []), [], {}
     try:
         realm, runs = worlds.logs(report), since(files, run.parent, build)
@@ -226,20 +229,20 @@ def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signe
     found.bad.extend(damaged)
     mine = [its for its in kept.values() if not its.another]
     newest = newest_test(mine, dungeon)
-    apart = between(files, runs, mine, realm)
+    free, apart = between(files, runs, mine, realm, behind=True)
     for folder, records, _ in mine:
         try:
-            home, sessions, its, crashed = of(files, folder, records, realm)
+            home, sessions, its, crashed = of(files, folder, records, realm, apart)
             against, needs = ([], {}) if folder.name == newest else asked(
                 files, folder, records, home, sessions, its, folder in shown or f"-{dungeon}-stim-" in folder.name)[1:]
         except sets.UNREAD as error:
             found.bad.append(unread(folder, error))
             continue
         found.bad.extend([*(why + runs.unknown.get(folder, "") for why in crashed), *against])
-        found.needs.update(needs)
+        found.needs.update({key: need for key, need in needs.items() if home / key[1] not in apart})
         seen.append((home, its))
         every.update(ends(its, folder.name == newest))
     found.rests.extend([*rests, *runs.rests, told(every, len(mine)), no_dumps(seen)])
     hung = hangs.check(files, seen, signed)
-    return Found(found.bad + apart.bad + hung.bad, found.needs | apart.needs | hung.needs,
-                 found.rests + apart.rests + hung.rests)
+    return Found(found.bad + free.bad + hung.bad, found.needs | free.needs | hung.needs,
+                 found.rests + free.rests + hung.rests)

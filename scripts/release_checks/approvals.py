@@ -104,7 +104,6 @@ class Files:
     def __init__(self):
         self.shas: dict[Path, str] = {}
         self.absent: set[Path] = set()
-        self.apart: set[Path] = set()  # the outputs and crash dumps that stood.py finds to be no run's
 
     def read(self, path: Path) -> bytes:
         try:

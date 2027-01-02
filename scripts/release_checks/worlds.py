@@ -98,8 +98,8 @@ def among(files: Files, folder: Path, spans: list[tuple[str, str]]) -> list[Worl
 
 
 def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
-    """Every world that began in the run's time, but for those of which stood.py found that they are no run's."""
-    return [world for world in among(files, folder, times(run, sessions)) if folder / world.file not in files.apart]
+    """Every world that began in the run's time, whoever started it."""
+    return among(files, folder, times(run, sessions))
 
 
 def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[World], list[str]]:
@@ -149,9 +149,9 @@ def fell(folder: Path, spans: list[tuple[str, str]]) -> dict[Path, str]:
     return {path: at for path, at in found.items() if any(start <= at < end for start, end in spans)}
 
 
-def dumps(files: Files, run: Path, folder: Path, sessions=()) -> list[str]:
-    """What it left of them in the run's time. Of some the output has no word."""
-    return [path.name for path in fell(folder, times(run, sessions)) if path not in files.apart]
+def dumps(run: Path, folder: Path, sessions=(), apart=()) -> list[str]:
+    """What it left of them in the run's time, but for these paths. Of some the output has no word."""
+    return [path.name for path in fell(folder, times(run, sessions)) if path not in apart]
 
 
 def no_dumps(folders) -> str:
@@ -160,10 +160,10 @@ def no_dumps(folders) -> str:
                      for where in sorted({crashes(folder) for folder in folders}))
 
 
-def crashed(files: Files, found: list[World], run: Path, folder: Path, sessions=()) -> list[str]:
+def crashed(found: list[World], run: Path, folder: Path, sessions=(), apart=()) -> list[str]:
     """What shows that the server itself crashed under the run."""
     shown = [f"{world.file} says itself why it ended" for world in found if world.broke] + dumps(
-        files, run, folder, sessions)
+        run, folder, sessions, apart)
     return [f"{run.name}: the server crashed, and no signed line lifts that: {', '.join(shown)}"] if shown else []
 
 

@@ -515,10 +515,10 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
           found: Found) -> dict[str, str]:
     """What the judge's own code and the build's folders say, into `found`."""
     realm, source = worlds.logs(report), report["source"]
-    apart = stood.between(files, around, mine, realm)
-    found.bad.extend(apart.bad)
-    found.needs.update(apart.needs)
-    found.rests.extend(apart.rests)
+    free, _ = stood.between(files, around, mine, realm)
+    found.bad.extend(free.bad)
+    found.needs.update(free.needs)
+    found.rests.extend(free.rests)
     played, every, going, seen = _worlds(files, mine, around, realm, source, dungeon, found)
     judged = [its for its in played if not its.other and not its.beside]
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(

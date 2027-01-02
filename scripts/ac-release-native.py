@@ -64,10 +64,10 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str,
         mine, sql = simple.check(files, Path(repo), run, report, build, dungeon, signed, words)
         parts, report, played = [mine], simple.named(report), "full run"
     else:
-        every = stood.check(files, run, report, dungeon, build, signed)  # first: it finds the worlds that are no run's
         parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
             files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
-        said = [line for part in parts for line in part.rests]
+        every, said = stood.check(files, run, report, dungeon, build, signed), [
+            line for part in parts for line in part.rests]
         parts.append(every._replace(rests=[line for line in every.rests if line not in said]))
         played = "set"
     if other or sql_out or live:
