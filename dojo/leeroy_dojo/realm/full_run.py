@@ -2,8 +2,9 @@
 2026-12-31). It is no gate: it says which bosses fell and when, who died and what the group was fighting then, how long
 the run took and where it stopped. Who killed them isn't in dungeon-clear's record.
 
-One reader may count it (PM, 2027-01-01): the release check, as one of the three clears of the owner's shorter rule, if
-every boss died. `cleared` alone doesn't say that, it is dungeon-clear's own word. No set and no gate of a set reads it.
+One reader may count it, for the dungeons in COUNTED alone (PM, 2027-01-01): the release check, as one of the three
+clears of the owner's shorter rule. That takes both: every boss died, and dungeon-clear itself calls the run a success,
+which is all that `cleared` says. No set and no gate of a set reads it.
 
 The run is a set's one-run plan (`sets.run_one`), at the level and gear of the dungeon's set A, behind the sets' own
 checks and in a world of its own. Unlike a set it asks for no stimuli, refuses no party and forces no story: the
@@ -32,7 +33,9 @@ from .layout import LayoutError
 from .ra import RaError
 
 FIRST_SEED = 101
-NOTICE = ("This is one full run for a person to read, not a gate. Cleared, it counts as one of the three clears of the "
+NOTICE = "This is one full run for a person to read, not a gate: no gate may read it."
+COUNTED = ("tjs", "sc", "tott")  # the owner's shorter rule (2027-01-01) asks three clears of these
+COUNTS = ("This is one full run for a person to read, not a gate. Cleared, it counts as one of the three clears of the "
           "owner's shorter rule, and nowhere else: no set and no gate of a set may read it.")
 ERRORS = ("error", "shutdown_error")
 NO_TANK = dict(map=0, x=0, y=0, z=0)  # dungeon-clear found none at the end
@@ -192,4 +195,5 @@ def text(report: dict) -> str:
                  + (f", while fighting {death['fighting']}" if death["fighting"] else "") for death in found["deaths"]]
     head = (f"{report['label']} full run, seed {report['seed']}, level {report['level']}, item level {report['ilvl']}: "
             f"{state} ({report['out']})")
-    return "\n".join([NOTICE, head, *(f"     {line}" for line in says)]) + "\n"
+    notice = COUNTS if report["dungeon"] in COUNTED else NOTICE
+    return "\n".join([notice, head, *(f"     {line}" for line in says)]) + "\n"
