@@ -119,8 +119,9 @@ def _after(tick: Tick, its: list[Tick], of: list[Hold], last: datetime) -> str:
     until = tick.end + timedelta(seconds=BACK_S)
     while (more := timedelta(seconds=BACK_S + _held(tick.end, until, of))) > until - tick.end:
         until = tick.end + more  # what it was held for isn't its own time
-    back = last >= until and not any(other.start < until + timedelta(seconds=BACK_S) and until < other.end
-                                     and _own(other, of) > SLOW_S for other in its)
+    stays = until + timedelta(seconds=BACK_S)
+    back = last >= stays and not any(other.start < stays and until < other.end and _own(other, of) > SLOW_S
+                                     for other in its)
     return (f", began {gap:.0f} s after a hold of {before[-1].length:.0f} s: within {BEHIND_S} s of one of "
             f"{LONG_S // 60} minutes or more: {'yes' if soon else 'NO'}; back under {SLOW_S:.0f} s within "
             f"{BACK_S // 60} minutes, for {BACK_S // 60} more, and it ran on: {'yes' if back else 'NO'}")
