@@ -50,8 +50,8 @@ Stop new admission first, let in-flight work settle, then close the native gate.
    its combat fences.
 4. Inspect what is outstanding, then switch off the native gate
    (`Leeroy.DayPlans.Enable`, `Leeroy.MemberDungeon.Enable`,
-   `Leeroy.Decisions.BankMail.Enable` and the like) and `.reload config`, then restart the mind so it reconnects and reads the new
-   hello.
+   `Leeroy.Decisions.BankMail.Enable` and the like) and `.reload config`, then
+   restart the mind so it reconnects and reads the new hello.
 5. Observe one normal scheduled cycle and a reconnect before calling it done.
 
 Never kill the server to clear ownership, clear a journal, delete permits,

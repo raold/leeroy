@@ -30,10 +30,10 @@ Member photos (`[photos] send`) keep their rate. A DM opener is offered her phot
 first, exactly as with outreach off; when a photo goes out on it, the opener's
 item is not attached and stays open for a later turn.
 
-### Folded into her answers (2026-11-17)
+### Folded into her answers
 
-With him on Discord only, the whisper and game-opener clocks never ran and the DM-opener
-ration is 3 a day: 719 items were made and 7 told. Two changes, no new turn and no new clock:
+While he is on Discord only, the whisper and game-opener clocks don't run and DM openers are
+few, so her items also go out in two other ways, with no turn or clock of their own:
 
 - **Answers.** When he whispers or DMs her and the beat runs (`[talk] think_private`), her
   top ready item (never a nudge) leads what the beat may bring in, keyed `o<id>` beside her

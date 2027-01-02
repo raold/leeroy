@@ -18,11 +18,11 @@ member's newest surviving message is later than your last message in that DM.
 
 Kit counts include your bags and character bank. Targets are two flasks, ten
 potions and ten food items for a three-hour raid. Missing enchants and gems are
-outside this first version. Missing character, stopped mind and failed reads
+not shown. Missing character, stopped mind and failed reads
 have distinct explanations; none means an empty inventory. Item names use the
 local library, falling back to item IDs if it is unavailable.
 
-The new `kit` control operation accepts no arguments and only reads the game
+The `kit` control operation accepts no arguments and only reads the game
 database through the existing armory. Callers share one in-flight read per
 character with a 15-second wait. Successful replies stay fresh for 30 seconds
 and remain available for 120 seconds, so a read that finishes after the console's
@@ -42,15 +42,10 @@ unknown when the mind or bridge is down. Old nights without retained failure
 counts show an unknown count, not zero. Calendar dates use the console host's
 local timezone, matching the existing calendar desk.
 
-Ops now includes the feature switchboard. It reads at most 64 KiB of mind.toml,
+Ops holds the feature switchboard. It reads at most 64 KiB of mind.toml,
 shows only known switches as on, off or invalid, and lists dependencies. Its
-native sections now read known boolean keys from the installed module configs,
+native sections read known boolean keys from the installed module configs,
 with configured and running state kept separate (see the console README).
 Other config values and the blocklist's contents stay private; only blocklist
 presence is checked. A newer mind.toml is marked for restart when the running
 process's start time is available. No toggle changes configuration from here.
-
-Deploy this PR with the normal mind-only `bash scripts/ac-release.sh <commit>`
-flow, then restart the console to load the new tab and static files. No migration
-or native rebuild is needed. The implementation and tests do not deploy it or
-change any live services.

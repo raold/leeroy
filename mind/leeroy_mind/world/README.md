@@ -1,17 +1,18 @@
 # World personas
 
-All switches default on. An invalid `[world]` table disables the extension.
+Personas, photos and a voice in Trade and General for the members of rival bot guilds. The night writes a
+few new personas and photos; the Realm lets those members speak.
 
-```toml
-[world]
-enabled = true
-realm = true
-selfies = true
-world_per_night = 12
-world_selfies_per_night = 10
-```
+The switches are in `[world]`, all on by default; an invalid table turns the package off.
 
-A native rebuild is required. `get_world_roster` and `world_say` both refuse
+| Key | What it does |
+|---|---|
+| `enabled` | the whole package |
+| `realm` | world members speak in the Realm's Trade and General lines |
+| `selfies` | photos of them; needs `[selfies] enabled` too |
+| `world_per_night`, `world_selfies_per_night` | how many new personas and photos a night |
+
+Native's `get_world_roster` and `world_say` both refuse
 `realm_off` unless `Leeroy.Realm.Enable = 1` and `Leeroy.World.Enable = 1`.
 World defaults to 1, and `.reload config` changes admission immediately. The mind
 logs a refused roster ACK once per process, with a fixed code. Read polls carry
@@ -44,8 +45,7 @@ A world persona's real name must differ, as a whole and by first name, from the 
 names, every cast character name and its own character name. Every other persona's real
 name (cast and world) and the other world characters' names block it only as a whole
 name, so two people may share a first name with different surnames, as players of one
-realm do. First names unique across every persona ran out: with 177 personas, 26 of the
-30 commonest women's first names were held and 4-5 of each night's 12 were refused. The
+realm do; first names unique across every persona would run out. The
 screens still watch every one of those names. Cast generation is unchanged: a cast
 member's first name stays unique within the cast.
 A refusal logs `world_persona_refused guid= error=<class>`, with `code=` when the stage

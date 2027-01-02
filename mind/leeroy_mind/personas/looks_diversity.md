@@ -104,5 +104,5 @@ For future edits, database triggers permanently protect an appearance changed by
 an owner save, including clearing it. An unrelated owner field edit that leaves
 the generated appearance unchanged does not claim the appearance. Re-rolls check
 protection, persona version and current pick again inside each write transaction.
-All validation here uses synthetic photos and fake embeddings. Real encoder
-quality and GPU measurements remain release checks.
+The tests use synthetic photos and fake embeddings, so they say nothing about the
+real encoder's quality or its GPU use.
