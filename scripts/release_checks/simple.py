@@ -38,6 +38,7 @@ NOBODY_INSIDE = ("spawning_bots", "provisioning", "grouping")
 OWN_WORDS = ("error", "void_error", "judge_error", "settle_error", "shutdown_error", "paused", "stopped_early", "left")
 REGROUPS = 15  # from this form of its record on dungeon-clear says whether the party regrouped
 STOPPED = "its runner stopped before it wrote down how it ended"
+REGROUP_SCHEMA = 15  # of a record that says whether its party regrouped, as in the judge's own gates.py
 REST = {"live-rest": beside.LIVE_REST, "judged-rest": beside.JUDGED_REST}  # the word behind `simple`
 WHY = "a release without the sets' verdict"
 NO_READINGS = " and without the three readings"  # Blackrock's: no other dungeon has any
@@ -266,6 +267,17 @@ def _plain(text: object) -> str:
     return " ".join(str(text or "").replace("\u2014", "-").split()).encode("ascii", "replace").decode()
 
 
+def _regrouped(record: dict) -> str:
+    """What its record says of a regroup, which makes a run with every boss dead none of the clears. The judge's own
+    code decides that (gates.regroups)."""
+    form = record.get("schema", 0)
+    rows = record.get("regroups", [] if type(form) is int and form < REGROUP_SCHEMA else None)
+    if rows == []:
+        return ""
+    return (f"; its party regrouped: {_plain(rows)}" if isinstance(rows, list) else
+            "; nobody can tell whether its party regrouped")
+
+
 def _went(result: dict, record: dict) -> str:
     done, killed, deaths = result["done"], result["killed"], result["deaths"]
     dead = f"{done} of {result['bosses']} bosses dead"
@@ -274,7 +286,7 @@ def _went(result: dict, record: dict) -> str:
         (("judge's", ", which is for sets"), ("runner's", "")), result["limits"])
             if result["every"] and (result["seconds"] or 0) > limit]
     return (f"{dead} in {result['seconds']} s, {deaths} death{'' if deaths == 1 else 's'}, level {record.get('level')}"
-            + "".join(over))
+            + "".join(over) + _regrouped(record))
 
 
 def _not_proven(result: dict) -> str:

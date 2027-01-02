@@ -356,6 +356,7 @@ class Realm(diag.FakeRealm):
         self.said = {}  # by seed, what dungeon-clear's log holds of a run beside its frame
         self.errors = []  # what Errors.log holds of a full run
         self.noted = set()  # the seeds with a line in Errors.log that a person has to read
+        self.regroups = []  # what its record says of them
         self.plays.update({("brc", seed): "hang" for seed in self.FULL})
 
     def tick(self):
@@ -375,7 +376,7 @@ class Realm(diag.FakeRealm):
                           *(line.replace("instance=?", f"instance={i}") for line in self.extra))
             with patch.object(diag, "MECH", diag.MECH + " raz_near_samples=6 stall_samples=2"):  # both for C1
                 self.end(plan, result="wipe" if self.lost_at else "success", durationS=self.took,
-                         bossesKilled=len(dead) if self.counted is None else self.counted)
+                         bossesKilled=len(dead) if self.counted is None else self.counted, regroups=self.regroups)
 
     def end(self, plan, **fields):
         p = self.plans[plan]
@@ -1083,6 +1084,14 @@ class SessionTest(Played):
                 report = self.play()
                 self.assertEqual((report["may_start"], report["because"]), ("no" if because else "yes", because))
                 self.doCleanups()
+
+    def test_a_full_run_whose_party_regrouped_goes_to_the_pm(self):
+        """PM, 2027-01-01: it is no clear, and not because of its time."""
+        self.realm.regroups = [{"t": 60, "entry": brc.ENTRIES["romogg"]}]
+        report = self.play()
+        self.assertEqual((report["may_start"], report["because"]),
+                         ("no", ["the full run has no usable result: all five died, but the party had regrouped, and "
+                                 "such a run is no clear, to the PM"]))
 
     def test_a_full_run_with_an_encounter_line_nobody_can_read_goes_to_the_pm_won_or_lost(self):
         """PM, 2026-12-30: whatever its record counts."""
