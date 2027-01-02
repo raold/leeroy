@@ -66,7 +66,7 @@ def judge(build: str) -> str:
         return build
     if not (said := JUDGE.search(_git("log", "-1", "--format=%B", head))):
         raise LayoutError(f"{TREE} at {head[:8]} is neither the build's {build[:8]} nor its tree with the dojo/ of a "
-                          'main commit, named in a line "Judge: <commit>" by all 40 digits (dojo/README.md)')
+                          'main commit, named in a line "Judge: <commit>" by all 40 digits (dojo/docs/gates.md)')
     main = said[1]
     for commit in (build, main):
         if _git("cat-file", "-e", f"{commit}^{{commit}}") is None:

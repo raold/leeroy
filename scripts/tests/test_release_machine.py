@@ -146,6 +146,17 @@ class ProgramsTest(MachineCase):
                 self.answers = [answer]
                 self.machine.programs()
 
+    def test_when_a_program_began_tells_it_from_a_later_one_with_its_number(self):
+        for said, began in (("1798700000125\r\nend\r\n", 1_798_700_000.125), ("end\r\n", None)):
+            with self.subTest(said=said):
+                self.answers = [(0, said)]
+                self.assertEqual(self.machine.began(4711), began)
+                self.assertIn("ProcessId = 4711", str(self.asked[-1:]))
+        for answer in ((1, "end\n"), (0, ""), (0, "1798700000125\n"), (0, "soon\nend\n"), (0, "1\n2\nend\n")):
+            with self.subTest(answer=answer), self.assertRaises((OSError, ValueError)):
+                self.answers = [answer]
+                self.machine.began(4711)
+
     def test_players_are_asked_over_soap_and_only_of_a_world_that_runs(self):
         mine = (7, "worldserver.exe", self.machine.worldserver)
         self.answers = [self.listed(mine), (0, "AzerothCore rev.\nConnected players: 3. Characters in world: 1500.\n")]
@@ -248,6 +259,15 @@ class DoesTest(MachineCase):
         self.assertLess(time.monotonic() - began, 6)
         self.assertEqual(out.getvalue(), "  | ok: release complete\n")
 
+    def test_whoever_asks_hears_a_script_s_number_while_it_runs(self):
+        """It goes on when this process ends, and then only its number leads to it."""
+        self.says("print(os.getpid(), flush=True)", "time.sleep(1)", "open('whole', 'w').close()")
+        heard = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            _code, said = self.machine.script("say.py", begun=lambda pid: heard.append(
+                (str(pid), (self.root / "whole").exists())))
+        self.assertEqual(heard, [(said, False)])
+
     def test_nothing_that_goes_wrong_here_leaves_a_script_that_still_runs(self):
         """It would die at its next word, in its own way back too."""
         self.says("print('one', flush=True)", "time.sleep(1)", "print('two', flush=True)", "open('whole', 'w').close()",
@@ -255,16 +275,17 @@ class DoesTest(MachineCase):
         for error in (OSError(28, "No space left on device"), ValueError("I/O operation on closed file"),
                       KeyboardInterrupt()):
             with self.subTest(error=error):
-                (self.root / "whole").unlink(missing_ok=True)
                 log = self.root / "said.log"
-                with mock.patch("builtins.print", side_effect=error):
-                    try:
-                        said = self.machine.script("say.py", log=log)
-                    except (OSError, ValueError, KeyboardInterrupt) as raised:
-                        said = raised
-                self.assertEqual(said, error if isinstance(error, KeyboardInterrupt) else (3, "one\ntwo"))
-                self.assertTrue((self.root / "whole").exists())
-                self.assertEqual(log.read_text(encoding="utf-8").split(), ["one", "two"])
+                for shows, notes in ((error, None), (None, error)):
+                    (self.root / "whole").unlink(missing_ok=True)
+                    with mock.patch("builtins.print", side_effect=shows):
+                        try:
+                            said = self.machine.script("say.py", log=log, begun=mock.Mock(side_effect=notes))
+                        except (OSError, ValueError, KeyboardInterrupt) as raised:
+                            said = raised
+                    self.assertEqual(said, error if isinstance(error, KeyboardInterrupt) else (3, "one\ntwo"))
+                    self.assertTrue((self.root / "whole").exists())
+                    self.assertEqual(log.read_text(encoding="utf-8").split(), ["one", "two"])
 
     def test_a_closed_window_or_ctrl_c_doesn_t_reach_a_script(self):
         self.says("if os.name == 'nt':", "    import ctypes", "    all_ = (ctypes.c_ulong * 99)()",
