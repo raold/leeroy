@@ -333,6 +333,7 @@ class ReleaseTests(Installation):
                 ([app], dict(tree=both), [self.merge, self.single], None),
                 ([app], {}, [self.merge], None),
                 ([app], dict(version=1), [self.merge], None),
+                (["mind/feature"], {}, [self.merge], None),
                 ([app], {}, [self.merge, self.single], met.format(app)),
                 ([app], dict(version=1), [self.merge, self.single], met.format(app)),
                 (["mind/deep"], {}, [folder_in], met.format("mind/deep/new.py")),

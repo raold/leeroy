@@ -1147,6 +1147,8 @@ def test_fine():
         del kept["tests"]["mind"]
         self.script._keep(self.plan, kept, "merge.json")
         self.aside_refused("no test ran on the merged tree", "--merge", self.plan)
+        self.script._keep(self.plan, dict(kept, version=3), "merge.json")
+        self.aside_refused("no plan that can be read", "--merge", self.plan)
 
     def test_a_plan_with_one_other_value_refuses_before_anything_is_cleared(self):
         """Some would only show after the release, or never: a merged file that needs no proof and doesn't come home."""
