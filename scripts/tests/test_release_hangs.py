@@ -285,6 +285,45 @@ class BehindTest(HangCase):
                 f"more, and it ran on: {back}")
         self.refused(f"12:20:12 9713ms .*{re.escape(said)}")
 
+    def test_nor_is_it_in_the_two_minutes_after_those(self):
+        """Or a hold would use them up, and a slow tick right behind it would pass for one that came much later."""
+        one, two, other = ("after 121 s, for 600 s", "after 751 s, for 60 s", "after 60 s, for 600 s")
+        behind = [("12:22:13", "suspend"), ("12:32:13", "resume")]
+        again = [("12:32:43", "suspend"), ("12:33:43", "resume")]
+        early = [("12:21:12", "suspend"), ("12:31:12", "resume")]
+        border = [("12:22:10", "suspend"), ("12:32:10", "resume")]
+        for held, slow, first, second, back in (
+                (behind, "12:32:17", "", one, "NO"), (behind, None, "", one, "yes"),
+                (behind, "12:34:13", "", one, "NO"), (behind, "12:34:14", "", one, "yes"),  # over at 12:34:12
+                (behind + again, "12:35:13", "", f"{one}; {two}", "NO"),
+                (behind + again, "12:35:14", "", f"{one}; {two}", "yes"),
+                (early + again, "12:35:13", other, "after 751 s, for 60 s", "NO"),
+                (early + again, "12:35:14", other, "after 751 s, for 60 s", "yes"),
+                (early + [("12:31:42", "suspend"), ("12:31:52", "resume")], None,
+                 f"{other}; after 690 s, for 10 s", "", "yes"),
+                (border, "12:34:13", "after 118 s, for 600 s", "", "NO"),
+                (border, "12:34:14", "after 118 s, for 600 s", "", "yes")):
+            with self.subTest(held=held, slow=slow):
+                self.events(("12:10:00", "suspend"), ("12:20:00", "resume"), *held)
+                self.realm.ticks = {of for of in self.realm.ticks if of[1] <= 1000}
+                if slow:
+                    self.realm.tick(slow, 2000)
+                self.ran_on(first, second, back)
+
+    def test_a_world_that_ended_in_those_did_not_run_on(self):
+        self.events(("12:10:00", "suspend"), ("12:20:00", "resume"), ("12:22:13", "suspend"), ("12:32:13", "resume"))
+        for minutes, back in ((24, "NO"), (33, "NO"), (34, "yes")):  # the four minutes are over at 12:34:12
+            with self.subTest(minutes=minutes):
+                self.realm.world("12:01", ENDED, minutes=minutes)
+                self.ran_on("", "after 121 s, for 600 s", back)
+
+    def ran_on(self, first, second, back):
+        """What the page says of this tick: how it was held in each of the two stretches, and whether it ran on."""
+        self.realm.tick("12:20:12", 9713)
+        held = [f" of its own time (held again {of})" if of else "" for of in (first, second)]
+        said = f"back under 1 s within 2 minutes{held[0]}, for 2 more{held[1]}, and it ran on: {back};"
+        self.refused(f"12:20:12 9713ms .*{re.escape(said)}")
+
     def test_one_whose_world_ended_soon_after_did_not_run_on(self):
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"))
         for minutes, back in ((21, "NO"), (23, "NO"), (24, "yes")):  # the four minutes are over at 12:24:12
