@@ -136,6 +136,21 @@ def plan(root: Path, main: str, output: Path, native: bool, commits: list[str]) 
                       "expected": pre, "pending": None})
 
 
+def fits(path: Path, edits: Path) -> None:
+    """Whether the planned release is the one that the owner's set-aside edits were merged onto (ac-release-edits.py).
+    Bringing them back asks the same, but only when it is installed."""
+    try:
+        plan, record = (json.loads(file.read_text(encoding="utf-8")) for file in (path, edits / "edits.json"))
+        before, after, head = plan["pre"], plan["commits"][-1]["tree"], record["head"]
+        onto = record["onto"]["tree"] if "onto" in record else after
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise Refused(f"no set-aside edits that can be read in {edits} ({type(exc).__name__})") from exc
+    if before != head:
+        raise Refused("the live branch isn't where it was when these edits were set aside")
+    if after != onto:
+        raise Refused("this is another release than the one that these edits were merged onto")
+
+
 def apply(root: Path, path: Path) -> None:
     plan = json.loads(path.read_text(encoding="utf-8"))
     if (text(root, "rev-parse", "HEAD") != plan["pre"]
@@ -226,6 +241,8 @@ def main(args: list[str]) -> int:
         match args:
             case ["plan", root, revision, output, native, *commits]:
                 plan(Path(root), revision, Path(output), native == "1", commits)
+            case ["fits", path, edits]:
+                fits(Path(path), Path(edits))
             case ["apply", root, path]:
                 apply(Path(root), Path(path))
             case ["rollback", root, path]:
