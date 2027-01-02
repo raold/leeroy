@@ -130,7 +130,7 @@ class Plan(unittest.TestCase):
 
     def test_only_the_pull_requests_own_changes_count(self):
         self.merge(lambda: write(self.repo, {"dojo/leeroy_dojo/a.py": "a\n"}))
-        self.assertEqual(self.skipped(), ALL - {"dojo", "dojo-microsim"})
+        self.assertEqual(self.skipped(), ALL - {"dojo", "dojo-microsim", *RELEASE})
 
     def test_a_rename_counts_on_both_sides(self):
         self.merge(lambda: git(self.repo, "mv", "mind/old.py", "README.old.md"))
