@@ -877,8 +877,13 @@ class EvidenceTest(SimpleCase):
     def test_a_full_run_whose_world_left_no_output_refuses(self):
         (self.realm.logs / "worldserver-20261220_120100.out").unlink()
         self.refused(f"REFUSED: {SETS}: s1: no output of its world is there")  # and no line signs that
-        (self.runs / ROUNDS / "s1" / "Server.log").unlink()
-        self.refused(f"REFUSED: {ROUNDS}: its s1/Server.log is missing")
+        self.sessions(CONTROL)
+        for folder in (ROUNDS, CONTROL):
+            log = self.runs / folder / "s1" / "Server.log"
+            kept = log.read_bytes()
+            log.unlink()
+            self.refused(f"REFUSED: {folder}: its s1/Server.log is missing")
+            log.write_bytes(kept)
 
     def test_a_world_that_crashed_in_any_run_of_the_build_needs_its_line(self):
         """Also one of a control run, of a reading or of the rounds, which no other line names."""

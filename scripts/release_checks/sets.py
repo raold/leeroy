@@ -367,7 +367,7 @@ def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool,
 
 
 def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], decides: bool,
-                 shown: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
+                 shown: bool = False, rests: bool = True) -> tuple[list[worlds.World], list[str], Needs]:
     """The worlds that these sets were played in, what stands against all the worlds of their time, and what those
     need. A pass rests on a run that decides and on one that was shown to the judge."""
     starts = [f"{session.start:{worlds.STAMP}}" for session in sessions]
@@ -383,7 +383,7 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], 
         elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
             unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
     logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides,
-                       decides or shown)
+                       rests)
     count = sum(log.file.rpartition("/")[0] not in unseen for log in logs)
     if not bad and len(found) < count:
         bad.append(f"{run.name}: {len(found)} outputs of its worlds for {count} sessions")

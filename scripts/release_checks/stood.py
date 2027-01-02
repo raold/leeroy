@@ -175,12 +175,14 @@ def _by_report(files: Files, folder: Path, records: dict[str, dict], its: list[w
 
 
 def asked(files: Files, folder: Path, records: dict[str, dict], home: Path, sessions: list[sets.Session],
-          its: list[worlds.World], shown: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
+          its: list[worlds.World], shown: bool = False,
+          rests: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
     """The worlds that the runs in a folder were played in, as its state has them, what stands against all the worlds of
     its time, and what those need: one whose output is gone needs a line too. `shown`: a pass rests on that run, and
-    then no line helps."""
+    then no line helps. `rests`: a log that it kept has to be there all the same, as the shorter rule always asked."""
     if sessions:
-        return sets._sets_worlds(files, folder, home, sessions, decides=False, shown=shown)
+        return sets._sets_worlds(files, folder, home, sessions, decides=False, shown=shown,
+                                 rests=rests or shown)
     return [], *(worlds.ended(its, folder) if "state.json" in records else _by_report(
         files, folder, records, its, shown))
 

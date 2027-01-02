@@ -217,7 +217,7 @@ def _worlds(files: Files, kept: list[sets.Kept], runs: stood.Runs, realm: Path, 
                 going += [folder.name] * (full in rule.counted)
                 continue
             own, against, needs = stood.asked(files, folder, records, home, sessions, its,
-                                               shown=full in rule.counted)
+                                               shown=full in rule.counted, rests=True)
             told, torn = _told(files, folder, state, home) if full and state is not None else ({}, "")
         except sets.UNREAD as error:
             found.bad.append(stood.unread(folder, error))

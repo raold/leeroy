@@ -683,7 +683,7 @@ class StimulusTest(JudgedCase):
             path.write_text(kept, encoding="utf-8")
 
 
-BEFORE, TESTED, AFTER, THRONE = records.BEFORE, records.TESTED, records.AFTER, records.THRONE
+BEFORE, TESTED, FOLLOWS, THRONE = records.BEFORE, records.TESTED, records.FOLLOWS, records.THRONE
 FULL_RUN, ELSEWHERE = "20261220_070000-brc-full-99999999", "20261220_070000-tott-tries-x-1234abcd"
 
 
@@ -887,6 +887,7 @@ class WorldTest(JudgedCase):
         its = [dict(name=name, out=f"worldserver-20261220_{at}.out")
                for name, at in (("w1", 173500), ("w2", 174000))]
         self.server_named(TESTED, build=self.source["worldserver_sha256"], worlds=its[:1])
+        self.log(self.runs / TESTED / "w1", end="cut")  # its copy of a world's log, and one line for that is enough
         self.goes_on()
         self.server_named(TESTED, build=self.source["worldserver_sha256"], worlds=its)
         self.refused(f"crash: no signed line for {TESTED}/{its[1]['out']} none [(]{TESTED}: {its[1]['out']} is gone; "
@@ -1072,7 +1073,7 @@ class WorldTest(JudgedCase):
         dump = self.realm.dump(22.03)
         against = "20261220_180000-brc-restart: the server crashed, and no signed line lifts that"
         self.refused(against)  # no other build's run came after it
-        self.another(AFTER)
+        self.another(FOLLOWS)
         self.refused(self.whose(1, out.name))
         self.assertIn(self.free(f"{out.name} (CRASHED)"), self.sign_between())
         out.unlink()
@@ -1879,12 +1880,15 @@ class DamagedTest(JudgedCase):
         self.assertLessEqual({"Server.log", "boot-Server.log", "boot-Errors.log", "blackrock-caverns.sql",
                               "blackrock-caverns-creatures.sql", "covered.txt", "approvals.txt",
                               "worldserver-20261220_120100.out", "restart.txt", KILLED}, names)
+        others = {f"worldserver-{self.OTHERS[:11]}{minute}00.out" for minute in ("01", "11")}
+        self.assertLessEqual(others, names)
         for path in rests:
             for how, damage in self.GONE.items():
                 with self.subTest(folder=path.parent.name, name=path.name, how=how):
                     code, said = self.damaged(path, damage)
-                    # The world that the restart test killed left its output cut, wherever that was.
-                    self.assertEqual(code, 0 if (path.name, how) == (KILLED, "cut") else 1, said)
+                    # The world that the restart test killed left its output cut, wherever that was. Those of another
+                    # build's run are only read to see whose they are.
+                    self.assertEqual(code, 0 if (path.name, how) == (KILLED, "cut") or path.name in others else 1, said)
 
     def test_a_record_that_only_the_judge_s_own_code_reads_refuses(self):
         """A later judge may read one that nothing here knows of yet."""

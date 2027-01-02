@@ -203,7 +203,7 @@ class Realm:
 
 
 BEFORE, TESTED = "20261219_150000-brc-control-77777777", "20261220_173000-tjs-restart"  # another build's
-AFTER, THRONE = "20261221_100000-brc-control-88888888", "20261220_060000-tott-stim-99999999"
+FOLLOWS, THRONE = "20261221_100000-brc-control-88888888", "20261220_060000-tott-stim-99999999"
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
 LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"} | {"restart-prep": []}  # xp: from S5
