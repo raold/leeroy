@@ -16,7 +16,7 @@ files=(
   test_release_gate.py test_release_machine.py test_release_steps.py test_release_rows.py
   test_release_running.py test_release_boot.py test_ac_release_native.py test_ac_release_import.py
   test_ac_release_edits.py test_ac_release_config.py test_ac_release_judged.py
-  test_ac_release_stopped.py
+  test_ac_release_stopped.py test_release_hangs.py
 )
 if [ $# -gt 0 ]; then
   part=() known=""

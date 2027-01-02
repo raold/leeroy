@@ -1,6 +1,7 @@
 brc: build <build> by the SIMPLE rule, for the PM's reason: the owner takes the simpler rule
 NOT asked: whether the sets passed (G2 to G7, G10, C1 to C7, C9), and the readings of Corla with a person, of live's rest settings and of a clash
 NOT known: how often a group wins. 3 cleared and 0 lost says little about that
+NOT known: whether the party of a cleared run regrouped. This build doesn't record it
 NOT measured by anybody on this build: a person in the group at Corla; mod-leeroy's rules in a boss fight; a group at level 80
 stimuli 20261220_100000-brc-stim-bbbbbbbb <sha256> passed: G8, G9, C8, by the judge <judge>; they are the build's last ones
 G1 pass, by the judge's own code, in the boots of 20261220_080000-brc-rounds-dddddddd: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
@@ -12,11 +13,16 @@ full runs on this build and these rows: 3 cleared, 0 lost, 0 held, 0 broken off
 sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: no bar of it failed
 worlds of this build: 32, in 8 run folders; not in order: worldserver-20261220_184100.out, by the restart test
 rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
+ticks above 1 s in the 32 worlds of this build: none
+NOT in that log: each world's last tick, and how long its shutdown took
 restart test: The restart test with bots inside, on the judged build <sha256>
 restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out
 restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
 restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
 restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: from the order to stop until the process was gone, by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s after `server shutdown 30`, w4 33 s after `server shutdown 30`, w5 33 s after `server shutdown 30`
+restart test: killed on purpose at 2026-12-20 18:59:08, 8 s after its last sign of life, in its output
 strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
 strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
 strand 20261220_020000-sota-00000002 <sha256> full run of the judged build
@@ -35,6 +41,7 @@ THE NORMAL TESTS FAILED, 20261220_120000-brc-sets-aaaaaaaa. 1 check failed: G6 (
 brc: build <build> by the SIMPLE rule, for the PM's reason: the owner takes the simpler rule
 NOT asked: whether the sets passed (G2 to G7, G10, C1 to C7, C9), and the readings of Corla with a person, of live's rest settings and of a clash
 NOT known: how often a group wins. 4 cleared and 2 lost says little about that
+NOT known: whether the party of a cleared run regrouped. This build doesn't record it
 NOT measured by anybody on this build: a person in the group at Corla; mod-leeroy's rules in a boss fight; a group at level 80
 stimuli 20261220_100000-brc-stim-bbbbbbbb <sha256> passed: G8, G9, C8, by the judge <judge>; they are the build's last ones
 G1 pass, by the judge's own code, in the boots of 20261220_080000-brc-rounds-dddddddd: 1 boots, 3 error and warning lines, none names a Blackrock Caverns id
@@ -51,11 +58,16 @@ sets 20261220_120000-brc-sets-aaaaaaaa <sha256>, whose verdict was NOT asked: G6
 sets 20261220_160000-brc-sets-99999999 <sha256>, whose verdict was NOT asked: no bar of it failed
 worlds of this build: 33, in 9 run folders; not in order: worldserver-20261220_184100.out, by the restart test
 rest settings: live's own, by the PM's word; the full runs were played with 65 % mana, 0 % health and smart rest off
+crash dumps from the time of this build's runs: none in <data>/instances/claude-brc/bin/Crashes, which isn't there: the server makes it at its first crash
+ticks above 1 s in the 33 worlds of this build: none
+NOT in that log: each world's last tick, and how long its shutdown took
 restart test: The restart test with bots inside, on the judged build <sha256>
 restart test: R1 passed: five bots inside, shut down between two fights, worldserver-20261220_180100.out
 restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
 restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
 restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: from the order to stop until the process was gone, by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s after `server shutdown 30`, w4 33 s after `server shutdown 30`, w5 33 s after `server shutdown 30`
+restart test: killed on purpose at 2026-12-20 18:59:08, 8 s after its last sign of life, in its output
 strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
 strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
 strand 20261220_020000-sota-00000002 <sha256> full run of the judged build
