@@ -1,15 +1,17 @@
-"""The simpler rule for a dungeon, by one signed word of the PM's: the build's last stimuli passed, no world of
-the build crashed without a line that says why, and at least three full runs on its rows killed every boss before the
-restart test. The sets' verdict and the three readings aren't asked, and the yes says so. Sets that failed, or
-whose verdict nobody can read, are its first line. Each failed bar needs a line of its own, and so has every other no
-(PM, 2027-01-01).
+"""The simpler rule for a dungeon, by one signed word of the PM's: the build's last stimuli passed, the server didn't
+crash on the build, each of its worlds that didn't end in order has a line that says why, and at least three full runs
+on its rows killed every boss before the restart test. The sets' verdict and the three readings aren't asked, and the
+yes says so. Sets that failed, or whose verdict nobody can read, are its first line. Each failed bar needs a line of its
+own, and so has every other no (PM, 2027-01-01).
 
 Nobody has to name the full runs: every one that was played on the build is looked for, and a lost one needs a line of
 its own, also if the guard held it. Of Blackrock's only those of rounds and sets count; one of a reading, or for a
 person to read, is named. Of the other dungeons (`dungeons`) those of `realm full-run` count, if every boss fell once
-by the server's own lines and by dungeon-clear's record: its `success` alone proves nothing. A folder of a kind that
-isn't known here refuses, or the next new command would play full runs that nobody asks for. What counts as cleared is
-the judge's own code to say, as in the sets (`judge`).
+by the server's own lines and by dungeon-clear's record, and dungeon-clear calls it a `success`: neither alone is a
+clear. The owner's rule names no time, so there the runner's own limit counts, and a clear above the judge's, which is
+for sets, is marked. A folder of a kind that isn't known here refuses, or the next new command would play full runs that
+nobody asks for. What counts as cleared is the judge's own code to say, as in the sets (`judge`). A run whose folder was
+copied counts once.
 
 What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
 from __future__ import annotations
@@ -57,6 +59,9 @@ def read(folder, name="report"):
     return json.loads((folder / f"{name}.json").read_text(encoding="utf-8"))
 report = read(run)
 source = report["source"]
+limits = [] if key == "brc" else [rules.CLEAR_LIMIT_S, sets.HARD_CAP_S]
+if limits:
+    rules.CLEAR_LIMIT_S = limits[1]
 # Each part that a folder with full runs may hold, and whether it is one.
 parts = {spec.name: True for spec in table.specs}
 if key == "brc":
@@ -92,7 +97,8 @@ def results(folder):
                 whole = whole and sorted(proof[1] or []) == sorted(rules.BOSSES)
                 killed, proof = len(proof[1] or []), None if whole else proof
             said[entry["plan"]] = dict(cleared=whole and of.cleared() is True, done=len(of.done), killed=killed,
-                                       bosses=len(rules.BOSSES), proof=proof, seconds=of.duration, deaths=of.deaths)
+                                       bosses=len(rules.BOSSES), proof=proof, seconds=of.duration, deaths=of.deaths,
+                                       every=whole and key != "brc", limits=limits)
     return said
 def boots(folder):
     state = read(folder, "state")
@@ -221,7 +227,9 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
         try:
             home = sets._realm(_report(records), realm)
             sessions = sets._sessions(state) if state and {"runs", "sessions"} <= state.keys() else []
-            its = worlds.of(files, folder, home, [f"{of.start:{worlds.STAMP}}" for of in sessions])
+            starts = [f"{of.start:{worlds.STAMP}}" for of in sessions]
+            its = worlds.of(files, folder, home, starts)
+            found.bad.extend(worlds.crashed(its, folder, home, starts))
             tests = folder.name == newest
             every.update({world.file: "" if world.up and world.ended else
                           f"{world.file}{', by the restart test' * tests}" for world in its})
@@ -287,7 +295,11 @@ def _went(result: dict, record: dict) -> str:
     done, killed, deaths = result["done"], result["killed"], result["deaths"]
     dead = f"{done} of {result['bosses']} bosses dead"
     dead += f" by its lines and {killed} by its record" if killed != done else ""
-    return f"{dead} in {result['seconds']} s, {deaths} death{'' if deaths == 1 else 's'}, level {record.get('level')}"
+    over = [f"; over the {whose} own limit of {limit} s{more}" for (whose, more), limit in zip(
+        (("judge's", ", which is for sets"), ("runner's", "")), result["limits"])
+            if result["every"] and (result["seconds"] or 0) > limit]
+    return (f"{dead} in {result['seconds']} s, {deaths} death{'' if deaths == 1 else 's'}, level {record.get('level')}"
+            + "".join(over))
 
 
 def _not_proven(result: dict) -> str:
@@ -319,11 +331,14 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
         record, result = own or (its.told.get(plan) if by or entry in stopped else None) or {}, results.get(plan)
         names, lab = f"{name} {entry['set']} {entry['seed']} {plan}", "batchId" in record
         won = (word := record.get("end" if lab else "result")) == (LAB_WON if lab else WON)
+        unsaid = bool(result) and result["every"] and not won
         if lab:
             text = (f"with a person in the group, and dungeon-clear's lab says: {word}"
                     + ", which is Obsidius's death and no word of the other four" * won)
         elif own and result:
-            text = (_not_proven(result) if won and result["proof"] else "") + _went(result, own)
+            text = (_not_proven(result) if won and result["proof"] else
+                    f"NO CLEAR, though every boss is dead: dungeon-clear calls it {_plain(word) or 'nothing'}; "
+                    if unsaid else "") + _went(result, own)
         elif record:
             text = (f"{STOPPED}, and " * (entry in stopped) + f"dungeon-clear's own list says: {word}"
                     + "; nobody checked what its group wore and how it rested" * won)
@@ -344,7 +359,7 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
             full = full._replace(text="its world crashed", needs=())
         elif lab or not own:  # no record that the judge reads
             full = full._replace(what="cleared", needs=()) if won else full
-        elif result and result["cleared"]:
+        elif result and result["cleared"] and not unsaid:
             ended = f"{sets._played(record) + timedelta(seconds=record['durationS']):{worlds.STAMP}}"
             why = ("on other rows" if its.elsewhere else
                    "a reading, or a run for a person to read" if its.beside else
@@ -369,12 +384,21 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
     return found
 
 
-def _said(run: Path, report: dict, said: dict) -> list[str]:
-    """What the judge's own code has against the stimuli and the folders of full runs."""
+def _once(runs: dict[str, list[Full]]) -> None:
+    """Each run has a number of its own, the plan's. One that counts twice is in a copied folder."""
+    first = {}
+    for name in sorted(runs):
+        for n, full in enumerate(runs[name]):
+            if full.counts and name != (of := first.setdefault(full.names.rsplit(" ", 1)[1], name)):
+                runs[name][n] = full._replace(counts=False, text=f"a copy of the one in {of}, {full.text}")
+
+
+def _said(run: Path, report: dict, said: dict, others: set[str]) -> list[str]:
+    """What the judge's own code has against the stimuli and the folders of full runs. `others` are other builds'."""
     bad = [f"judge, {what}: {its['error']}" for what, its in said.items()
            if what not in ("voids", "results", "boots", "rows") and "error" in its]
     bad += [f"judge, {what} of {name}: {its['error']}" for what in ("voids", "results", "boots", "rows")
-            for name, its in said[what].items() if "error" in its]
+            for name, its in said[what].items() if "error" in its and name not in others]
     bad += [f"{name}: its rows aren't those that its source was hashed from" for name, its in said["rows"].items()
             if its.get("said") is False]
     its, now = ([" ".join(map(str, gate)) for gate in gates] for gates in (
@@ -502,13 +526,14 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
         [its.folder.name for its in judged]))
     found.bad.extend(sets._also_read(files, run.parent.parent, said.pop("opened")))
-    found.bad.extend(_said(run, report, said))
+    found.bad.extend(_said(run, report, said, {name for name, its in kept.items() if its.another}))
     watched, stimuli = sets._stimuli(files, run, kept, dungeon, run.name, realm, said, LATER)
     last = max([run.name[:15], *(worlds.stamp(world.last) for world in watched)])
     until = restart.first(run.parent, dungeon, last)
     runs = {its.folder.name: _runs(its, said, until) for its in played
             if "said" in said["voids"][its.folder.name] and "said" in said["results"][its.folder.name]
             and "said" in said["parts"]}
+    _once(runs)
     here = [full for its in played if not its.elsewhere for full in runs.get(its.folder.name, [])]
     there = [full for its in played if its.elsewhere for full in runs.get(its.folder.name, [])]
     counted = [its for its in played if any(full.counts for full in runs.get(its.folder.name, []))]

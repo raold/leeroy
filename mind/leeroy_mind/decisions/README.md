@@ -2,9 +2,9 @@
 
 What the guild settles in its Discord becomes policy in game. This package holds the decision
 ledger and the officers' polls, members' data-built positions and votes, the discussion seeds for
-the D2 engine, the Decisions card part, and his vote and overrule. Part A (this) records and shows
+the D2 engine, the Decisions card part, and his vote and overrule. Part A below records and shows
 decisions; the kinds that carry them into the game are `apply.BUILTIN`: Part B's lineups and loot
-rules (below), then Part C's bank, boss strategy and ranks. Each decisions service builds its own
+rules, then Part C's bank, boss strategy and ranks. Each decisions service builds its own
 instances of them (`apply.builtin_rules`), so no kind state is shared between apps; the console
 loads a stateless set for `reversible()` only (`load_builtin`), and `apply.register` puts a
 stand-in ahead of both (tests).
@@ -29,7 +29,7 @@ proposes, polls, posts, seeds and changes nothing: the service skips its minute 
 results (a poll it left waits), and its rows and polls give the engine no seed and are left out
 of the awareness card's Decisions part (`CardContext.decision_kinds`). With
 `rank_reviews` off the cast is not observed for reviews and the roster sets ranks by the guild's
-own rules with no hold, exactly as before Part C (a review already in effect is no longer
+own rules with no hold (a review already in effect is no longer
 overlaid). With `boss_strategy` off nothing is wired into training: no guild layer and no wait
 through his raid's combat, wipe silence or debrief. With `bank_requests` off the bank is never read
 for requests. The weekly restock keeps its own switches (`bank_restock_per_week` and native
@@ -251,8 +251,7 @@ The member sees her new rank in the guild roster.
 
 ## Release and switches
 
-Build and release the native modules with `ac-release.sh --native`. Set
-`Leeroy.GuildAdd.FollowRoster = 1` for the raid picker. `Leeroy.Decisions.BankMail.Enable` (item-only
+`Leeroy.GuildAdd.FollowRoster = 1` makes the raid picker follow the posted lineup. `Leeroy.Decisions.BankMail.Enable` (item-only
 member mail) and, independently, `Leeroy.Decisions.BankRestock.Enable` (targeted weekly stock) default
 to 1; 0 turns either off, and BankRestock 0 leaves the original bootstrap stock available. Then run `.reload config`. The member-mail capability is advertised
 in the bridge hello while enabled. Reconnect the mind after reloading the switches. An older

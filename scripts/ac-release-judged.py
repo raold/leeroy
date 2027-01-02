@@ -30,7 +30,7 @@ import traceback
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from release_checks import boot, gate, machine as machines, running  # noqa: E402
+from release_checks import boot, gate, live, machine as machines, running  # noqa: E402
 from release_checks.approvals import again, Refused  # noqa: E402
 from release_checks.rows import Rows  # noqa: E402
 from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, in_place, state  # noqa: E402
@@ -91,6 +91,7 @@ class Release:
         self.machine, self.out, self.args, self.wait = machine, Path(out), args, wait
         self.root, self.notes, self.log = machine.root, Notes(self.out / "phases.json"), self.out / "release.log"
         self.map_id = machine.rows["map_id"]
+        self.unnoted = ""  # why nobody noted the server that runs, for the end
 
     # what every step may need
 
@@ -509,6 +510,40 @@ class Release:
         if found := running.look(self.machine, self.judged()) + [f"client: {why}" for why in self.client()]:
             raise Refused(found)
 
+    def _unsure(self) -> str:
+        """Why the server that runs may be another than the one that this release left, or nothing. The step `look` may
+        have begun only: `after` is the same look."""
+        stands = self.notes.steps()
+        for name in (step.name for step in self.steps()):
+            if (how := stands.get(name)) != "done" and (name, how) != ("look", "begun"):
+                return ("nobody notes a release that isn't finished: its step "
+                        f"{name} {f'is {how}' if how else 'never began'}")
+        if (self.root / live.EXE).stat().st_mtime > self.log.stat().st_mtime:
+            return "the server that live has now was built after this release"
+        return ""
+
+    def note_server(self, later: bool = False) -> None:
+        """For a later release that needs this build: which server this one left running. It stands without that."""
+        try:
+            if later and not (self.out / live.NOTED).exists() and (why := self._unsure()):
+                self.unnoted = f"{live.NOTED} is missing, and {why}"
+                return
+            print(f"  {live.note(self.out, self.machine.file_of(self.machine.servers()['world']), self.root)}")
+        except Refused:
+            raise
+        except FAILURES as error:
+            self.unnoted = (f"{live.NOTED} wasn't written ({type(error).__name__}: {error}). The release stands, but a "
+                            "later one that needs this build asks for it, and `after` writes it once all is well")
+
+    def after(self) -> None:
+        try:
+            self.look()
+        except FAILURES:
+            if not (self.out / live.NOTED).exists():
+                self.unnoted = f"{live.NOTED} is missing, and only a look that finds nothing writes it"
+            raise
+        self.note_server(later=True)
+
     def steps(self) -> list[Step]:
         after = "nothing by itself: the PM says what follows, and `back` takes the release back"
         return [
@@ -550,6 +585,8 @@ class Release:
         for reason in bad:
             print(f"REFUSED: {reason}")
         state(self.steps(), self.notes)
+        if self.unnoted:
+            print(self.unnoted)
         if not bad:
             return
         try:
@@ -582,7 +619,7 @@ class Lock:
 def _run(command: str, release: Release) -> None:
     steps, notes = release.steps(), release.notes
     if command == "after":
-        return release.look()
+        return release.after()
     if command == "back":
         release.alone()
         now = release.machine.servers()
@@ -598,6 +635,7 @@ def _run(command: str, release: Release) -> None:
         release.without_the_mind()
         raise
     if command == "go":
+        release.note_server()
         print("Done. Still to do by hand: the mind's own release")
 
 

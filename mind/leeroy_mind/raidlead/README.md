@@ -106,7 +106,7 @@ at most 255 bytes; a mechanic that does not fit whole is left out, never cut.
 - **Difficulty**: from the raid he drives (an adopted add-built group), else his group's last
   `guild_group` event inside an instance on his map (`entered`, which carries the difficulty).
   Not known (a group he formed by hand, or a boss he names in another raid), no brief.
-- **Fallback**: no playbook for the boss (Ulduar and the small raids today), the difficulty not
+- **Fallback**: no playbook for the boss (`raidplay/data/` lacks its raid), the difficulty not
   known, nobody in his group the mechanics are for, or the playbook data unreadable (logged once,
   `raidlead_brief_unavailable error=`): the standing call, exactly as with the briefs off.
 

@@ -132,10 +132,11 @@ class DungeonCase(records.JudgedCase):
                     kept=dict(judged=dict(build=self.build, dungeon="brc"), since=1.0))
         change(said)
         (folder / "phases.json").write_text(json.dumps(said), encoding="utf-8")
-        if noted is ...:
-            noted = f"{sha(exe)} *worldserver.exe\n"
         (folder / "worldserver.sha256").unlink(missing_ok=True)
-        if noted is not None:
+        if noted is ...:
+            self.assertTrue(hasattr(live := records.part("live"), "note"), "no release notes the server that it built")
+            live.note(folder, exe, self.repo)  # as `go` of that release does
+        elif noted is not None:
             (folder / "worldserver.sha256").write_text(noted, encoding="utf-8")
         return folder
 
@@ -188,6 +189,56 @@ class Cases:
         shutil.rmtree(self.runs / self.fulls[0])
         (self.realm.logs / "worldserver-20261220_120100.out").unlink()
         self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
+    def test_a_clear_whose_folder_was_copied_counts_once(self):
+        """Each run has a number of its own."""
+        copy = f"20261220_170000-{self.key}-full-17aaaaaa"
+        shutil.copytree(self.runs / self.fulls[0], self.runs / copy)
+        said = self.goes_on()
+        self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+        self.assertIn(f"  cleared, not counted {copy} A 101 {self.plan(self.fulls[0])}: a copy of the one in "
+                      f"{self.fulls[0]}, 4 of 4 bosses dead in 2400 s", said)
+        shutil.rmtree(self.runs / self.fulls[1])
+        (self.realm.logs / "worldserver-20261220_130100.out").unlink()
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
+    def test_the_owner_s_rule_names_no_time_so_only_the_runner_s_own_limit_counts(self):
+        """The judge's own, for its sets, is shorter: a clear above it is marked (PM, 2027-01-01)."""
+        judges, runners = self.rules.CLEAR_LIMIT_S, sets.HARD_CAP_S
+        mark = f"; over the judge's own limit of {judges} s, which is for sets"
+        for seconds, marked in ((judges, False), (judges + 1, True), (runners, True)):
+            with self.subTest(seconds=seconds):
+                self.first(lambda record: record.update(durationS=seconds))
+                said = self.goes_on()
+                self.assertIn("full runs on this build and these rows: 3 cleared, 0 lost", said)
+                self.assertRegex(said, f"(?m)^  cleared {self.fulls[0]} A 101 {self.plan(self.fulls[0])}: 4 of 4 "
+                                       f"bosses dead in {seconds} s, 0 deaths, level [0-9]+{mark if marked else ''}$")
+                self.assertEqual(said.count(mark), marked)
+        self.first(lambda record: record.update(durationS=runners + 1))
+        self.assertRegex(self.refused("full runs: 2 cleared"), f"lost_run: no signed line for {self.fulls[0]} .*"
+                         f"4 of 4 bosses dead in {runners + 1} s.*; over the runner's own limit of {runners} s")
+
+    def test_one_that_dungeon_clear_calls_no_success_is_no_clear_though_every_boss_is_dead(self):
+        """first.sh counts the same way, and both have to say the same (PM, 2027-01-01)."""
+        folder, line = f"20261220_150000-{self.key}-full-15aaaaaa", "the group died on the way out"
+        for word, by in (("wipe", "wipe"), (None, "nothing"), ("", "nothing"), (..., "nothing")):
+            with self.subTest(word=word):
+                run = self.run_of()
+                run.record["result"] = word
+                if word is ...:
+                    del run.record["result"]
+                self.full(folder, run, seed=104)
+                text = f"NO CLEAR, though every boss is dead: dungeon-clear calls it {by}; 4 of 4 bosses dead in 2400 s"
+                self.refused(f"lost_run: no signed line for {folder} tp-150000 .*lost: {text}")
+                self.approvals.append(f"lost_run {folder} tp-150000 {line}")
+                said = self.goes_on()
+                self.assertIn("full runs on this build and these rows: 3 cleared, 1 lost", said)
+                self.assertIn(f"  lost {folder} A 104 tp-150000: {text}", said)
+                self.approvals.pop()
+        shutil.rmtree(self.runs / self.fulls[1])
+        (self.realm.logs / "worldserver-20261220_130100.out").unlink()
+        self.approvals.append(f"lost_run {folder} tp-150000 {line}")
+        self.refused("full runs: 2 cleared")
 
     def test_a_clear_without_every_boss_is_not_proven(self):
         """`success` is dungeon-clear's word alone, and its roster doesn't say that a boss of it is missing."""
@@ -281,6 +332,13 @@ class Cases:
         self.approvals.append(f"failed_bar {folder} G6 the owner knows it")
         self.assertTrue(self.goes_on().startswith(f"THE NORMAL TESTS FAILED, {folder}. 1 check failed: G6"))
 
+    def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
+        """Also one in its stimuli or in a full run that it had cleared by then."""
+        for hour, folder in ((10.5, self.stim_folder), (13.5, self.fulls[1])):
+            dump = self.realm.dump(hour)
+            self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
+            dump.unlink()
+
     def test_only_its_own_restart_test_is_one(self):
         """One of another dungeon killed a world too, and that one needs its line like any."""
         other = self.runs / "20261220_180000-brc-restart"
@@ -289,6 +347,18 @@ class Cases:
         said = self.refused(f"a line lacks a folder <date>_<time>-{self.key}-restart beside the stimuli's")
         self.assertRegex(said, "crash: no signed line for worldserver-20261220_184100.out .*a world of "
                                "20261220_180000-brc-restart")
+
+    def test_its_own_trial_or_broken_off_restart_test_is_none(self):
+        """Its runner gives the folder one of these names. What it wrote down before doesn't count either."""
+        test = self.runs / f"20261220_180000-{self.key}-restart"
+        for what in ("trial", "broken-off"):
+            with self.subTest(what=what):
+                other = test.rename(test.with_name(f"20261220_180000-{self.key}-{what}"))
+                self.beside["restart"] = lambda: f"restart {other} {sha(other / 'restart.txt')}"
+                said = self.refused(f"a line lacks a folder <date>_<time>-{self.key}-restart beside the stimuli's")
+                self.assertRegex(said, "crash: no signed line for worldserver-20261220_184100.out .*a world of "
+                                       f"{other.name}")
+                other.rename(test)
 
     def test_what_the_restart_test_leaves_open_names_no_boss_of_blackrock(self):
         self.beside = {}
@@ -311,7 +381,8 @@ class Cases:
             self.assertIn(f"20261220_170000-{kind}", said)  # named, since nothing here read what was played there
             (self.runs / f"20261220_170000-{kind}").rmdir()
         for kind in (f"{self.key}-again-12345678", f"{self.key}-full", f"{self.key}-rounds-12345678", "x",
-                     f"{'sc' if self.key == 'tjs' else 'tjs'}-sets-12345678", "brc-restart-2nd"):
+                     f"{'sc' if self.key == 'tjs' else 'tjs'}-sets-12345678", "brc-restart-2nd",
+                     f"{self.key}-trial-2", "brc-broken-off-12345678"):
             with self.subTest(kind=kind):
                 (self.runs / f"20261220_170000-{kind}").mkdir()
                 self.refused(f"20261220_170000-{kind}: nobody here knows what is played in a folder of this kind")
@@ -381,6 +452,39 @@ class Cases:
             self.realm.strand(hour, run, source={k: v for k, v in self.source.items() if k not in (
                 "judge", "rows_sha256")})
         self.assertIn("live does NOT run this build yet: this release has to build it\n", self.goes_on())
+
+    def of_december(self, folder, void=False):
+        """A stimulus run in the form that those of December 2026 left on the disk: of another build, whose commit it
+        names, but neither its rows nor a judge, and with the notes of a guard that wrote no voids yet."""
+        said = json.loads((self.runs / self.stim_folder / "report.json").read_text(encoding="utf-8"))
+        said = {name: of for name, of in said.items() if name not in ("rows", "rows_unknown", "merges", "instances")}
+        said["source"] = {name: of for name, of in said["source"].items() if name not in ("judge", "rows_sha256")}
+        said["source"]["revisions"] = dict(said["source"]["revisions"], source=self.before)
+        (self.runs / folder).mkdir()
+        (self.runs / folder / "report.json").write_text(json.dumps(dict(said, ok=False)), encoding="utf-8")
+        (self.runs / folder / "guard-notes.json").write_text(json.dumps(dict(void=void, guard_lines=[])),
+                                                             encoding="utf-8")
+
+    def test_an_old_stimulus_run_that_names_another_build_is_passed_over(self):
+        """Whatever else is missing in it, and wherever it stands among those of the build."""
+        said = self.goes_on()
+        for folder in ("20261210_011513-{}-stim-41ab60e4", "20261220_113000-{}-stim-3e7f985c",
+                       "20261220_210000-{}-stim-edd9bdf5"):
+            self.of_december(folder.format(self.key))
+        self.assertEqual(self.goes_on(), said)
+
+    def test_what_the_guard_held_of_another_build_is_passed_over_too(self):
+        """The judge can't read the voids of such a run, and nobody can ever write them for it."""
+        said = self.goes_on()
+        self.of_december(f"20261210_011513-{self.key}-stim-41ab60e4", void=[dict(seed=17)])
+        self.assertEqual(self.goes_on(), said)
+
+    def test_what_it_held_of_this_build_refuses_if_nobody_can_read_it(self):
+        older = f"20261220_090000-{self.key}-stim-aaaaaaaa"
+        self.stim(older)
+        self.goes_on()
+        (self.runs / older / "guard-notes.json").write_text(json.dumps(dict(void=[dict(seed=17)])), encoding="utf-8")
+        self.refused(f"judge, voids of {older}: ")
 
     def test_another_dungeon_s_stimuli_are_none_of_its_own(self):
         self.dungeon = "sc" if self.key == "tjs" else "tjs"

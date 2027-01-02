@@ -44,7 +44,7 @@ import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from leeroy_mind.gputrain.__main__ import mind_link
-print(json.dumps(mind_link(Path(sys.argv[2]))("status", {}, timeout=10)["gpu"]["holders"]))
+print(json.dumps(mind_link(Path(sys.argv[2]))("status", None, timeout=10)["gpu"]["holders"]))
 """
 # What the mind still owes the owner, by medium: every message of the last day that was due by the rule of its own
 # health check and has no answer yet. An answer that came late is one, so all that came since is looked at, from a time
@@ -137,12 +137,19 @@ class Machine:
         if done.returncode:
             raise OSError(f"mysqldump ended with {done.returncode}")
 
-    def programs(self) -> list[tuple[str, str | None]]:
+    def _processes(self) -> list[tuple[int, str, str | None]]:
         lines = self._ask("the list of programs", "powershell", "-NoProfile", "-NonInteractive", "-Command",
                           PROGRAMS).splitlines()
         if len(lines) < 2 or lines[-1] != "end":
             raise ValueError("the list of programs was cut off")
-        return [(name, path or None) for _pid, name, path in (line.split("\t") for line in lines[:-1])]
+        return [(int(pid), name, path or None) for pid, name, path in (line.split("\t") for line in lines[:-1])]
+
+    def programs(self) -> list[tuple[str, str | None]]:
+        return [(name, path) for _pid, name, path in self._processes()]
+
+    def file_of(self, pid: int | None) -> str | None:
+        """The program file that this process runs. None if it is hidden or gone."""
+        return next((path for its, _name, path in self._processes() if its == pid), None)
 
     def began(self, pid: int) -> float | None:
         """When the program with this number began, or None if there is none. Windows soon gives a number to another."""

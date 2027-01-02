@@ -21,10 +21,8 @@ bond memories from live recall as well as stopping the writer and invitations.
 Moods appear when the live awareness card is enabled with `[talk] aware = true`.
 
 Implemented activity: **meet at a whitelisted inn and sit**, followed by one gentle private
-line through the ordinary talk pipeline and its pacing. Fishing is a later activity task:
-native already has `bot_do` "go fishing" through GuildFishing and two whitelisted fishing
-places, but this feature does not orchestrate a fishing visit. Duelling, scenic mounted
-routes and dungeon runs also remain future activities.
+line through the ordinary talk pipeline and its pacing. It is the only one this feature offers;
+fishing and other places are for when he asks her ([his invitations](../invites/README.md)).
 
 Invitations name an inn in his current zone, at least ten minutes after his login (longer
 with quieter forward/romance dials). They use ordinary unprompted-whisper gates: login quiet,
@@ -47,5 +45,4 @@ lease and releases it on expiry, disconnect, context/body change, or exact-token
 Restarts
 never repeat an invitation, move or emote. Unknown dispatched moves retain their existing
 Realm journal holds until native proof or the normal operator release workflow; closing an
-invitation does not release an uncertain native operation. No live data or settings change
-when this feature is installed with its switch off.
+invitation does not release an uncertain native operation.

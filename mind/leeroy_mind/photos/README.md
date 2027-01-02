@@ -1,38 +1,30 @@
 # Photos in the guild's Discord
 
-The owner can attach a photo to a post in the local guild server (a channel or a DM), and the
-members who answer look at it first.
+Photos go both ways. The owner attaches one to a post in the local guild server (a channel or a DM),
+and the members who answer look at it first. Members send their own: with an opener, when he asks for
+one, or of their own accord.
 
 ## Switches
 
-`[photos]` in `mind.toml`; all switches default true, and an invalid table means off.
+`[photos]` in `mind.toml`. All are on by default; an invalid table turns all of them off. Restart
+the mind after a change, and for `enabled` the console too.
 
-- `enabled = true` allows owner uploads. Restart both the mind and the console after
-  changing it.
-- `send = true` lets members attach their retained, screened photos to their Discord messages.
-  It requires `[selfies] enabled = true`, `[selfies] snaps = true`, and `[server] enabled = true`.
-  A missing prerequisite logs `photos_send_needs key=...` once at startup and leaves delivery off.
-  It is independent of owner uploads: `enabled` may remain false with `send` true.
-- `requests = true` lets a member make a new selfie when the owner asks in Discord.
-  It requires `send` and all its prerequisites. Restart the mind after changing it.
-  With requests off, no request recognizer, queue, or GPU borrow gate is attached.
-- `request_priority = true` (with `requests`) lets explicit photo requests render while
-  the owner is in WoW and skips the offline grace for queued requests. It interrupts a
-  background night, booth or bulk render and waits for its worker to stop before loading
-  the requested-image worker. Restart the mind after changing it. `false` keeps
-  the offline-only policy. Remove the key before rolling back to older code, which
-  treats an unknown `[photos]` key as an invalid table.
-  Ops lists it as **Priority selfie requests while playing**.
-  It also makes requests on demand (owner, 2026-11-25: "i could dm a bot, request a selfie, and
-  they do so immediately"; see "On demand" below).
-- `unsolicited = true` (with `requests`) lets a highly romantic member DM him a fresh selfie of
-  her own accord while the GPU is idle (below, "Unsolicited selfies"). Default true; restart the
-  mind after changing it. Without `requests` it logs `photos_unsolicited_needs` and stays off.
-  Older code reads the key as an invalid table, so remove it before rolling back.
-- `scene_from_words = true` (with `requests`) reads his words into the requested photo's scene
-  (below, "His words as her scene"). Read at mind start; off keeps today's enum path byte for
-  byte. Older code reads the key as an invalid table and turns all of `[photos]` off, so remove
-  it before rolling back.
+| Key | What it does |
+| --- | --- |
+| `enabled` | he can upload photos |
+| `send` | members attach their retained, screened photos to Discord messages |
+| `requests` | a member makes a new photo when he asks for one in Discord |
+| `request_priority` | with `requests`: renders on demand, also while he is in WoW, and ahead of a night, booth or bulk render ([On demand](#on-demand-request_priority)). Off: only while he is offline |
+| `scene_from_words` | with `requests`: reads his words into the photo's scene ([His words as her scene](#his-words-as-her-scene-scene_from_words)). Off: a choice from the fixed lists |
+| `unsolicited` | with `requests`: a very romantic member sends him a fresh selfie while the GPU is idle ([Unsolicited selfies](#unsolicited-selfies-unsolicited)) |
+
+`send` needs `[selfies] enabled`, `[selfies] snaps` and `[server] enabled`; `requests` needs `send`.
+What is missing is logged once at startup (`photos_send_needs key=`, `photos_unsolicited_needs`) and
+the switch then does nothing. Uploads don't depend on `send`. With `requests` off, no request
+recognizer, queue or GPU borrow gate is attached.
+
+**Rollback.** Older code that doesn't know one of these keys takes the whole table as invalid and
+turns all photos off: remove the newer keys before rolling back.
 
 ## Requested photos
 
