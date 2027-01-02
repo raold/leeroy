@@ -20,7 +20,8 @@ The other `[realm]` keys are `trial_rank`, `his_birthday` and `guild_anniversary
 ## Optional custom text exclusions
 
 `mind-data/realm/blocklist.txt` contains custom words or phrases excluded from Realm speech.
-A readable empty or comment-only file means no custom exclusions. The built-in real-name,
+A readable empty or comment-only file means no custom exclusions (a mind from before this rule
+holds Realm speech while the file is empty, which matters after a rollback). The built-in real-name,
 guild-name, group-insult, departure, flirting, output-quality and length checks still apply.
 Missing or unreadable files and a missing cached guild name still hold Realm speech and fail
 the `realm-screen` health check. Entries match whole words or phrases, ignoring case; lines

@@ -17,8 +17,7 @@ it cannot edit a persona, adjudicate a contradiction or send a line.
   Fake and judged modes are labelled. These are candidate flags, not accuracy
   measurements. Older-than-seven-day reports are marked stale. No report excerpts,
   private messages, file paths or embedding model names reach the page.
-- **Guards:** the panel gives no counts. A sent line keeps its guard verdict, but a dropped line or a
-  reaction leaves none, so the page has no full count to show and says so.
+- **Guards:** the panel gives no counts, and says so.
 
 Wall/table badges contain counts only. The claim badge counts **potential** open
 conflicts: live rows of the same kind and normalized subject with opposite
