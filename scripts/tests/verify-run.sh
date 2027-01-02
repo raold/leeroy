@@ -346,6 +346,12 @@ run --only patches main; expect 0
 has 'ok   patches: 1 series entry the live checkouts lack apply in a rehearsal clone; pin guard OK'
 [ "$(g "$pb" rev-parse HEAD)" = "$pb_head" ] && [ -z "$(g "$pb" status --porcelain)" ] || fail "the live checkout changed"; ok
 leftovers
+# A live checkout that lacks the guard itself is judged by what the series makes of it.
+g "$pb" checkout --quiet -b unguarded HEAD~1
+run --only patches main; expect 0
+has 'ok   patches: 2 series entries the live checkouts lack apply in a rehearsal clone; pin guard OK'
+g "$pb" checkout --quiet master
+leftovers
 # Upstream mode applies the whole series to a fresh clone, as the nightly patches workflow does.
 VERIFY_UPSTREAM_PLAYERBOTS="$scratch/upstream-playerbots.git" run --ci --only patches main; expect 0
 has 'ok   patches: mod-playerbots: 2 patch(es) apply to upstream master; pin guard OK'
