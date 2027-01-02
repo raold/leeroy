@@ -10,7 +10,7 @@ One rule stands above the rest: **every message of his gets a reply that adds so
 
 `[talk]` in `mind.toml`, read at mind start and at each of his logins; `think_private` and `think_budget` at
 mind start only. Boolean keys are on by default unless the row says otherwise; a value that is no boolean turns that
-key off, logged once. Ops shows them.
+key off. Ops shows them.
 
 | Key | What it does |
 | --- | --- |
@@ -126,7 +126,7 @@ Code: `owed.py`; its docstring is the full rule. There is no switch.
 - **His talk first.** A whisper or opener that starts a conversation with him
   (`TurnMeta.initiates`) waits once, up to 2 min, while answers to him are on their way, and is
   dropped `his_talk` only when he spoke after it was planned (`TurnMeta.planned_at`) and an
-  answer to him is still in flight. After-kill and loot whispers (`KEEP_WHISPERS`) are never
+  answer to him is still in flight. After-kill and evening whispers (`KEEP_WHISPERS`) are never
   dropped for this.
 - **Several answers to him at once** (`owed.answers_in_flight`). An owed answer's deadline is its base (90 s
   game, 300 s Discord) times the answers to him in flight (the turn
@@ -252,11 +252,11 @@ With `[talk] situation` a prompt describes where she is instead of listing rules
 What she wants from a turn. There is one want enum and one block
 for every channel, never a second.
 
-- **One enum**: `intent.Intent`, twelve codes (vent, share,
-  ask, tease, flirt, reassure_seek, gossip, deflect, small_talk, react, boundary, logistics),
+- **One enum**: `intent.Intent`, thirteen codes (vent, share,
+  ask, tease, flirt, reassure_seek, gossip, deflect, small_talk, react, boundary, logistics, disagree),
   with the words "You want to:" reads (`WANT_WORDS`; `{who}`
   is the addressee: his called name on his turns, the member's name on a member's, "everyone" on
-  an opener). `beat.WANTS` is built from it (keyed by code, `{human}`) and `beat.wants_for` lists
+  an opener). `beat.WANTS` is built from it (keyed by code, `{human}`), without `disagree`, and `beat.wants_for` lists
   its codes.
 - **One block**: `beat.render(read=, lands=, want=, who=, topic=, use=)`, a line for each field
   given, in this order: "You read it as", "It lands", "You want to" (`want_words`: the words,
@@ -280,9 +280,13 @@ for every channel, never a second.
   | his greeting | 1 2 .5 1 1 .3 .3 .2 3 2 0 .5 |
   | his remark | 1 2 1 2 1 .3 .5 .5 1 3 .3 .5 |
   | his flirt | .3 1 .5 2 4 1 0 1 .5 1 .5 0 |
-  | continue | 1 1.5 1 2 0 0 1 .5 1 3 .3 .5 |
+  | continue | 1 1.5 1 2 0 0 1 .5 1 3 .3 .5, disagree 1.2 |
   | open | 1.5 3 1.5 0 0 0 1 0 1 0 0 0 |
   | whisper, flirt (hers to him) | 1 2 1 1.5 4 1 0 0 1 0 0 0 |
+
+  `disagree` (she pushes back) is 0 in every other row: it is for members among themselves. It takes
+  x(1 + max(0, 6 - agreeableness) / 5), and is 0 toward him, on his bad news, in a group DM and under his
+  whisper overlay.
 
   Multipliers: flirt only from a woman, to him, with an attitude (fond 0.3, drawn 0.7, lust 1), times her forward dial
   (`IntentContext.forward`, from `romance.forward`: 0-2, 1 when unset; at 0 she draws no flirt), never toward a
@@ -428,8 +432,10 @@ caller's seeded `rng`; the pipeline draws it with `[talk] shape` on (below, "In 
   x0.5, short x1.5; half: paragraph x0.6), her typing (bursts x(0.5 + split_rate); a longest
   line of 6 words or fewer makes a word or two x1.5). A Discord burst needs `[talk] realism`; a
   reaction in game is a word or two; a paragraph needs Discord length (its setting above 0).
-- **Forced**: a game or whisper answer 120 s or more after his line (`LATE_SHAPE_S`) is LATE
-  ("You're only now seeing this (you were at work): ..."). A DM with `dm_mirror` 0 is
+- **Forced**: a game or whisper answer 10 minutes or more after his line (`LATE_SHAPE_S`), or a DM answer
+  that waited for her own time (`owntime.LATE_OWN_S` or more), is LATE ("You're only now seeing this (you were at work): ..."), unless she wrote in that
+  conversation in the last 30 minutes (`PRESENT_S`). An answer that waited until she was back from a step-away
+  is always LATE. A DM with `dm_mirror` 0 is
   a paragraph of up to `dm_words` in `DISCORD_DM`'s words. The explicit whisper band
   (`two_lines`) keeps at least two lines: its short line, question and late reply are sized as a
   burst (twice her line's words over 2 lines), late or not.
@@ -441,15 +447,16 @@ caller's seeded `rng`; the pipeline draws it with `[talk] shape` on (below, "In 
   the game. Left on read and a reaction write nothing.
 - **DM mirroring** (`dm_words_for`, `[talk] dm_mirror` 0-10, default 5; also the world dial "DM length follows yours"). With
   `m = dm_mirror / 10`:
-  - `mirrored` = his words x U(0.7, 1.8), within [max(3, her shortest line), `dm_words`];
-  - `habit` = her longest line x U(1, 3), within [3, `dm_words`];
-  - `target = mirrored^0.75 * habit^0.25`: his length leads, her habit (her game line, so only a
-    tempering term) pulls toward about 16 words;
-  - `words = dm_words^(1 - m) * target^m * lognormal(0, 0.35 m)`: the dial pulls from the
-    owner's cap toward the target (10 follows it alone) and spreads it;
-  - when he wrote 40 words or more, the full cap a quarter of the time; always 3 to `dm_words`.
+  - `his` = his words x lognormal(-0.1, 0.4), so on the median a little under his; a line that asks her
+    something counts as 12 words at least;
+  - `hers` = a draw within her line length (her voice sheet's, else her typing's) x 1.5;
+  - `words = his^e * hers^(1 - e)` with `e = 0.6 m`: even at 10 her habit keeps a share of 0.4;
+  - when he wrote 40 words or more, one time in ten half to all of his length instead;
+  - his short lines cap her: about 12 words for up to 5 of his (25 when it asks something), about 25 for 6-12;
+  - always 3 to `dm_words`.
 
-  At 5, three words of his get about 33 back, 28 about 74, 120 about 141. At 10: 5, 28 and 99. With `dm_mirror` 0 (or
+  For a member whose lines run 3 to 8 words, 3, 28 and 120 words of his get about 6, 11 and 18 back at 5, and
+  4, 16 and 39 at 10 (medians, nothing asked). With `dm_mirror` 0 (or
   `dm_words` 0) there is no draw: a DM is as long as `dm_words` allows.
 - **Shape lines** (`shape_line`, `shape_template` its unfilled words): the one length line the shape puts in the
   prompt ("" for left on read and a reaction). A Discord shape says its medium first ("This is Discord chat, not the
@@ -570,8 +577,8 @@ more about the game. With it off, a game line that is too long is asked for agai
   where in a line the answer is.
   - It goes out as written when its whole clauses fit the game lines of her turn.
   - Otherwise the model is asked once more, with her own draft: the same thing, shorter, with the answer in it.
-  - Still too long and owed to him: its clauses go out on up to three lines (`OWED_LINES`). Only what doesn't fit there is
-    left off, from the end.
+  - Still too long and owed to him: its clauses go out on up to three lines (`OWED_LINES`). What doesn't fit there is
+    left off from the beginning: her last sentences stay (`length.tail_lines`).
   - In a whisper to him, a kept answer more than twice her turn's words is asked for once more at her usual length. If that
     retry fails, the first draft goes out whole.
 - **A line that asks nothing** keeps her leading whole clauses, as many as fit: never under 3 words, never ending on a
@@ -910,7 +917,7 @@ its whole name, commas included); with none left she is told to say she is not s
 make up an item, a proc or a number.
 
 **Smaller.** Her attendance counts ("5 benched") show on her awareness card only where the last
-lines are about raids, rosters or the bench. A game burst the model wrote as two lines keeps its
+lines are about raids, rosters or the bench. With `coherence_length` on, a game burst the model wrote as two lines keeps its
 own line break (`_style`: each line laid out on its own, where one repacked text ran its clauses
 together and dropped the rest). Her brb and back lines take no typing slips, no typos and no
 emoticon; every other template line is typed as before. An answer sent within 60 s of his line
@@ -1051,7 +1058,7 @@ With `[talk] wow_topic`:
 
 - **While he raids** (`WorldView.human_raiding`: in a raid group, or his map or zone is a raid
   instance's) a flirt is never typed on a public channel: her flirt chance, when it lands, asks
-  the whisper planner for a whisper of hers (`WhisperPlanner.take`: her 10 minutes, the hour's 8,
+  the whisper planner for a whisper of hers (`WhisperPlanner.take`: her 40 minutes, the hour's 2,
   2 minutes apart, never at `whispers_per_hour` 0; `_may_whisper`'s holds; not while she is in a
   whisper with him) and queues
   `whisper:raid_flirt` ("You're in his raid and you'd rather say this where only he can read
