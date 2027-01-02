@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 2 Jan 2027 05:54:18 -0500
+Date: Sat, 2 Jan 2027 05:55:55 -0500
 Subject: [PATCH] Go for the encounter's foes while the group holds beside them
 
 The Lorewalker's trial wakes two foes beside the group. They look for a target
@@ -8,10 +8,10 @@ only when somebody moves, and the group holds its spot, so both sides waited
 until the run ended. A garrison step can now name its encounter's foes, and the
 leader goes for the nearest that can be attacked while nobody fights.
 ---
- .../Data/DungeonEventRegistry.cpp             | 10 +++
- .../DungeonClear/Data/DungeonEventRegistry.h  | 31 +++++++
- t/TestTempleOfTheJadeSerpentEvents.cpp        | 89 +++++++++++++++++++
- 3 files changed, 130 insertions(+)
+ .../Data/DungeonEventRegistry.cpp             |  10 ++
+ .../DungeonClear/Data/DungeonEventRegistry.h  |  31 +++++
+ t/TestTempleOfTheJadeSerpentEvents.cpp        | 108 ++++++++++++++++++
+ 3 files changed, 149 insertions(+)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
 index 4f8f1433..7e6ad5b2 100644
@@ -91,10 +91,18 @@ index 2d43f761..693b4719 100644
                          float x = 0.0f, float y = 0.0f, float z = 0.0f);
      // Skip the LAST-added UseGO's click when the map's InstanceScript already
 diff --git a/t/TestTempleOfTheJadeSerpentEvents.cpp b/t/TestTempleOfTheJadeSerpentEvents.cpp
-index 00539a9f..8e8bf8d8 100644
+index 00539a9f..d9be01a8 100644
 --- a/t/TestTempleOfTheJadeSerpentEvents.cpp
 +++ b/t/TestTempleOfTheJadeSerpentEvents.cpp
-@@ -374,6 +374,95 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
+@@ -15,6 +15,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "SourceText.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
+ #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
+ #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
+@@ -374,6 +375,113 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
          EXPECT_LE(Dist3d(hold.x, hold.y, hold.z, p.x, p.y, p.z) + 2.0f, hold.radius) << p.x << ", " << p.y;
  }
  
@@ -149,7 +157,7 @@ index 00539a9f..8e8bf8d8 100644
 +        << "Zao is the group's friend until he turns";
 +}
 +
-+// Somebody of the group fights already, a person who leads it for one: the fight is theirs, and nothing else is started.
++// Somebody of the group fights already, a person who leads it for one: the fight is theirs, and nothing else starts.
 +TEST(TempleOfTheJadeSerpentEvents, NothingIsStartedBesideAFight)
 +{
 +    EventStep const hold = StoryHold();
@@ -160,7 +168,8 @@ index 00539a9f..8e8bf8d8 100644
 +TEST(TempleOfTheJadeSerpentEvents, OnlyTheStorysOwnFoesAreAttacked)
 +{
 +    EventStep const hold = StoryHold();
-+    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { LOREWALKER, true, 5.0f }, { SCROLL, true, 6.0f } }), -1);
++    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { LOREWALKER, true, 5.0f }, { SCROLL, true, 6.0f } }),
++              -1);
 +    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { PERIL, true, 24.3f } }), 1);
 +}
 +
@@ -185,6 +194,23 @@ index 00539a9f..8e8bf8d8 100644
 +    EventStep hold;
 +    hold.kind = EventStepKind::MoveTo;
 +    EXPECT_EQ(PickHoldFoe(hold, false, { { STRIFE, true, 5.0f }, { 0, true, 1.0f } }), -1);
++}
++
++// The live side, which no pure test sees: the rest comes before the foes, a foe counts as attackable only by the core's
++// own word, anybody of the party who fights keeps the leader still, and a foe beside him is in the fight without having
++// noticed him.
++TEST(TempleOfTheJadeSerpentEvents, TheLeaderGoesForTheHoldsFoes)
++{
++    std::string const source = SourceText::Of("Action/DcEngageActions.cpp");
++    std::string const arrive = SourceText::From(source, "bool const garrisoned =");
++    EXPECT_TRUE(SourceText::InOrder(arrive, "if (garrisoned) { switch (EventRestDecision())", "HoldForPackLeash(*ev)"));
++    EXPECT_TRUE(SourceText::InOrder(SourceText::From(arrive, "HoldForPackLeash(*ev)"), "HoldFoeToEngage(bot, step)",
++                                    "step.kind == EventStepKind::KillCreature && step.engage"));
++    EXPECT_TRUE(SourceText::InOrder(SourceText::From(source, "if (Creature* foe = HoldFoeToEngage(bot, step))"),
++                                    "foe->EngageWithTarget(bot);", "return EngageDirect(foe);"));
++    std::string const pick = SourceText::Between(source, "Creature* HoldFoeToEngage(", "PickHoldFoe(");
++    EXPECT_TRUE(SourceText::Has(pick, "member->IsInMap(bot) && member->IsAlive() && member->IsInCombat()"));
++    EXPECT_TRUE(SourceText::Has(pick, "bot->IsValidAttackTarget(creature)"));
 +}
 +
  // Liu comes at the courtyard's seventeenth death, three Minions and fourteen lesser sha: the event kills them all from
