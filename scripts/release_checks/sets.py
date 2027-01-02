@@ -408,6 +408,32 @@ def _deciding(report: dict | None, folder: Path, key: str, said: dict) -> list[s
     return bad
 
 
+def _had(folder: Path, records: dict[str, dict]) -> tuple[int, bool, str]:
+    """How many worlds a run that keeps no state had, whether it may have had one more, and until when they began: a
+    later one is somebody else's. Its report names the logs that it kept. A runner that was stopped before that leaves
+    only the logs themselves, and it keeps each when its world has ended. So it had one more, unless it was stopped
+    between two, where it may wait for hours."""
+    report, logs = records.get("report.json"), [*folder.glob("*/Server.log")]
+    native = (report or records.get("progress.json") or {}).get("native_logs") or {}
+    if strange := [name for name, of in native.items()
+                   if not (isinstance(of, dict) or name.endswith(".log") and isinstance(of, str))]:
+        raise ValueError(f"nobody knows which logs its report means by {', '.join(strange)}")
+    named = sum("Server.log" in of if isinstance(of, dict) else name == "Server.log" for name, of in native.items())
+    last = folder / ("progress.json" if report is None else "report.json")
+    return (max(named, len(logs)), report is None and any(folder.iterdir()),
+            worlds.stamp(last.stat().st_mtime) if last.is_file() else "9")
+
+
+def _one_more(folder: Path, there: int, count: int, perhaps: bool) -> Needs:
+    """Whether a run had one more world than outputs are there, nobody can tell, so it needs a line even where a lost
+    output refuses for good. One that is missing for a log is asked already."""
+    if not perhaps or there != count:
+        return {}
+    return {("crash", folder.name, "none"): Need(
+        f"nobody knows whether {folder.name} had one world more than the {there} whose outputs are there, since its "
+        "runner was stopped before it wrote a report", reason="what became of it")}
+
+
 def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str, realm: Path, said: dict,
              later: str = AFTER_BEGUN) -> tuple[list[worlds.World], Found]:
     """Every stimulus run of the build and how its worlds ended, and the worlds of the one that the passes rest on."""
@@ -428,22 +454,22 @@ def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str
             path = folder / "report.json"
             passed = "passed" if report.get("ok") is True else "did not pass"
             found.rests.append(f"stimuli {folder.name} {files.sha(path)} {which}{passed}")
-            written = f"{datetime.fromtimestamp(path.stat().st_mtime):{worlds.STAMP}}"
         else:
             found.rests.append(f"stimuli {folder.name} none {which}without a report")
-            written = "9"
         if (cleared := records.get("cleared.json")) is not None:
             found.rests.append(f"cleared {folder.name}: {_text(cleared.get('reason'))} ({_text(cleared.get('by'))})")
         try:
             sessions = (report or progress or {}).get("native_logs") or {}
             its = worlds.of(files, folder, _realm(report or progress, realm))
-            mine = [world for world in its if world.began <= written]
+            count, perhaps, until = _had(folder, records)
+            mine = [world for world in its if world.began <= until]
             logs, gone = _logs(files, folder, sessions, decides)
         except UNREAD as error:
             found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
             continue
         # A boot that was refused is a session too, and it kept no log of a world.
-        count = len(sessions) if decides else max(sum("Server.log" in its for its in sessions.values()), len(logs))
+        count = len(sessions) if decides else count
+        found.needs.update(_one_more(folder, len(mine), count, perhaps))
         if len(mine) < count or decides and not count:
             found.bad.append(f"{folder.name}: {len(mine)} outputs of its worlds for {count} sessions")
         watched += mine if decides else []

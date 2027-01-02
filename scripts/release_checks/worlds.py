@@ -86,15 +86,21 @@ def later(folder: Path, began: str) -> bool:
     return any(name[1] > began for path in folder.glob("worldserver-*.out") if (name := OUTPUT.fullmatch(path.name)))
 
 
+def outputs(folder: Path) -> dict[Path, str]:
+    """The output of every world of this realm, in their order, each with when it began."""
+    found = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
+    if strange := [path.name for path, name in found.items() if name is None]:
+        raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")
+    return {path: name[1] for path, name in found.items()}
+
+
 def among(files: Files, folder: Path, spans: list[tuple[str, str]]) -> list[World]:
     """Every world of this realm that began in these times, whoever started it."""
-    outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
-    if strange := [path.name for path, name in outputs.items() if name is None]:
-        raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")
-    newest = max((name[1] for name in outputs.values()), default="")
-    return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name,
-                  newest=name[1] == newest)
-            for path, name in outputs.items() if any(start <= name[1] < end for start, end in spans)]
+    every = outputs(folder)
+    newest = max(every.values(), default="")
+    return [_read(files, path, path.name, began=began, last=path.stat().st_mtime, realm=folder.parent.name,
+                  newest=began == newest)
+            for path, began in every.items() if any(start <= began < end for start, end in spans)]
 
 
 def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
