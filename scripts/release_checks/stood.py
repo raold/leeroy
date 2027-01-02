@@ -203,7 +203,7 @@ def _by_report(files: Files, folder: Path, records: dict[str, dict], its: list[w
                shown: bool) -> tuple[list[str], Needs]:
     """What stands against the worlds of a run that keeps no state, and what those need: stimuli name the logs that they
     kept of each in their report, and a restart test lists each output (PM, 2027-01-02)."""
-    report = records.get("report.json") or records.get("progress.json") or {}
+    report = records.get("report.json") or {}
     native, listed = report.get("native_logs") or {}, report.get("worlds")
     count, perhaps, until = sets._had(folder, records)
     sessions = {name: of for name, of in native.items() if isinstance(of, dict)}  # an older kind names one world's here

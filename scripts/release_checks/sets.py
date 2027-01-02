@@ -414,7 +414,7 @@ def _had(folder: Path, records: dict[str, dict]) -> tuple[int, bool, str]:
     leaves its progress.json, which names none, and the logs themselves, and it keeps each when its world has ended. So
     it had one more, unless it was stopped between two, where it may wait for hours."""
     report, logs = records.get("report.json"), [*folder.glob("*/Server.log")]
-    native = (report or records.get("progress.json") or {}).get("native_logs") or {}
+    native = (report or {}).get("native_logs") or {}
     if strange := [name for name, of in native.items()
                    if not (isinstance(of, dict) or name.endswith(".log") and isinstance(of, str))]:
         raise ValueError(f"nobody knows which logs its report means by {', '.join(strange)}")
