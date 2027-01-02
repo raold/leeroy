@@ -616,6 +616,7 @@ class RestartTest(BesideCase):
                 (text + text, "it lacks one kill, not 2$"),
                 (text[:text.index("2026-12-20 19:38:27")], "it lacks the end of w5$"),
                 (text[:text.index("2026-12-20 19:22:00")], "it lacks the start of worldserver-20261220_192100.out$"),
+                (text.replace(f"w3: up, {self.KILLED}", "w3: up"), "names, not of w3; the start of " + self.KILLED),
                 (text.replace("19:38:27 w5 +1040 s: server shutdown 30", "19:38:27 w5 +1040 s: on its way"),
                  "it lacks the end of w5$")):
             with self.subTest(why=why):
@@ -646,7 +647,8 @@ class RestartTest(BesideCase):
         lost = "when w1 was gone after `server shutdown 30`"
         for old, said, why in (
                 (order, early + order, lost), (order, early + off.replace(" w1 ", " w2 ") + order, lost),
-                (order, order + up, f"{lost}; the end of w1b"), (order, order + kill, f"{lost}; one kill, not 2"),
+                (order, order + up, f"{lost}; the end of w1b"),
+                (order, order + kill, f"{lost}; one kill, not 2; a kill of .* R3 line names, not of w1"),
                 (text[text.index(gone):], "", f"{lost}; one kill, not 0; .*"), (order, order + off, "the end of w1")):
             with self.subTest(why=why, said=said):
                 steps.write_text(text.replace(old, said), encoding="utf-8")
