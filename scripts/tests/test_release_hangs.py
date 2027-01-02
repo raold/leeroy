@@ -314,7 +314,7 @@ class BehindTest(HangCase):
     def test_a_hold_that_ended_in_the_tick_s_last_second_is_none_of_the_time_after_it(self):
         """The log names only the second, so the tick seems to be over half a second before its hold."""
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"), ("12:21:00", "suspend"), ("12:33:12.5", "resume"))
-        self.realm.tick("12:40:00", 2000)
+        self.realm.tick("12:48:00", 2000)  # the two minutes would begin here, if the whole hold counted
         self.realm.tick("12:33:12", 780_000)
         self.refused(f"12:33:12 780000ms .*{re.escape(self.BACK)}yes")
 
