@@ -881,6 +881,14 @@ class EvidenceTest(SimpleCase):
                 self.refused("a line lacks a folder <date>_<time>-brc-restart beside the stimuli's")
                 other.rename(test)
 
+    def test_what_the_guard_held_of_another_build_is_not_asked_either(self):
+        """Nobody can read the voids of a run with only an older guard's notes of one, or ever write them for it."""
+        before = self.goes_on()
+        old = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        folder = self.stim("20261210_011513-brc-stim-41ab60e4", source=old).parent
+        (folder / "guard-notes.json").write_text(json.dumps(dict(void=[dict(seed=17)])), encoding="utf-8")
+        self.assertEqual(self.goes_on(), before)
+
     def test_another_build_s_world_is_not_asked(self):
         other = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40))
         self.sessions("20261219_150000-brc-control-77777777", ends=(CRASHED,), source=other)
