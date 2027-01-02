@@ -28,7 +28,7 @@ sys.path.insert(0, str(SCRIPTS))
 from release_checks import boot, gate, machine as machines, maps, proof, running, tables  # noqa: E402
 from release_checks.approvals import Refused  # noqa: E402
 from release_checks.parts import Parts  # noqa: E402
-from release_checks.steps import Dead, FAILURES, Notes, Step, back, go  # noqa: E402
+from release_checks.steps import Dead, FAILURES, Step, back, go  # noqa: E402
 
 if "ac_release_judged" not in sys.modules:
     spec = importlib.util.spec_from_file_location("ac_release_judged", SCRIPTS / "ac-release-judged.py")
@@ -44,6 +44,8 @@ DOWN = ("client", "machine", "locks")  # the gate's signs that count while no se
 
 class Release(judged.Release):
     """The steps of a release without a build."""
+    AT = "rows at"
+
     def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
         super().__init__(machine, out, args, wait)
         self.installers, self.live = subprocess.run, machine.binaries / "Data"
@@ -183,18 +185,6 @@ class Release(judged.Release):
             f"{name} ({how}{', and this release changes that table' * (name in mine)})" for name, how in other.items())
             if other else "  live's world is as in the dump from before")
 
-    def newest(self) -> None:
-        """Two releases write the same line of a config and the same ledger, so the newest goes out first."""
-        if not self.notes.holds("rows at"):
-            return
-        for path in sorted((self.machine.data / "snapshots").glob("*/phases.json")):
-            other = Notes(path)
-            if (path.parent.resolve() != self.out.resolve() and other.holds("rows at")
-                    and other.steps().get("rows") in ("begun", "done")
-                    and other.kept("rows at") > self.notes.kept("rows at")):
-                raise Refused([f"{path.parent.name} came later and stands",
-                               f"first take that release back: {other.kept('way back')}"])
-
     def start(self) -> None:
         self.notes.keep("since", self.machine.now())
         code, _ = self._live("ac-server.sh", "start")
@@ -278,8 +268,7 @@ def _run(command: str, release: Release) -> None:
     if command == "back":
         release.alone()
         release.newest()
-        if release.notes.steps().get("configs") in ("begun", "done"):
-            config.ready(release.root, release.out, back=True)
+        release.config_fits()
         now = release.machine.servers()
         if found := (gate.look(release.machine, mind_down=not now["mind"]) if any(now.values()) else
                      gate.look(release.machine, mind_down=True, only=DOWN)):

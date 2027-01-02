@@ -87,6 +87,8 @@ def _ended(code: int, said: str) -> str:
 
 class Release:
     """The steps of one release. `machine` is this one, `out` the folder for everything that it notes and keeps."""
+    AT = "since"  # the note of when it changed what runs
+
     def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
         self.machine, self.out, self.args, self.wait = machine, Path(out), args, wait
         self.root, self.notes, self.log = machine.root, Notes(self.out / "phases.json"), self.out / "release.log"
@@ -121,6 +123,24 @@ class Release:
         if began is not None and began <= since:  # a later one only got its number
             raise Refused([f"{what} (pid {pid}), which an earlier run began, still runs: take it back once it has "
                            "ended. Wait for it. Ending that program alone doesn't end the script."])
+
+    def newest(self) -> None:
+        """A later release of rows goes out first: it wrote the same line of a config and the same ledger, and its rows
+        name scripts that the server from before this release may not have."""
+        if not self.notes.holds(self.AT):
+            return
+        for path in sorted((self.machine.data / "snapshots").glob("*/phases.json")):
+            other = Notes(path)
+            if (path.parent.resolve() != self.out.resolve() and other.holds("rows at")
+                    and other.steps().get("rows") in ("begun", "done")
+                    and other.kept("rows at") > self.notes.kept(self.AT)):
+                raise Refused([f"{path.parent.name} came later and stands",
+                               f"first take that release back: {other.kept('way back')}"])
+
+    def config_fits(self) -> None:
+        """Asked while the servers still run: a config that somebody edited since would hold up the way back later."""
+        if self.notes.steps().get("configs") in ("begun", "done"):
+            config.ready(self.root, self.out, back=True)
 
     def _script(self, name: str, *args, log: Path | None = None, **more) -> str:
         code, said = self._live(name, *args, log=log, **more)
@@ -623,6 +643,8 @@ def _run(command: str, release: Release) -> None:
         return release.after()
     if command == "back":
         release.alone()
+        release.newest()
+        release.config_fits()
         now = release.machine.servers()
         if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
             raise Refused([*(f"gate: {why}" for why in found), *release.locked()])
