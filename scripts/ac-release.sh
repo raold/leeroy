@@ -3,7 +3,7 @@
 # Usage: ac-release.sh [--native [--build]] [--allow-scripts] [--allow-raid ID]... [--edits FOLDER] [--dry-run] COMMIT...
 # --build builds although no commit and no module patch is missing: a judged release's native folders
 # are on the branch before this runs. Without it such a run ends early and changes nothing.
-# --edits: the folder of `ac-release-edits.py aside`; refuses another release than the one its edits were merged onto.
+# --edits: the folder of `ac-release-edits.py aside`; refuses a release that its edits couldn't come home to.
 # AC_ROOT/LEEROY_MIND_DATA select the installation; AC_RELEASE_PYTHON and
 # AC_RELEASE_MYSQL select executables (also used by the isolated self-test).
 # Bash reads scripts incrementally. A release may replace this very file: run an
@@ -128,6 +128,10 @@ rollback_note() {
     printf '; reset target %s):\n' "$pre"
     if [[ $pre == unavailable ]]; then printf '  no checkout change; reset target unavailable\n'; return; fi
     if ((!recovery_ready)); then printf '  no release changes; no rollback required\n'; return; fi
+    if [[ -n $edits ]]; then
+        printf '  if the edits are home again, set them aside first, or this stops halfway (without --undo if nothing was merged):\n'
+        printf '  ac-release-edits.py aside --undo %s --root %s --out NEW_FOLDER\n' "$(quote "$edits")" "$(quote "$AC_ROOT")"
+    fi
     printf '  cd %s && ( export AC_ROOT=%s LEEROY_MIND_DATA=%s && ' "$(quote "$AC_ROOT")" "$(quote "$AC_ROOT")" "$(quote "$data")"
     printf 'release_recovery_lock=$(git rev-parse --git-path ac-release.lock) && mkdir "$release_recovery_lock" && trap %s EXIT && ' \
         "$(quote 'rmdir -- "$release_recovery_lock"')"
@@ -215,6 +219,7 @@ while (($#)); do
             allow+=("$2"); shift 2 ;;
         --edits)
             if (($# < 2)) || [[ ! -d $2 ]]; then bad '--edits requires the folder of the edits set aside'; exit 1; fi
+            if [[ -n $edits ]]; then bad '--edits can be given once'; exit 1; fi
             edits=$(cd "$2" && pwd) || exit 1
             shift 2 ;;
         --*) bad "unknown option: $1"; exit 1 ;;

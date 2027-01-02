@@ -915,8 +915,11 @@ a separate native build.
 Uncommitted edits in the live checkout are set aside with `ac-release-edits.py aside`
 and come home with `back`. If the release changes one of the same files, `check`
 merges both in a scratch clone first and runs the tests that name the file;
-`aside --merge` then takes the result along, and `ac-release.sh --edits <folder>`
-refuses any other release than the checked one.
+`aside --merge` then takes the result along. `ac-release.sh --edits <folder>`
+refuses a release that the edits couldn't come home to: another than the checked
+one, or one that changes a file whose edit was never merged. If the release has to
+go back once they are home, set them aside again first (`aside --undo <folder>`),
+then run the printed rollback, then `back`.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,
 including merge commits whose constituent changes were already released.
 

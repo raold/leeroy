@@ -20,7 +20,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -30,10 +30,17 @@ import tempfile
 import xml.etree.ElementTree as ElementTree
 
 SCRIPTS = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("ac_release_import", SCRIPTS / "ac-release-import.py")
-release = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = release
-spec.loader.exec_module(release)
+
+
+def _part(name: str):
+    """A script beside this one, as a module."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / f"{name}.py")
+    module = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release, records = _part("ac-release-import"), _part("ac-release-git")
 Refused, tell, _git = release.Refused, release.tell, release._git
 
 RECORD, MERGE, FAILED = "edits.json", "merge.json", "failed.json"
@@ -62,6 +69,8 @@ def _index(root: Path, path: str) -> str:
 
 
 def _keep(out: Path, record: dict | list, name: str = RECORD) -> None:
+    if name != FAILED and record["version"] > 1:
+        record = dict(record, sum=records.total(record))
     pending = out / f"{name}.tmp"
     with pending.open("w", encoding="utf-8") as file:
         json.dump(record, file, indent=1)
@@ -120,9 +129,17 @@ def _unfit(root: Path, status: dict[str, str]) -> list[str]:
         file = root / path
         why = ("in a conflict" if state in CONFLICTS else "added to the index by name alone" if state == " A" else
                "a link" if _linked(root, file) else "a repository of its own" if file.is_dir() else
+               "in place of a folder" if file.is_file() and any(other.startswith(f"{path}/") for other in status) else
                "in a folder that the release brings" if release._native(path) else None)
         bad += [f"{path}: {why}"] if why else []
     return bad
+
+
+def _barred(tree: Path, path: str) -> list[str]:
+    """Why an edited file can't be written there: a folder has its name, or a file has the name of its folder."""
+    bad = [f"{path} is a folder"] if (tree / path).is_dir() else []
+    bad += [f"{part.as_posix()} is a file" for part in PurePosixPath(path).parents if (tree / part).is_file()]
+    return [f"{path} has no place in the release: {why} there" for why in bad]
 
 
 def _hidden(root: Path, out: Path, name: str) -> None:
@@ -164,6 +181,8 @@ def _merged(base: bytes | None, theirs: bytes | None, mine: bytes | None) -> byt
         done = subprocess.run(["git", "merge-file", "-p", *map(str, files)], capture_output=True)
     if done.returncode:
         raise ValueError("a conflict" if 0 < done.returncode < 128 else "git merge-file failed")
+    if done.stdout == theirs:
+        return theirs
     b, r, o, both = (Counter(text.split(b"\n")) for text in (base, theirs, plain, done.stdout))
     if (o - b, b - o, r - b, b - r) != (both - r, r - both, both - o, o - both):
         raise ValueError("the count of lines can't show that none was lost: both sides changed some alike")
@@ -201,6 +220,8 @@ def _laid(repo: Path, commit: str, files: dict[str, bytes | None], tree: Path) -
     for path, text in files.items():
         if text is None:
             (tree / path).unlink(missing_ok=True)
+        elif bad := _barred(tree, path):
+            raise Refused(bad)
         else:
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             (tree / path).write_bytes(text)
@@ -225,7 +246,7 @@ def _pytest(root: Path, tree: Path, top: str, tests: list[str]) -> tuple[int, st
             done = subprocess.run(
                 [python, "-B", "-m", "pytest", "-q", "--color=no", "--maxfail=0", "--tb=long",
                  "-o", f"cache_dir={cache}", "-o", "junit_family=xunit1", f"--junitxml={report}", *tests],
-                cwd=tree / top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=HOUR,
+                cwd=tree / top, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=HOUR,
                 env={key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"})
         except subprocess.TimeoutExpired:
             raise Refused([f"the tests of {top} didn't end within an hour"]) from None
@@ -233,7 +254,11 @@ def _pytest(root: Path, tree: Path, top: str, tests: list[str]) -> tuple[int, st
         kept = cache / "v/cache/lastfailed"
         failed = list(json.loads(kept.read_text(encoding="utf-8"))) if kept.is_file() else []
         rows = []
-        for case in ElementTree.parse(report).iter("testcase") if report.is_file() else ():
+        try:
+            cases = list(ElementTree.parse(report).iter("testcase")) if report.is_file() else []
+        except ElementTree.ParseError:
+            raise Refused([f"the tests of {top} left no report that can be read"]) from None
+        for case in cases:
             said = next((part for part in case if part.tag in ("failure", "error", "skipped")), None)
             places = PLACE.findall(said.text or "") if said is not None and said.tag == "failure" else []
             rows.append(dict(file=case.get("file", "").replace("\\", "/"), how="passed" if said is None else said.tag,
@@ -259,6 +284,18 @@ def _prove(root: Path, tree: Path, top: str, tests: list[str], known: dict[str, 
                 passed=sorted({row["file"] for row in rows if row["how"] == "passed"}))
 
 
+def _spot(folder: Path, place: str) -> tuple | None:
+    """A failure's place without the line's number, which a merge moves: the file, the error, the line's own words, its
+    function's first line, and how often those words stand there up to it."""
+    path, number, error = place.rsplit(":", 2) if place else ("", 0, "")
+    if not (folder / path).is_file():
+        return None
+    text = (folder / path).read_text(encoding="utf-8", errors="replace")
+    lines = [line.strip() for line in text.split("\n")[:int(number)]]
+    start = max((at for at, line in enumerate(lines) if line.startswith(("def ", "async def "))), default=0)
+    return path, error, lines[-1], lines[start], lines[start:].count(lines[-1])
+
+
 def _excused(root: Path, trees: dict[str, Path], top: str, test: str, reason: str) -> dict:
     """A known failure, if it isn't the merge's. The test is run alone on each tree. Without the merge it has to fail at
     the same place; but there an edit over two files is torn apart if the release has one of them, which breaks tests
@@ -266,16 +303,18 @@ def _excused(root: Path, trees: dict[str, Path], top: str, test: str, reason: st
     only their meeting breaks. Nothing here sees what stands behind the known line in the same test."""
     def place(tree):
         code, _, _, rows = _pytest(root, tree, top, [test])
-        return rows[0]["place"] or "?" if code == 1 and [row["how"] for row in rows] == ["failure"] else None
+        if code != 1 or [row["how"] for row in rows] != ["failure"]:
+            return None
+        return rows[0]["place"], _spot(tree / top, rows[0]["place"])
     merged, apart, *others = (place(tree) for tree in trees.values())
     too = [name for name, where in zip(list(trees)[2:], others) if where]
     why = ("passes alone on the merged tree, or doesn't run there" if not merged else
            "doesn't fail with the merged files as the release has them" if not apart else
            "fails neither in the release alone nor on the owner's tree of today" if not too else
-           "fails at another place without the merge" if merged != apart or merged == "?" else None)
+           "fails at another place without the merge" if merged[1] is None or merged[1] != apart[1] else None)
     if why:
         raise Refused([f"{_short(test)} {why}: the merge may have broken it, so --known is no answer"])
-    return dict(test=test, reason=reason, place=merged, fails_too=too)
+    return dict(test=test, reason=reason, place=merged[0], fails_too=too)
 
 
 def _count(before: bytes | None, after: bytes | None) -> str:
@@ -292,7 +331,10 @@ def check(root: Path, onto: Path, out: Path, known: list[list[str]] = [], read: 
     if (temporary := Path(tempfile.gettempdir()).resolve()).is_relative_to(root.resolve()):
         raise Refused([f"the temporary folder {temporary} is inside the checkout, where tests refuse to write: set TMP "
                        "and TEMP to another"])
-    if bad := [f"--known {_short(test)} needs a reason" for test, reason in known if not reason.strip()]:
+    bad = [f"--known {_short(test)} needs a reason" for test, reason in known if not reason.strip()]
+    bad += [f"--known {_short(test)} is given twice" for test, times in Counter(test for test, _ in known).items()
+            if times > 1]
+    if bad:
         raise Refused(bad)
     status, live, target = _status(root), release._commit(root, "HEAD"), release._commit(onto, "HEAD")
     if bad := _unfit(root, status):
@@ -344,6 +386,9 @@ def check(root: Path, onto: Path, out: Path, known: list[list[str]] = [], read: 
             if paths:
                 raise Refused([f"{why.format(path)}: read it as it was merged, in {out / 'read' / path}, and say so "
                                f"with --read {path}" for path in paths])
+        now = {row["path"]: row["sha"] for row in plan["files"]}
+        unread("nobody was shown {} as it is merged now", [
+            path for path in met if path in read and _sha(out / "read" / path) != now[path]])
         unread("no test names {}", [path for path in met if not names[path] and path not in read])
         tops = {}
         for path, tests in names.items():
@@ -354,9 +399,11 @@ def check(root: Path, onto: Path, out: Path, known: list[list[str]] = [], read: 
         ran = {test for done in plan["tests"].values() for test in done["known"]}
         if bad := [f"{_short(test)} doesn't fail, so it needs no --known" for test, _ in known if test not in ran]:
             raise Refused(bad)
-        unread("no test that names {} passed", [
-            path for path in met if path not in read
-            and not {*names[path]}.intersection(plan["tests"][path.partition("/")[0]]["passed"])])
+        passed = [path for path in met
+                  if names[path] and {*names[path]}.intersection(plan["tests"][path.partition("/")[0]]["passed"])]
+        unread("no test that names {} passed", [path for path in met if path not in passed and path not in read])
+        if bad := [f"a test that names {path} passed, so it needs no --read" for path in passed if path in read]:
+            raise Refused(bad)
         if known:
             others = {path: text for path, text in own.items() if path not in texts}
             trees = {"merged": tree, "apart": _laid(onto, target, others, place / "apart"),
@@ -389,8 +436,8 @@ def _checked(root: Path, status: dict[str, str], folder: Path) -> tuple[str, lis
     try:
         plan = json.loads((folder / MERGE).read_text(encoding="utf-8"))
         files = {row["path"]: row for row in plan["files"]}
-        if plan["version"] != 2 or any(row["sha"] and not row["copy"] for row in files.values()):
-            raise ValueError("not in its form")
+        if plan["version"] != 2 or plan["sum"] != records.total(plan):
+            raise ValueError("not as it was written")
         ran = {path: not row["state"] or path in plan["read"]
                or plan["tests"].get(path.partition("/")[0], {}).get("passed") for path, row in files.items()}
         live, tree, edits = plan["live"], plan["tree"], {path: tuple(row) for path, row in plan["edits"].items()}
@@ -443,7 +490,7 @@ def aside(root: Path, out: Path, merge: Path | None = None, undo: Path | None = 
     tree, met, tied = (_checked(root, status, merge) if merge else _undone(root, status, undo) if undo else
                        (None, [], {}))
     out.mkdir(parents=True, exist_ok=True)
-    record = dict(version=1, head=release._commit(root, "HEAD"), stash=None, home=False, files=[])
+    record = dict(version=2, head=release._commit(root, "HEAD"), stash=None, home=False, files=[])
     for number, (path, state) in enumerate(sorted(status.items())):
         file, row = root / path, dict(path=path, state=state, sha=None, index=None)
         if file.is_file():
@@ -484,15 +531,12 @@ def aside(root: Path, out: Path, merge: Path | None = None, undo: Path | None = 
 
 
 def _read(out: Path) -> dict:
-    """The record, if each copy still is what was copied."""
+    """The record, if it and each copy still are what was written."""
     try:
-        record = json.loads((out / RECORD).read_text(encoding="utf-8"))
-        rows = record["files"] + (record["onto"]["files"] if "onto" in record else [])
-        files = [(row["path"], row["state"], row["sha"], row["index"]) for row in rows]
-        if record["version"] != 1 or not release.COMMIT.fullmatch(record["head"]) or type(record["home"]) is not bool:
-            raise ValueError("not in its form")
+        record = records.set_aside(out / RECORD)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refused([f"no edits that can be read in {out} ({type(error).__name__})"]) from error
+    rows = record["files"] + (record["onto"]["files"] if "onto" in record else [])
     if bad := [row["path"] for row in rows if row["sha"] and _sha(out / row["copy"]) != row["sha"]]:
         raise Refused([f"the copy of {path} isn't what was copied" for path in bad])
     return record
@@ -517,6 +561,7 @@ def _others(root: Path, record: dict, status: dict[str, str]) -> list[str]:
     ours, met = _wanted(root, record), _onto(root, record)
     bad = [f"{path} was edited since" for path, state in status.items()
            if path not in ours or _sha(root / path) != ours[path]["sha"]]
+    bad += [why for path, row in ours.items() if row["sha"] for why in _barred(root, path)]
     return bad + [f"the release changed {path}, which the owner edited"
                   for path in _released(root, record["head"], "HEAD") if path in ours and path not in met]
 
@@ -527,6 +572,8 @@ def back(root: Path, out: Path) -> None:
     wanted = {path: row["state"] for path, row in rows.items()}
     tell(f"write the owner's {len(wanted)} edited files back into {root}", f"none needed: the copies stay in {out}, "
          f"and stash {(record['stash'] or 'none')[:9]} too")
+    # Before git is asked: whoever saves after this is in its answer, or differs at the last look.
+    seen = {path: _sha(root / path) for path in rows}
     status = _status(root)
     if bad := _others(root, record, status):
         raise Refused([*bad, "nothing was written: with each of them kept elsewhere, and git's own version in its "
@@ -535,19 +582,22 @@ def back(root: Path, out: Path) -> None:
         _keep(out, dict(record, home=True))
         print("already back: each file is identical to its copy")
         return
-    seen = {path: _sha(root / path) for path in rows}
+    pending = out / "pending"
     for path, row in rows.items():
-        file = root / path
-        if (now := _sha(file)) != seen[path]:
+        file, writes = root / path, row["sha"] is not None and row["sha"] != seen[path]
+        if writes:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            if pending.exists():
+                os.chmod(pending, 0o600)  # what a kill left can be read-only
+            shutil.copyfile(out / row["copy"], pending)
+            os.chmod(pending, row["mode"])
+        if _sha(file) != seen[path]:
             raise Refused([f"{path} was saved just now, and isn't written over; what came home before it stays. With "
                            "that file kept elsewhere, and git's own version in its place, the same command goes on"])
-        if row["sha"] is None:
+        if writes:
+            os.replace(pending, file)
+        elif row["sha"] is None:
             file.unlink(missing_ok=True)
-        elif now != row["sha"]:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(out / row["copy"], out / "pending")
-            os.chmod(out / "pending", row["mode"])
-            os.replace(out / "pending", file)
     if index := [row["index"] for row in rows.values() if row["index"]]:
         _git(root, "update-index", "-z", "--index-info", data="".join(f"{row}\0" for row in index))
     bad = [f"{path} isn't as it was" for path in _status(root).items() ^ wanted.items()]
