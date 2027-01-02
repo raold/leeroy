@@ -6477,12 +6477,12 @@ class TjsTableTest(unittest.TestCase):
                     dataclasses.replace(sets.BRC, specs=specs, xp_lines=xp)
 
     def test_tjs_s_load_counts_are_the_staged_rows(self):
-        """The four files' rows as load_ids reads them: creature_template 46 + gameobject_template 9 entries; creature
+        """The four files' rows as load_ids reads them: creature_template 47 + gameobject_template 9 entries; creature
         150 + gameobject 9 guids, 151 numbers (8 are both); spell_dbc 147, all from the spell layer."""
-        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 55, "guids": 151, "spells": 147})
+        self.assertEqual(tjs.LOAD_COUNTS, {"entries": 56, "guids": 151, "spells": 147})
 
     @staticmethod
-    def ids(entries=55, guids=151, spells=147):
+    def ids(entries=56, guids=151, spells=147):
         return tjs.LoadIds(entries=frozenset(range(56000, 56000 + entries)),
                            guids=frozenset(range(9601000, 9601000 + guids)),
                            spells=frozenset(range(106000, 106000 + spells)),
