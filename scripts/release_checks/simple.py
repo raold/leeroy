@@ -595,7 +595,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
         f"NOT asked: whether sets would pass ({', '.join(said['unasked'].get('said') or ['nobody knows which bars'])})",
         f"NOT known: how often a group wins. {clears} cleared and {many['lost']} lost says little about that",
         *["NOT known: whether the party of a cleared run regrouped. This build doesn't record it"] * (
-            blind and not approvals.said(files, signed, "no_regroup", build)),
+            blind and not approvals.said(files, signed, "no_regroup")),
         f"NOT measured by anybody on this build: "
         + "; ".join(_not_measured(files, mine, here, dungeon, said["levels"].get("said") or [])),
         *(line + (f": {bars}, by the judge {by}; they are the build's last ones"

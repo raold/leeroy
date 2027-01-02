@@ -487,6 +487,11 @@ class FullRunTest(SimpleCase):
                     self.rewrite(folder, lambda state: [entry["record"].update(record) for entry in state["runs"]])
                 self.assertEqual(line in self.goes_on(), there)
 
+    def test_it_says_so_beside_a_lost_one_as_well(self):
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run(**LOST)))
+        self.approvals = [f"lost_run {SETS} tp-19-3 the group pulled two packs at once"]
+        self.assertIn("NOT known: whether the party of a cleared run regrouped", self.goes_on())
+
     def test_a_signed_place_in_the_source_answers_it(self):
         """A build may be unable to regroup, which no record of its runs says (PM, 2027-01-02)."""
         line, place = "NOT known: whether the party", "only the raids' code calls the revival"

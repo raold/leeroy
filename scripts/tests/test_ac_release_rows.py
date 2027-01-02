@@ -989,6 +989,15 @@ class CutTest(RowsCase):
         self.run_("back")
         self.untouched(restarted=True)
 
+    def test_a_config_that_was_edited_is_no_matter_to_the_tables(self):
+        """They go back all the same, and the way back that comes next names it."""
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="not as before the first part")
+        self.put(self.bots, "newer\n")
+        self.run_("tables")
+        self.assertEqual(self.now_in()["in"], [])
+        self.run_("back", refuses="^modules/playerbots.conf was edited since")
+
     def test_nor_once_a_server_has_run_on_this_release(self):
         self.there("tables")
         self.run_()
@@ -1160,6 +1169,17 @@ class LaterTest(RowsCase):
         notes.put("rows", "undone")
         self.run_("back")
         self.untouched(restarted=True)
+
+    def test_one_that_was_cut_before_its_server_ran_waits_as_well(self):
+        """Only the time of its first part says then which of the two came later."""
+        self.release.start = CutTest.raises
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.assertFalse(self.release.notes.holds("since"))
+        self.second()
+        self.run_("back", refuses="^release-later came later and stands")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
 
     def test_an_earlier_one_is_no_hindrance(self):
         notes = self.second()

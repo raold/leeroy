@@ -150,8 +150,7 @@ class Release:
             return
         for path in sorted((self.machine.data / "snapshots").glob("*/phases.json")):
             other = Notes(path)
-            if (path.parent.resolve() != self.out.resolve() and other.holds("rows at")
-                    and other.steps().get("rows") in ("begun", "done")
+            if (other.holds("rows at") and other.steps().get("rows") in ("begun", "done")
                     and other.kept("rows at") > self.notes.kept(self.AT)):
                 raise Refused([f"{path.parent.name} came later and stands",
                                f"first take that release back: {other.kept('way back')}"])
