@@ -769,6 +769,7 @@ class NotedTest(MainCase):
                 said = self.go()
                 self.assertEqual(self.ended, 1)
                 self.assertIn(f"REFUSED: {self.out.name}: {why}", said)
+                self.change("look", "undone")  # what is there is compared, however the release stands
                 self.assertIn(f"REFUSED: {self.out.name}: {why}", self.main("after"))
                 self.assertEqual((self.ended, self.noted.read_text(encoding="utf-8")), (1, text))
 
@@ -811,6 +812,14 @@ class NotedTest(MainCase):
                 self.assertRegex(self.last(said), f"^worldserver.sha256 is missing, and .* its step {why}$")
                 self.assertFalse(self.noted.exists())
                 (self.out / "phases.json").write_bytes(notes)
+        built = (log := self.out / "release.log").stat().st_mtime
+        os.utime(self.exe, (built + 60, built + 60))  # as a later release leaves it that changes none of its modules
+        self.assertEqual(self.last(self.main("after")), "worldserver.sha256 is missing, and the server that live has "
+                                                        "now was built after this release")
+        os.utime(self.exe, (built, built))
+        log.rename(log.with_name("another.log"))
+        self.assertRegex(self.last(self.main("after")), "^worldserver.sha256 wasn't written ")
+        self.assertEqual((self.ended, self.noted.exists()), (0, False))
         self.found = ["health: FAIL something"]
         said = self.main("after")
         self.assertEqual(self.ended, 1)
