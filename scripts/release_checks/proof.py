@@ -60,7 +60,7 @@ class Mysql:
                            f"{(done.stderr or '').strip()[-300:]}"])
 
     def start(self) -> None:
-        self.folder.mkdir(parents=True)
+        (brief := self.folder / "tmp").mkdir(parents=True)  # else it writes into the system's, on a smaller drive
         (self.folder / "client.cnf").write_text(
             f'[client]\nhost=127.0.0.1\nport={self.port}\nuser=proof\npassword="{self._password}"\n', encoding="utf-8")
         (begin := self.folder / "begin.sql").write_text(
@@ -68,11 +68,12 @@ class Mysql:
             "GRANT ALL ON *.* TO 'proof'@'127.0.0.1';\nDROP USER 'root'@'localhost';\n", encoding="utf-8")
         server, log = str(self.programs / "mysqld.exe"), self.folder / "mysqld.log"
         made = self._run([server, "--no-defaults", "--initialize-insecure", f"--datadir={self.data}",
-                          f"--log-error={log}"], stdin=subprocess.DEVNULL, capture_output=True)
+                          f"--tmpdir={brief}", f"--log-error={log}"], stdin=subprocess.DEVNULL, capture_output=True)
         if made.returncode:
             raise Refused([f"the copy's MySQL couldn't be made: {log}"])
         self.running = self._popen(
-            [server, "--no-defaults", f"--datadir={self.data}", f"--log-error={log}", f"--port={self.port}",
+            [server, "--no-defaults", f"--datadir={self.data}", f"--tmpdir={brief}", f"--log-error={log}",
+             f"--port={self.port}",
              "--bind-address=127.0.0.1", "--mysqlx=0", "--skip-log-bin", "--skip-name-resolve",
              f"--sql-mode={self.mode}", "--innodb-buffer-pool-size=512M", "--innodb-flush-log-at-trx-commit=0",
              f"--init-file={begin.as_posix()}"],
