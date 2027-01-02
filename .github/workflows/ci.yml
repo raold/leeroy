@@ -66,6 +66,8 @@ jobs:
         run: pwsh -NoProfile -File scripts/tests/ac-guild-backup-schedule.ps1
       - name: release self-test (temporary repositories and stub services)
         run: bash scripts/tests/ac-release.sh
+      - name: module folder names self-test (made-up modules, no build)
+        run: bash scripts/tests/ac-build-preflight.sh
       - name: server wrapper self-test (scratch install, stub process list)
         run: bash scripts/tests/ac-server.sh
       - name: database backup self-test (scratch install, stand-in mysqldump)
