@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import release_parts
 from release_parts import CREATURES, MAP, noted
@@ -66,6 +67,51 @@ class PartsTest(unittest.TestCase):
         self.assertEqual((world["in"], world["scale"], world["exit"], world["pending"], world.get("scale note"),
                           world["exit note"]), ([], None, False, None, None, None))
         self.assertEqual([path for path, of in world["files"].items() if of["owners"] != ["another"]], [])
+
+
+class OpenTest(unittest.TestCase):
+    """What a system says of a file that an installer has open. A release runs on Windows, and GitHub asks on Linux."""
+    def setUp(self):
+        self.made = records.part("parts")
+        self.waits = self.enterContext(mock.patch.object(records.part("approvals").time, "sleep"))
+
+    def windows(self, *numbers):
+        said = [PermissionError(13, "no") if number else None for number in numbers]
+        for error, number in zip(said, numbers):
+            if number:
+                error.winerror = number
+        with mock.patch.object(self.made, "fcntl", None):
+            return self.made.is_open(mock.Mock(unlink=mock.Mock(side_effect=said)))
+
+    def test_windows_deletes_no_file_that_a_program_has_open(self):
+        self.assertTrue(self.windows(*[32] * 5))
+
+    def test_a_scanner_that_has_it_for_a_moment_is_no_installer(self):
+        self.assertFalse(self.windows(32, 32, 0))
+        self.assertEqual(self.waits.call_count, 2)
+
+    def test_any_other_no_of_windows_is_no_answer(self):
+        with self.assertRaises(PermissionError):
+            self.windows(*[5] * 5)
+
+    def test_elsewhere_its_lock_tells(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (path := Path(folder) / "held").touch()
+            for error, runs in ((BlockingIOError, True), (None, False)):
+                with mock.patch.object(self.made, "fcntl", mock.Mock(
+                        LOCK_EX=2, LOCK_NB=4, flock=mock.Mock(side_effect=error))) as system:
+                    self.assertIs(self.made.is_open(path), runs)
+                    self.assertEqual(system.flock.call_args.args[1], 6)  # without waiting, and beside nobody
+
+    def test_where_none_was_ever_started_none_runs(self):
+        self.assertFalse(self.made.is_open(Path(__file__).with_name("no-such-file")))
+
+    def test_the_release_s_own_hand_is_off_it_once_the_installer_has_ended(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.made.holding(path := Path(folder) / "held") as file:
+                self.assertEqual(file.read(), b"")
+                self.assertTrue(self.made.is_open(path))
+            self.assertFalse(self.made.is_open(path))
 
 
 class CheckTest(PartsTest):

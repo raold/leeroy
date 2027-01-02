@@ -34,7 +34,7 @@ SLOW = '''import os, runpy, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 (here / "began.txt").write_text("it did")
-until = time.monotonic() + 60
+until = time.monotonic() + 20  # then it ends, whatever became of the test
 while not (here / "goes-on.txt").exists() and time.monotonic() < until:
     time.sleep(0.02)
 sys.argv[0] = str(here / "scale.py")
@@ -847,11 +847,12 @@ class CutTest(RowsCase):
             time.sleep(0.02)
         killed.kill()
         killed.wait()
+        self.no_wait()
         before, done = self.now_in(), self.done()
         for command, out in (("back", self.out), ("tables", self.out), ("go", self.out.with_name("release-next"))):
             with self.subTest(command=command):
                 self.release = self.a_release(out)
-                self.run_(command, refuses="^an installer that an earlier run started still runs")
+                self.run_(command, refuses="still open.*An installer that an earlier run started.*in a moment")
                 self.assertEqual((self.now_in(), self.done()), (before, done))
         self.assertFalse(self.release.notes.path.exists())
         (self.installers / "goes-on.txt").write_text("now", encoding="utf-8")
@@ -861,16 +862,15 @@ class CutTest(RowsCase):
                 said = self.run_("back")
                 break
             except AssertionError:
-                self.assertIn("still runs", self.why)
+                self.assertIn("still open", self.why)
                 self.assertLess(time.monotonic(), until, "it never ended")
-                time.sleep(0.05)
         self.assertIn("spells.sql: goes", said)  # it did write after its release was gone
         self.untouched(restarted=True)
 
     def test_whether_one_still_runs_needs_an_answer(self):
         self.assertTrue(hasattr(self.rows, "parts"), "nobody asks for it")
         self.cut()
-        self.patch(self.rows.parts, "still_runs", self.unanswered)
+        self.patch(self.rows.parts, "is_open", self.unanswered)
         for command in ("back", "tables"):
             self.run_(command, refuses="whether an installer of an earlier run still runs can't be said [(]OSError[)]")
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
@@ -931,6 +931,24 @@ class CutTest(RowsCase):
         self.put(self.bots, "newer\n")
         self.run_("back")
         self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
+    def test_nor_is_one_whose_step_began_and_refused(self):
+        """The cut comes before the way back has noted that there was nothing to take back."""
+        configs = self.release.configs
+
+        def refuses():
+            self.put(self.bots, "newer\n")
+            with self.assertRaisesRegex(self.refused_, "modules/playerbots.conf was edited since"):
+                configs()
+            self.raises()
+        self.release.configs = refuses
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.assertEqual(self.release.notes.steps()["configs"], "begun")
+        self.run_("back")
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+        self.assertTrue(all(self.machine.servers().values()))
 
     @staticmethod
     def raises():

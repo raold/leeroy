@@ -295,7 +295,10 @@ def _in_and_out(copy, tree: Path, named: list[dict], dump: Path, was: dict[str, 
         raise Refused([f"the way back leaves another world: {_named(other)}"])
     if other := tables.differ(maps, files()):
         raise Refused([f"the way back leaves other map files: {_named(other)}"])
-    records = [name for name, sha in jsons(_sha).items() if name in whole and sha != whole[name]]
+    now = jsons(_sha)
+    records = [name for name, sha in now.items() if name in whole and sha != whole[name]]
+    if gone := sorted(whole.keys() - now.keys()):
+        raise Refused([f"the way back deletes a record that was there before: {', '.join(gone)}"])
     if other := [name for name, sha in jsons(_record).items() if name in records and sha != state[name]]:
         raise Refused([f"the way back leaves another record: {', '.join(other)}"])
     print(f"{len(touched)} tables changed and are as before again: {', '.join(touched)}")
