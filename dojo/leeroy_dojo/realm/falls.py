@@ -15,7 +15,7 @@ A run or a build without its proof is no data, never zero falls, and so is a gat
 fall that was seen fails the bar all the same. A named ledge is judged from one moment, so a person reads every one.
 
 What stays unseen even so: a member who leaves the floor within the last few seconds before a regroup, a raise, the way
-out of the instance or the run's end has no two readings under it yet (dojo/README.md has the times).
+out of the instance or the run's end has no two readings under it yet (dojo/docs/scenarios.md has the times).
 
 Give `read` the whole world session's Server.log: a watch line follows its member's leaving, so it stands past the run's
 own span. Verdicts carry ids, counts, places and times only."""
