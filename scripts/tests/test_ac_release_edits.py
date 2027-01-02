@@ -743,6 +743,20 @@ def test_fine():
         self.aside_refused(f"{self.TALK} was edited since the check", "--merge", self.plan)
         self.assertEqual((self.root / self.TALK).read_bytes(), newer)
 
+    def test_a_save_right_after_the_edits_were_read_is_an_edit_since(self):
+        """The plan is tied to the bytes that were merged, not to what the file holds a moment later."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        tree, newer = self.script.release._tree, self.MINE + b"one more\n"
+
+        def saves(*where):
+            self.put(self.root / self.TALK, newer)
+            return tree(*where)
+        with patch.object(self.script.release, "_tree", saves):
+            self.check()
+        self.aside_refused(f"{self.TALK} was edited since the check", "--merge", self.plan)
+        self.assertEqual((self.root / self.TALK).read_bytes(), newer)
+
     WHY = "its subject is gone here, and I read the rest of the test"
 
     def test_a_failure_that_a_person_knows_is_named_and_kept(self):
