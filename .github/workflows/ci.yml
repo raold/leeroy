@@ -64,16 +64,12 @@ jobs:
         run: bash scripts/tests/ac-guild-backup.sh
       - name: guild backup schedule self-test (no task registration)
         run: pwsh -NoProfile -File scripts/tests/ac-guild-backup-schedule.ps1
-      - name: release self-test (temporary repositories and stub services)
-        run: bash scripts/tests/ac-release.sh
       - name: module folder names self-test (made-up modules, no build)
         run: bash scripts/tests/ac-build-preflight.sh
       - name: server wrapper self-test (scratch install, stub process list)
         run: bash scripts/tests/ac-server.sh
       - name: database backup self-test (scratch install, stand-in mysqldump)
         run: bash scripts/tests/ac-backup.sh
-      - name: release module patch self-test (temporary repositories only)
-        run: python3 scripts/tests/test_ac_release_patches.py
       - name: reviewer outcome accounting (synthetic records, no GitHub writes)
         run: python3 -m unittest discover -s scripts/tests -p test_review_quality.py
       - name: SOAP client self-test (fake server on loopback)
@@ -96,6 +92,35 @@ jobs:
         run: python3 scripts/tests/test_ci_suites.py
       - name: dojo syntax check self-test (fake compiler only)
         run: python3 scripts/tests/test_ci_dojo_syntax.py
+
+  # The release scripts' own tests, in two jobs beside each other: those of the judged sets take as long as all others.
+  # Like every suite they wait for the plan alone, never for the job above or for each other: a job that is skipped
+  # because another failed would count as passed.
+  release-tests:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-tests]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/suites.py mark
+      - name: release self-test but for the judged sets (temporary repositories and stub services)
+        run: bash scripts/tests/ac-release.sh but test_release_sets.py
+      - name: release module patch self-test (temporary repositories only)
+        run: python3 scripts/tests/test_ac_release_patches.py
+      - run: python3 scripts/ci/suites.py check release-tests
+
+  release-sets:
+    needs: plan
+    if: ${{ !cancelled() && !contains(needs.plan.outputs.skip, '[release-sets]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ci/suites.py mark
+      - name: release self-test of the judged sets (temporary repositories only)
+        run: bash scripts/tests/ac-release.sh only test_release_sets.py
+      - run: python3 scripts/ci/suites.py check release-sets
 
   secrets:
     runs-on: ubuntu-latest
@@ -383,8 +408,8 @@ jobs:
   # also when a person cancelled the run afterwards. A job that reaches its timeout-minutes ends as cancelled, but in a
   # run that nobody cancelled, so cancelled() is false and it counts.
   main-red:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
-            dojo-microsim, voice-rehearsal]
+    needs: [plan, shellcheck, release-tests, release-sets, secrets, leeroy-tests, mind, console-e2e, voice, selfie,
+            picker, dojo-tests, dojo, dojo-microsim, voice-rehearsal]
     if: >-
       ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure')
       || !cancelled() && (contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))) }}
@@ -404,8 +429,8 @@ jobs:
 
   # main-stale: a person cancelled the run. That is fine while another full run on main finished within the last day.
   main-stale:
-    needs: [plan, shellcheck, secrets, leeroy-tests, mind, console-e2e, voice, selfie, picker, dojo-tests, dojo,
-            dojo-microsim, voice-rehearsal]
+    needs: [plan, shellcheck, release-tests, release-sets, secrets, leeroy-tests, mind, console-e2e, voice, selfie,
+            picker, dojo-tests, dojo, dojo-microsim, voice-rehearsal]
     if: >-
       ${{ cancelled() && github.event_name != 'pull_request' && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
