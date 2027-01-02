@@ -605,18 +605,54 @@ class RestartTest(BesideCase):
         steps = self.beside_file["restart"].with_name("steps.txt")
         text = steps.read_text(encoding="utf-8")
         for left, why in (
-                (None, "[(]FileNotFoundError[)]"), ("", "it lacks one kill, not 0; the end of each of the 5 worlds"),
+                (None, "[(]FileNotFoundError[)]"),
+                ("", "it lacks one kill, not 0; the start of worldserver-20261220_180100.out; the start of "),
                 (text[:-1], "it lacks the end of its last line$"),
                 (text.replace("2026-12-20 18:39:00 not running\n", ""), "when w2 was gone after `server shutdown 30`$"),
                 (text.replace("the process is killed", ""), "it lacks one kill, not 0; "),
                 (text + text, "it lacks one kill, not 2$"),
-                (text[:text.index("2026-12-20 19:38:27")], "the end of each of the 5 worlds that restart.txt names$")):
+                (text[:text.index("2026-12-20 19:38:27")], "it lacks the end of w5$"),
+                (text[:text.index("2026-12-20 19:22:00")], "it lacks the start of worldserver-20261220_192100.out$"),
+                (text.replace("19:38:27 w5 +1040 s: server shutdown 30", "19:38:27 w5 +1040 s: on its way"),
+                 "it lacks the end of w5$")):
             with self.subTest(why=why):
                 steps.unlink() if left is None else steps.write_text(left, encoding="utf-8")
                 said = self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole.*{why}")
                 self.assertNotIn("killed on purpose at", said)
         steps.write_text(text, encoding="utf-8")
         self.goes_on()
+
+    def test_what_a_world_says_while_it_stops_is_no_end_of_it(self):
+        """The test watches on until the process is gone: a slow tick and a hold fall into that time, and the next pull
+        calls the stop off, so another one follows."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        order, off, slow, held = (
+            "2026-12-20 18:18:27 w1 +1040 s: server shutdown 30\n",
+            "2026-12-20 18:15:20 w1 +853 s: called off: the next pull began\n",
+            "2026-12-20 18:18:40 w1 +1053 s: a slow tick of 1.50 s\n",
+            "2026-12-20 18:18:55 w1 +1056 s: held for 12 s, which don't count\n")
+        early = order.replace("18:18:27 w1 +1040", "18:15:00 w1 +833")
+        for said in (early + off + order, order + slow + held, early + slow + off + early + off + order + slow):
+            with self.subTest(said=said):
+                steps.write_text(text.replace(order, said), encoding="utf-8")
+                self.assertIn("by its steps.txt: w1 33 s after `server shutdown 30`, w2 33 s ", self.goes_on())
+        other = "2026-12-20 18:18:40 the world is stopped, as the test ends here\n"
+        for said, why in (
+                (early + order, "when w1 was gone after `server shutdown 30`"),
+                (early + off.replace(" w1 ", " w2 ") + order, "when w1 was gone after `server shutdown 30`"),
+                (order + other, "when w1 was gone after `server shutdown 30`"),
+                (order + off, "the end of w1")):
+            with self.subTest(said=said):
+                steps.write_text(text.replace(order, said), encoding="utf-8")
+                self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole, it lacks {why}$")
+
+    def test_a_world_that_no_case_names_needs_its_end_too(self):
+        """The one that came up after the kill is only named in another line of the evidence."""
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        steps.write_text(text + "2026-12-20 19:42:00 w6: up, worldserver-20261220_194100.out\n", encoding="utf-8")
+        self.refused(f"(?m)^REFUSED: {steps.parent.name}/steps.txt: it can't be read whole, it lacks the end of w6$")
 
     def test_the_ticks_have_to_say_when_the_killed_world_was_last_heard_of(self):
         """A log that isn't whole there would name too long a silence, or none."""
