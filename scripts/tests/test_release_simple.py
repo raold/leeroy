@@ -1080,14 +1080,19 @@ class EvidenceTest(SimpleCase):
         self.assertIn(f"worlds that no run claims, between this build's runs and another's: 1: {out.name} (CRASHED)",
                       said)
 
-    def test_a_crash_behind_this_build_s_last_run_is_not_its_own_either(self):
+    def test_a_crash_behind_a_run_of_this_build_stays_that_run_s(self):
+        """Up to the next run's folder, whoseever that is. This rule has always asked for it, and no line lifts it."""
         records.dated(self.runs / STIM / "report.json", began(STIM) + timedelta(minutes=30))
         out = self.realm.world(began(STIM) + timedelta(minutes=40), ">> ABORTED")
-        self.refused(f"{STIM}: the server crashed, and no signed line lifts that")
+        against = f"{STIM}: the server crashed, and no signed line lifts that: "
+        self.refused(f"{against}{out.name} says itself why it ended")
         self.another("20261220_104500-tott-control-88888888")
-        self.refused("between: no signed line for 1 ")
+        self.refused(f"{against}{out.name} says itself why it ended")
         self.approvals.append("between 1 the older build, its own first lines say so")
-        self.assertIn(f"{out.name} (CRASHED)\n", self.goes_on())
+        self.refused(f"{against}{out.name} says itself why it ended")
+        out.unlink()
+        dump = self.realm.dump(10.68)
+        self.refused(f"{against}{re.escape(dump.name)}")
 
     def test_the_stimuli_of_another_dungeon_are_asked_for_their_worlds_too(self):
         """As by the rule for passed sets, which has the cases."""

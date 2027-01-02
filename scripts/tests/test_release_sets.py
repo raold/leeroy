@@ -1066,12 +1066,11 @@ class WorldTest(JudgedCase):
 
     def test_a_crash_behind_this_build_s_last_run_is_not_its_own_either(self):
         """The next build was started in the same realm while this one waited for its release."""
-        report = self.runs / "20261220_180000-brc-restart" / "report.json"
-        report.write_text(json.dumps(dict(build=self.source["worldserver_sha256"])), encoding="utf-8")
-        records.dated(report, began(SETS) + timedelta(hours=8))
+        last = "20261220_200000-tott-tries-x-1234abcd"
+        records.dated(self.sessions(last) / "state.json", began(last) + timedelta(minutes=30))
         out = self.realm.world(began(SETS) + timedelta(hours=10), ">> ABORTED")
         dump = self.realm.dump(22.03)
-        against = "20261220_180000-brc-restart: the server crashed, and no signed line lifts that"
+        against = f"{last}: the server crashed, and no signed line lifts that"
         self.refused(against)  # no other build's run came after it
         self.another(FOLLOWS)
         self.refused(self.whose(1, out.name))
@@ -1080,28 +1079,34 @@ class WorldTest(JudgedCase):
         self.assertIn(self.free(f"{dump.name} (a crash without an output)"), self.sign_between())
         early = self.realm.world(began(BEFORE), ">> ABORTED")
         self.refused(self.whose(2, early.name, dump.name))
-        last = report.with_name("progress.json")
-        last.write_text(json.dumps(dict(kind="dojo-brc-restart")), encoding="utf-8")
-        records.dated(last, began(SETS) + timedelta(hours=11))  # this build's run wasn't over
+        report = self.runs / last / "live-report.json"
+        report.write_text("{}", encoding="utf-8")
+        records.dated(report, began(SETS) + timedelta(hours=11))  # this build's run wasn't over
         self.approvals = []
         self.refused(against)
 
-    def test_nor_is_one_behind_the_sets_or_their_stimuli(self):
-        """Their own checks count the worlds of their time as well."""
+    def test_what_was_asked_of_such_a_world_before_is_still_asked(self):
+        """The sets' own checks count every world up to the next run's folder, and the one line takes none from them."""
+        between = "between 1 the older build, its own first lines say so"
         self.stim(OLDER)
         for at, after, run in (("14:40", "20261220_144500-tott-stim-88888888", SETS),
                                ("09:40", "20261220_094500-tott-stim-88888888", OLDER)):
-            with self.subTest(run=run):
-                out = self.realm.world(at, ">> ABORTED")
-                dates = lambda: [records.dated(self.runs / run / name, began(run) + timedelta(hours=2, minutes=30))
-                                 for name in ("report.json", "state.json") if run == SETS]
-                self.refused(f"{run}: the server crashed, and no signed line lifts that", change=dates)
-                self.another(after)
-                self.approvals = ["between 1 the older build, its own first lines say so"]
-                self.assertIn(self.free(f"{out.name} (CRASHED)"), self.goes_on(change=dates))
-                out.unlink()
-                shutil.rmtree(self.runs / after)
-                self.approvals = []
+            for end, lines in ((CRASHED, []), (">> ABORTED", [between])):
+                with self.subTest(run=run, end=end):
+                    out = self.realm.world(at, end)
+                    dates = lambda: [records.dated(self.runs / run / name, began(run) + timedelta(
+                        hours=2, minutes=30)) for name in ("report.json", "state.json") if run == SETS]
+                    self.another(after)
+                    self.approvals = [*lines]
+                    self.refused(f"crash: no signed line for {out.name} {sha(out)} ", change=dates)
+                    self.approvals = [*lines, self.crash(out.name, out)]
+                    self.goes_on(change=dates)
+                    out.unlink()
+                    shutil.rmtree(self.runs / after)
+        self.another(FOLLOWS)
+        dump = self.realm.dump(22.03)
+        self.approvals = [between]
+        self.refused(f"a time in which no world crashed: {re.escape(dump.name)}")  # the newest restart test's own
 
     def test_a_session_of_this_build_that_runs_on_beside_another_s_is_its_own(self):
         """And so is every world until that run was over."""
