@@ -99,10 +99,10 @@ def ask(repo: Path, commit: str, run: Path, key: str) -> dict:
     return judge.ask(repo, commit, ASK, repo, run, key)
 
 
-def _of_another(build: str, records: dict[str, dict]) -> bool:
+def _of_another(build: str, records: dict[str, dict], reports: tuple[str, ...] = ()) -> bool:
     """Whether the records that can be read of a run each name another source commit. A run without one may be this
-    build's."""
-    named = {commit_of(records[name]) for name in OF_A_BUILD if name in records}
+    build's. `reports`: more records that name it."""
+    named = {commit_of(records[name]) for name in (*OF_A_BUILD, *reports) if name in records}
     return bool(named) and None not in named and build not in named
 
 
@@ -112,8 +112,8 @@ def _named(report: dict) -> list[str]:
     return [of["folder"] for of in report.get("shown_by") or [] if of["folder"] != report.get("stimuli_report")]
 
 
-def _kept(files: Files, run: Path, key: str, build: str,
-          shown: set[Path]) -> tuple[dict[str, Kept], list[str], list[str]]:
+def _kept(files: Files, run: Path, key: str, build: str, shown: set[Path],
+          reports: tuple[str, ...] = ()) -> tuple[dict[str, Kept], list[str], list[str]]:
     """The records in every folder that this check and the judge's own code look into, by the folder's name; why any of
     them refuses; and what a yes says. They are read here and nowhere else, before that code is asked, so nobody after
     this can take a damaged record for a missing one. It is let go only if the others beside it say that the run is
@@ -121,14 +121,14 @@ def _kept(files: Files, run: Path, key: str, build: str,
     found, bad, rests = {}, [], []
     for folder in sorted({run, *run.parent.glob(f"*-{key}-stim-*"), *run.parent.glob(f"*-{key}-sets-*"), *shown}):
         records, damaged = {}, {}
-        names = [*RECORDS, *(*OF_SHOWN, RULINGS) * (folder in shown)]
+        names = [*RECORDS, *(*OF_SHOWN, RULINGS) * (folder in shown), *reports]
         for path in (*(folder / name for name in names), *sorted(folder.glob("report.*.json"))):
             try:
                 if (record := files.record(path, list if path.name == RULINGS else dict)) is not None:
                     records[path.name] = record
             except Refused as error:
                 damaged[path.name] = error.reasons
-        found[folder.name] = Kept(folder, records, another := _of_another(build, records))
+        found[folder.name] = Kept(folder, records, another := _of_another(build, records, reports))
         if another:
             rests += [f"{folder.name} is another build's, and its {name} can't be read" for name in damaged]
         else:

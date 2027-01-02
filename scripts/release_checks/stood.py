@@ -15,6 +15,9 @@ from . import hangs, judge, restart, sets, worlds
 from .approvals import Files, Found, Refused
 
 
+READINGS = ("live-report.json",)  # a reading's report, which says whose it was if its state is damaged
+
+
 def _commits(files: Files, folder: Path) -> set[str]:
     """The source commits that a run's records name, as far as they can be read. Who rests on them reads them again."""
     found = set()
@@ -79,7 +82,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signe
     found, seen, every = Found([], {}, []), [], {}
     try:
         realm = worlds.logs(report)
-        kept, damaged, rests = sets._kept(files, run, dungeon, build, since(files, run.parent, build))
+        kept, damaged, rests = sets._kept(files, run, dungeon, build, since(files, run.parent, build), READINGS)
     except Refused as error:
         return Found(error.reasons, {}, [])
     except sets.UNREAD as error:

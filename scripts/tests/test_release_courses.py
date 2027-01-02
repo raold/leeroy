@@ -77,6 +77,7 @@ class CourseTest(JudgedCase):
         self.output = f"worldserver-{datetime.fromtimestamp(self.now):{records.STAMP}}.out"
         self.write(self.output, UP, new=True)
         self.passes(60)
+        self.realm.tick(datetime.fromtimestamp(int(self.now) + 12), 541)  # every real one has such a line
         for name, lines in (("Server.log", records.good.BOOT.lines), ("Errors.log", records.ERRORS),
                             ("DungeonClear.log", ())):
             self.write(name, *lines, new=True)

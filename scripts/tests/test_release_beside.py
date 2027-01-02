@@ -734,12 +734,21 @@ class RestartTest(BesideCase):
                 self.setUp()
                 self.lacks_a_crash(self.realm.dump(at))
         self.setUp()
-        self.realm.dump(began - 1 / 60)
+        dump = self.realm.dump(began - 1 / 60)
+        said = self.refused(f"(?m)^REFUSED: .*-brc-live-.*: the server crashed, and .*: {re.escape(dump.name)}$")
+        self.assertNotIn("in which no world crashed", said)  # the run's before it, and the same build's
+        self.of_another(began - 1 / 30)
         self.realm.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
         self.goes_on()
-        (self.runs / f"{records.DAY + timedelta(hours=began + 2):{records.STAMP}}-brc-diag-ffffffff").mkdir()
-        self.realm.dump(began + 2)  # the next run's own
+        self.of_another(began + 2)
+        self.realm.dump(began + 2.1)  # the next run's own
         self.goes_on()
+
+    def of_another(self, hour):
+        """A run of another build that began at this hour."""
+        named = dict(self.source["revisions"], source="c" * 40)
+        self.sessions(f"{records.DAY + timedelta(hours=hour):{records.STAMP}}-brc-diag-ffffffff",
+                      source=dict(self.source, revisions=named))
 
     def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
         self.realm.server.unlink()
@@ -769,11 +778,14 @@ class RestartTest(BesideCase):
         self.approvals[:] = [f"restart {newer.parent} {sha(newer)}"]
         self.refused("restart_run: no signed line for 20261220_180000-brc-restart")
         self.approvals.append("restart_run 20261220_180000-brc-restart a member was pinned too late")
+        self.refused(f"crash: no signed line for {self.KILLED} ")  # only the newest one explains its own
+        self.approvals.append(f"crash {self.KILLED} {sha(self.realm.logs / self.KILLED)} killed on purpose by the test")
         self.assertIn("restart_run 20261220_180000-brc-restart a member was pinned too late", self.goes_on())
 
     def test_one_between_the_stimuli_and_the_end_of_the_sets_refuses(self):
         """It writes to the characters' database. One from before the stimuli was another build's."""
         self.restarted(6)
+        self.of_another(8)
         self.goes_on()
         for hour in (11, 12.5, 13.5):  # and one is made while the last session of the sets still plays
             with self.subTest(hour=hour):
