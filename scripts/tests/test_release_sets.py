@@ -1103,10 +1103,10 @@ class WorldTest(JudgedCase):
         self.assertIn("worldserver-20261219_152100.out (without a last word)", self.sign_between())
 
     def test_another_build_s_session_without_a_run_claims_no_more_than_its_first_world(self):
-        """And none if it never booted, as s3 of 20261224_231753-brc-diag-cec8970d. What came after may have been this
-        build's, started by hand."""
+        """And none if it never booted, as s3 of 20261224_231753-brc-diag-cec8970d, or if nobody knows it, since its
+        runner was stopped while that start was held. What came after may have been this build's, started by hand."""
         hand = began(BEFORE) + timedelta(hours=7)
-        for booted, before, own in ((False, 8, None), (True, 8, 1), (None, 8, 1), (True, 11, None)):
+        for booted, before, own in ((False, 8, None), (True, 8, 1), (None, 8, None), (True, 11, None)):
             with self.subTest(booted=booted, before=before):
                 self.setUp()
                 run, start = self.another(BEFORE), hand - timedelta(minutes=before)
