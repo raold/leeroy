@@ -260,7 +260,7 @@ def test_a_healthy_install_is_all_ok_with_its_notes(rig):
         "unvoiced": OK,
         "offline-raid": OK, "guild-raids": OK, "night-failures": NOTE,
         "evidence-cycles": OK, "selfie-queue": OK, "realm-screen": OK, "weekly-eval": OK,
-        "secret-gate": OK, "offline-days": OK, "training-lab": OK, "gpu-pause": OK, "gpu-run": OK,
+        "start-copy": OK, "secret-gate": OK, "offline-days": OK, "training-lab": OK, "gpu-pause": OK, "gpu-run": OK,
         "regear": OK,
         "owner-replies": OK, "conversation-lab": OK, "drama-threads": OK}
     assert checks["server-log"].text == "Server.log: cast 111 members, pinned 111 (floor 100)"
@@ -280,11 +280,11 @@ def test_the_command_prints_one_line_each_or_json_and_exits_by_the_fails(rig, ca
     argv = ["--root", str(rig.root), "--data-dir", str(rig.data)]
     assert health.main(argv, probes=rig.probes()) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 34 and lines[0].startswith("ok   authserver.exe running")
+    assert len(lines) == 35 and lines[0].startswith("ok   authserver.exe running")
     assert all(line[:5] in ("ok   ", "note ") for line in lines)
     assert health.main(argv + ["--json"], probes=rig.probes()) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and len(out["checks"]) == 34
+    assert out["ok"] is True and len(out["checks"]) == 35
     assert out["checks"][0] == {"name": "authserver", "status": "ok",
                                 "text": out["checks"][0]["text"]}
     rig.servers = [s for s in rig.servers if s.image != "authserver.exe"]
@@ -1133,7 +1133,7 @@ def test_new_checks_on_an_empty_old_schema(tmp_path):
                          (health._realm_scripts, (tmp_path,)),
                          (health._night_failures, (tmp_path, lambda p: open(p, "rb"))),
                          (health._evidence_cycles, ()), (health._selfie_queue, (NOW,)),
-                         (health._weekly_eval, ()), (health._secret_gate, ()),
+                         (health._weekly_eval, ()), (health._start_copy, ()), (health._secret_gate, ()),
                          (health._offline_days, (NOW,))]:
             result = fn(conn, *args)
             assert result.status == NOTE and "not set up" in result.text

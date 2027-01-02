@@ -1310,8 +1310,8 @@ def test_serve_snapshots_checks_and_stops(tmp_path, caplog):
         task = asyncio.create_task(serve(tmp_path, make_llm=lambda cfg: FakeLLM(),
                                          ollama_conf=conf, ready=apps.append))
         try:
-            async def connected():
-                while not (apps and apps[0].world.online):
+            async def connected():  # and the copy made, which a stop before its end would end
+                while not (apps and apps[0].world.online and list((tmp_path / "snapshots").glob("mind-start-*.db"))):
                     await asyncio.sleep(0.01)
             await asyncio.wait_for(connected(), 5.0)
             await apps[0].stop()

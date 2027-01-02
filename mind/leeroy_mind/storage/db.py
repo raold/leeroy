@@ -9,6 +9,7 @@ import time
 from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 import sqlite_vec
 
@@ -173,15 +174,16 @@ def snapshot(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
 
 
 async def snapshot_off_loop(conn: sqlite3.Connection, dir: Path, label: str, keep: int = 10,
-                            now: float | None = None) -> Path:
-    """snapshot() in a thread, so the loop goes on meanwhile. A cancel ends the copy at its next
+                            now: float | None = None, *, begun: Callable[[], None] | None = None) -> Path:
+    """snapshot() in a thread, so the loop goes on meanwhile. `begun` is called there once the
+    copy reads: nothing written later gets into it. A cancel ends the copy at its next
     step and is passed on once the thread is over: whoever cancelled may checkpoint or close the
     database next, and a checkpoint waits for a copy that still reads."""
     stop = threading.Event()
     # Not a task (as to_thread would need here): a closing loop cancels every task, and this one
     # would then count as done while its thread still copies.
     work = asyncio.get_running_loop().run_in_executor(
-        None, _copy, _main_file(conn), dir, label, keep, now, stop)
+        None, _copy, _main_file(conn), dir, label, keep, now, stop, begun)
     try:
         await asyncio.wait({work})
     except asyncio.CancelledError:
@@ -201,7 +203,7 @@ def _main_file(conn: sqlite3.Connection) -> Path:
 
 
 def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
-          stop: threading.Event | None = None) -> Path:
+          stop: threading.Event | None = None, begun: Callable[[], None] | None = None) -> Path:
     began = last_step = time.monotonic()
 
     def step(status: int, *_) -> None:
@@ -230,6 +232,8 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
             # starts the copy over, and a steady writer would keep it from ever ending.
             src.execute("BEGIN")
             src.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            if begun is not None:
+                begun()
             src.backup(out, pages=SNAPSHOT_PAGES, progress=step)
             ended = time.monotonic()
         os.replace(tmp, dest)
@@ -247,8 +251,9 @@ def _copy(main: Path, dir: Path, label: str, keep: int, now: float | None,
 
 
 def _prune(dir: Path, keep: int, label: str) -> None:
-    """The label's own snapshots (a same-second twin is mind-<label>-<n>-<stamp>.db) beyond the
-    newest `keep`."""
+    """Delete the label's own snapshots (a same-second twin is mind-<label>-<n>-<stamp>.db) beyond
+    the newest `keep`. One that cannot go, such as one open in another program, is logged and
+    left to the next prune: the new snapshot is whole either way."""
     own = re.compile(rf"^mind-{re.escape(label)}(?:-\d+)?-(\d{{8}}-\d{{6}})\.db$")
     snaps = []
     for p in dir.glob(f"mind-{label}-*.db"):
@@ -257,7 +262,11 @@ def _prune(dir: Path, keep: int, label: str) -> None:
             snaps.append((m.group(1), p.name, p))
     snaps.sort()
     for _, _, p in snaps[:max(0, len(snaps) - keep)]:
-        p.unlink(missing_ok=True)
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as e:
+            log("snapshot_not_pruned", level=logging.WARNING, code=error_code(e))
+            continue
         # what a later reader of the snapshot left beside it goes with it
         for suffix in ("-wal", "-shm", "-journal"):
             try:
