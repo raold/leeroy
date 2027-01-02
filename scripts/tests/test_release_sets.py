@@ -495,8 +495,7 @@ class HeldTest(JudgedCase):
         self.refused(f"attempts: .*{OLDER}")
 
     def test_so_is_one_that_left_no_report(self):
-        self.stim(OLDER)
-        (self.runs / OLDER / "report.json").rename(self.runs / OLDER / "progress.json")
+        self.stopped(OLDER)
         self.assertRegex(self.goes_on(), f"stimuli {OLDER} none older, without a report")
         self.hold(OLDER, OLDER)
         self.report.pop("attempts")
@@ -858,14 +857,36 @@ class WorldTest(JudgedCase):
         shutil.rmtree(self.runs / THRONE)
         self.stim(THRONE, kept=CRASHED)
         self.refused(f"crash: no signed line for {THRONE}/after-restart/Server.log")
-        shutil.rmtree(self.runs / THRONE)
-        self.stim(THRONE)
-        (self.runs / THRONE / "report.json").rename(self.runs / THRONE / "progress.json")  # it was stopped
-        (self.realm.logs / "worldserver-20261220_061100.out").unlink()
-        (self.realm.logs / "worldserver-20261220_064000.out").unlink()
-        for log in (self.runs / THRONE).glob("*/Server.log"):
-            log.unlink()
-        self.refused(f"crash: no signed line for {THRONE} none ")
+
+    def test_a_runner_that_was_stopped_leaves_one_world_without_a_log(self):
+        """It lists its logs only in its report, and it keeps one when the world has ended. Perhaps there was no such
+        world: between two it may wait for hours until nobody plays. And none that began after its last record stands
+        in for it."""
+        for run in (THRONE, OLDER):
+            with self.subTest(run=run):
+                self.setUp()
+                self.stopped(run)
+                self.realm.world(began(run) + timedelta(minutes=40))  # somebody's
+                self.goes_on()
+                first, last = (self.realm.logs / f"worldserver-{began(run) + timedelta(minutes=n):{records.STAMP}}.out"
+                               for n in (1, 11))
+                last.unlink()
+                unknown = f"crash: no signed line for {run} none [(]nobody knows whether {run} had one world more"
+                self.refused(unknown)
+                self.approvals = [f"crash {run} none it was stopped while it waited for a game to end"]
+                self.goes_on()
+                self.approvals = []
+                first.unlink()
+                self.assertNotIn("nobody knows", self.refused(f"{run}: 0 outputs of its worlds for 1 sessions"))
+                (self.runs / run / "before-restart" / "Server.log").unlink()
+                self.refused(unknown)
+
+    def test_a_list_of_logs_that_says_nothing_of_one_refuses(self):
+        for name, of in (("before-restart", None), ("before-restart", "0" * 64), ("Server.log", None)):
+            with self.subTest(name=name, of=of):
+                self.setUp()
+                self.stim(THRONE, native_logs={name: of})
+                self.refused(f"{THRONE}: its worlds can't be read [(]ValueError: .*{name}")
 
     def test_a_boot_that_was_refused_had_no_world(self):
         """As the first one of 20261224_135519-tjs-stim-3e7f985c."""
@@ -894,6 +915,22 @@ class WorldTest(JudgedCase):
                      "signed only with a cause")
         self.approvals = [f"crash {TESTED}/{its[1]['out']} none somebody cleaned up the disk"]
         self.goes_on()
+
+    def test_the_logs_that_such_a_restart_test_kept_are_counted_too(self):
+        """Its list may lack a world."""
+        its = [dict(name="w1", out="worldserver-20261220_173500.out")]
+        for listed in ([], its):
+            with self.subTest(listed=len(listed)):
+                self.setUp()
+                self.server_named(TESTED, build=self.source["worldserver_sha256"], worlds=listed)
+                self.log(self.runs / TESTED / "w1")
+                self.goes_on()
+                self.log(self.runs / TESTED / "w2")
+                self.refused(f"crash: no signed line for {TESTED} none [(]{TESTED}: 1 outputs of its worlds for 2 ")
+        shutil.rmtree(self.runs / TESTED / "w2")
+        (self.realm.logs / its[0]["out"]).unlink()
+        self.approvals = [f"crash {TESTED}/{its[0]['out']} none somebody cleaned up the disk"]
+        self.goes_on()  # one line for one world
 
     def test_no_line_is_asked_for_where_none_helps(self):
         """The sets' own check refuses for good, and so does that of their stimuli."""
@@ -929,7 +966,9 @@ class WorldTest(JudgedCase):
                  "this data folder names that server beside its own")
         self.assertIn(whose, self.refused(crashed))
         self.another(BEFORE, worldserver_sha256="9" * 64)
+        self.approvals = ["between 1 that build's own restart test, and it names no realm"]
         self.assertIn(f"{TESTED} names the server of build {'c' * 40}, and it is let go\n", self.goes_on())
+        self.approvals = []
         for build in (self.source["worldserver_sha256"], "8" * 64, None, ["9" * 64]):
             with self.subTest(build=build):
                 self.server_named(TESTED, ">> ABORTED", build=build)
@@ -951,6 +990,7 @@ class WorldTest(JudgedCase):
         run = self.another(BEFORE, worldserver_sha256="9" * 64)
         (run / "state.json").rename(run / "rounds-report.json")
         (run / "state.json").write_text("{", encoding="utf-8")
+        self.approvals = ["between 1 that build's own restart test, and it names no realm"]
         self.assertIn(f"{BEFORE} is another build's, and its state.json can't be read", self.goes_on())
 
     def test_a_run_s_own_commit_counts_before_a_server_that_it_names(self):
@@ -1054,6 +1094,85 @@ class WorldTest(JudgedCase):
         state = dict(source=dict(revisions=dict(source="c" * 40)), runs=None, sessions=None)  # nobody can read those
         (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
         self.assertIn("worldserver-20261219_152100.out (without a last word)", self.sign_between())
+
+    def test_another_build_s_session_without_a_run_claims_no_more_than_its_first_world(self):
+        """And none if it never booted, as s3 of 20261224_231753-brc-diag-cec8970d. What came after may have been this
+        build's, started by hand."""
+        hand = began(BEFORE) + timedelta(hours=7)
+        for booted, before, own in ((False, 8, None), (True, 8, 1), (None, 8, 1), (True, 11, None)):
+            with self.subTest(booted=booted, before=before):
+                self.setUp()
+                run, start = self.another(BEFORE), hand - timedelta(minutes=before)
+                state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+                state["sessions"].append(dict(state["sessions"][0], name="s2", native_logs={}, booted=booted,
+                                              started_at=start.timestamp()))
+                (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                records.dated(run / "state.json", began(BEFORE) + timedelta(minutes=30))
+                if own:
+                    self.realm.world(start + timedelta(minutes=own))
+                self.assertNotIn("no run claims", self.goes_on())
+                out = self.realm.world(hand, ">> ABORTED")
+                self.refused(self.whose(1, out.name))
+                self.assertIn(self.free(f"{out.name} (CRASHED)"), self.sign_between())
+
+    def elsewhere(self):
+        """Another realm, and what a report says of a run there."""
+        there = records.Realm(self.data / "elsewhere", "claude-brc-2")
+        return there, dict(self.preflight, layout=str(there.layout))
+
+    def test_another_build_s_run_claims_a_world_only_if_it_was_played_in_this_realm(self):
+        """By its sessions or by the time of its records. Its report names its layout by the path, its state only by
+        the hash of that file, and a run with both says which realm a hash is. If nobody knows, the world is named."""
+        here, other = self.source["layout_sha256"], "6" * 64
+        for name, digest, preflight in (
+                ("this one's hash", here, None), ("another's path", here, lambda there: there),
+                ("another's hash", other, None), ("nobody's hash", "7" * 64, None), ("no hash", None, None),
+                ("a hash of no form", [here], None), ("a path of no form", "7" * 64, lambda there: dict(layout=5)),
+                ("a preflight of no form", "7" * 64, lambda there: "x")):
+            with self.subTest(name=name):
+                self.setUp()
+                _, there = self.elsewhere()
+                known = self.another("20261219_090000-brc-control-88888888", layout_sha256=other)
+                (known / "report.json").write_text(json.dumps(dict(
+                    source=dict(self.source, layout_sha256=other), preflight=there)), encoding="utf-8")
+                run, second = self.another(BEFORE, layout_sha256=digest), began(BEFORE) + timedelta(minutes=40)
+                state = json.loads((run / "state.json").read_text(encoding="utf-8"))
+                state["sessions"].append(dict(state["sessions"][0], name="s2", native_logs={},
+                                              started_at=second.timestamp()))
+                state["runs"].append(dict(state["runs"][0], session="s2", record=dict(
+                    instance=8, startedAtMs=int((second + timedelta(seconds=90)).timestamp()) * 1000)))
+                (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
+                if preflight:
+                    (run / "report.json").write_text(json.dumps(dict(
+                        source=state["source"], preflight=preflight(there))), encoding="utf-8")
+                for path in run.glob("*.json"):
+                    records.dated(path, began(BEFORE) + timedelta(minutes=30))
+                outs = [self.realm.world(began(BEFORE) + timedelta(minutes=n), ">> ABORTED").name for n in (20, 41)]
+                if name == "this one's hash":
+                    self.assertNotIn("no run claims", self.goes_on())
+                else:
+                    self.refused(self.whose(2, *outs))
+
+    def test_a_run_of_this_build_in_another_realm_answers_for_no_world_of_this_one(self):
+        """Its own check looks for its worlds there. So somebody else has to ask for those here, whatever came next."""
+        last = "20261220_200000-tott-tries-x-1234abcd"
+        for name, after in (("nothing", None), ("its own", self.sessions), ("another's", self.another)):
+            with self.subTest(name=name):
+                self.setUp()
+                realm, there = self.elsewhere()
+                run = self.sessions(last)
+                (self.realm.logs / "worldserver-20261220_200100.out").unlink()
+                realm.world("20:01", minutes=15)
+                (run / "report.json").write_text(json.dumps(dict(source=self.source, preflight=there)),
+                                                 encoding="utf-8")
+                for path in run.glob("*.json"):
+                    records.dated(path, began(last) + timedelta(minutes=30))
+                if after:
+                    after(FOLLOWS)
+                self.assertNotIn("no run claims", self.goes_on())
+                out = self.realm.world("20:05", ">> ABORTED")
+                self.refused(self.whose(1, out.name))
+                self.assertIn(self.free(f"{out.name} (CRASHED)"), self.sign_between())
 
     def sign_between(self):
         self.approvals = ["between 1 the older build, its own first lines say so"]

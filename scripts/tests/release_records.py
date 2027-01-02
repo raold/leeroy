@@ -26,7 +26,7 @@ sys.path[:0] = [str(ROOT / "dojo"), str(ROOT / "dojo" / "tests")]
 import test_brc_judge as good  # noqa: E402 - the dojo's own whole runs of Blackrock
 import test_sota as match  # noqa: E402 - and its made-up matches
 from instance_lines import pulls_of, told  # noqa: E402 - what the stimuli's own instances write
-from leeroy_dojo.realm import basis, brc, ids, sets, sota  # noqa: E402
+from leeroy_dojo.realm import basis, brc, ids, sets, sota, stim  # noqa: E402
 
 DAY = datetime(2026, 12, 20)
 STAMP = "%Y%m%d_%H%M%S"
@@ -440,6 +440,15 @@ class JudgedCase(unittest.TestCase):
                              for name, of in (lines or LINES).items()], instances=PULLS)
         (run / "report.json").write_text(json.dumps(dict(said, **more)), encoding="utf-8")
         return dated(run / "report.json", at + timedelta(minutes=30))
+
+    def stopped(self, folder):
+        """A stimulus run whose runner was stopped under its second world: what it writes down as it goes, by its own
+        code, and no log of that world."""
+        report = self.stim(folder)
+        stim.save_progress(report.parent, json.loads(report.read_text(encoding="utf-8")))
+        report.unlink()
+        shutil.rmtree(report.parent / "after-restart")
+        return dated(report.with_name("progress.json"), began(folder) + timedelta(minutes=12))
 
     def judged_by(self, commit):
         """These sets and their stimuli, judged by another commit."""

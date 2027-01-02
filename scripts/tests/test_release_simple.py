@@ -1225,6 +1225,17 @@ class StimulusTest(SimpleCase):
         (self.runs / STIM / "live-report.json").write_text("{}", encoding="utf-8")
         self.refused(f"judge: its own code also read {STIM}/live-report.json, and nothing here looked at it")
 
+    def test_a_runner_that_was_stopped_leaves_one_world_without_a_log(self):
+        """As by the rule for passed sets, which has the cases."""
+        for run in (OLDER, records.THRONE):
+            with self.subTest(run=run):
+                self.setUp()
+                self.stopped(run)
+                self.realm.world(began(run) + timedelta(minutes=40))  # somebody's
+                self.goes_on()
+                (self.realm.logs / f"worldserver-{began(run) + timedelta(minutes=11):{records.STAMP}}.out").unlink()
+                self.refused(f"crash: no signed line for {run} none [(]nobody knows whether {run} had one world more")
+
     def test_what_the_judge_s_own_code_can_t_say_refuses(self):
         """Nobody else asks for a failing line in the build's other stimuli, so no answer must not read as none."""
         start = "    for run in reversed(_stim_runs(layout, table, source)):\n"
