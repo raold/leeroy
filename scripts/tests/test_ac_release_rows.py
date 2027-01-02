@@ -803,6 +803,16 @@ class CutTest(RowsCase):
         self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
         self.assertTrue(all(self.machine.servers().values()))
 
+    def test_before_the_tables_were_kept_there_is_nothing_to_put_back(self):
+        self.release._keep_tables = self.raises
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.run_("tables", refuses="^these tables weren't kept yet when it broke off, so no part had begun and "
+                                    "nothing has to be put back: .*ac-release-rows.py'? back --go")
+        self.run_("back")
+        self.untouched(restarted=True)
+
     def test_tables_that_are_back_by_half_are_told_as_well_once_a_server_has_run(self):
         """`tables` refuses then, so it would be a dead end."""
         self.cut(rows=noted(MAP))
