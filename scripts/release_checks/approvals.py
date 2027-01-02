@@ -17,7 +17,8 @@ FINDINGS = {"bots-inside": "bots stand inside a dungeon or raid at the release, 
 # How many words of a line name its thing, behind the first.
 NAMES = dict(guard=0, rounds=0, restart=0, finding=1, reading=1, restart_run=1, rows_unknown=1, merges=2, strand=2,
              crash=2, set_run=3, rounds_run=1, simple=1, without=1, lost_run=2, reading_run=2, failed_bar=2,
-             no_verdict=1, hang=4, holds=0, no_tick=1, no_regroup=1)
+             no_verdict=1, hang=4, holds=0, no_tick=1, no_regroup=1,
+             between=1)
 
 
 def again(does, tries: int = 5):
@@ -103,6 +104,7 @@ class Files:
     def __init__(self):
         self.shas: dict[Path, str] = {}
         self.absent: set[Path] = set()
+        self.apart: set[Path] = set()  # the outputs and crash dumps that stood.py finds to be no run's
 
     def read(self, path: Path) -> bytes:
         try:

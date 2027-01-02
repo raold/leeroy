@@ -355,11 +355,13 @@ def _own(session: Session, found: list[worlds.World], until: str) -> list[worlds
             if not session.runs or world.began <= f"{session.start + worlds.SOON:{worlds.STAMP}}"]
 
 
-def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool) -> tuple[list[worlds.World], list[str]]:
+def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool,
+          rests: bool = True) -> tuple[list[worlds.World], list[str]]:
     """Every Server.log in a run's folder, each as it was kept, and what is missing or changed. A run that decides kept
-    one of every session. Another one may have been killed before it did."""
+    one of every session. Another one may have been killed before it did. If nothing rests on a run, one that is gone
+    stands against nothing: its world's output is asked as well, and needs a line if it is gone too."""
     named = {f"{name}/Server.log": logs.get("Server.log") for name, logs in sessions.items()
-             if decides or logs.get("Server.log")}
+             if decides or logs.get("Server.log") and (rests or (run / name / "Server.log").is_file())}
     there = [f"{path.parent.name}/{path.name}" for path in sorted(run.glob("*/Server.log"))]
     return worlds.kept(files, run, named | {name: files.sha(run / name) for name in there if name not in named})
 
@@ -380,7 +382,8 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], 
             bad.append(why)
         elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
             unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
-    logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides)
+    logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides,
+                       decides or shown)
     count = sum(log.file.rpartition("/")[0] not in unseen for log in logs)
     if not bad and len(found) < count:
         bad.append(f"{run.name}: {len(found)} outputs of its worlds for {count} sessions")

@@ -186,7 +186,7 @@ def _no_result(report: dict | None) -> str:
     return why or ("" if report.get("ok") is True else "it says no")
 
 
-def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dungeon: str,
+def _worlds(files: Files, kept: list[sets.Kept], runs: stood.Runs, realm: Path, source: dict, dungeon: str,
             found: Found) -> tuple[list[Played], dict[str, str], list[str], hangs.Seen]:
     """How every world of the build ended, whatever was played in it: the folders that full runs may be in, each world
     with what a yes says of its end, the folders of rounds or sets that are still being played, and every world for
@@ -204,7 +204,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
             found.bad.append(f"{folder.name}: no state.json, so nobody knows which full runs it had")
         try:
             home, sessions, its, crashed = stood.of(files, folder, records, realm)
-            found.bad.extend(crashed)
+            found.bad.extend(why + runs.unknown.get(folder, "") for why in crashed)
             seen.append((home, its))
             tests = folder.name == newest
             every.update(stood.ends(its, tests))
@@ -216,7 +216,8 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
                                  "its runs are counted yet")
                 going += [folder.name] * (full in rule.counted)
                 continue
-            own, against, needs = stood.asked(files, folder, home, sessions, its, shown=full in rule.counted)
+            own, against, needs = stood.asked(files, folder, records, home, sessions, its,
+                                               shown=full in rule.counted)
             told, torn = _told(files, folder, state, home) if full and state is not None else ({}, "")
         except sets.UNREAD as error:
             found.bad.append(stood.unread(folder, error))
@@ -500,9 +501,8 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if damaged:
             raise Refused(damaged)  # nothing that rests on them can be asked
         if by is not None:
-            sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, build, by,
-                        dungeon, (word, reason), signed, found)
-            stood.between(files, runs.last, worlds.logs(report), found)
+            sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, runs, build,
+                        by, dungeon, (word, reason), signed, found)
     except Refused as error:
         found.bad.extend(error.reasons)
     except sets.UNREAD as error:
@@ -511,11 +511,15 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
 
 
 def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kept], kept: dict[str, sets.Kept],
-          build: str, by: str, dungeon: str, word: tuple[str | None, str], signed: Path,
+          around: stood.Runs, build: str, by: str, dungeon: str, word: tuple[str | None, str], signed: Path,
           found: Found) -> dict[str, str]:
     """What the judge's own code and the build's folders say, into `found`."""
     realm, source = worlds.logs(report), report["source"]
-    played, every, going, seen = _worlds(files, mine, realm, source, dungeon, found)
+    apart = stood.between(files, around, mine, realm)
+    found.bad.extend(apart.bad)
+    found.needs.update(apart.needs)
+    found.rests.extend(apart.rests)
+    played, every, going, seen = _worlds(files, mine, around, realm, source, dungeon, found)
     judged = [its for its in played if not its.other and not its.beside]
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
         [its.folder.name for its in judged]))

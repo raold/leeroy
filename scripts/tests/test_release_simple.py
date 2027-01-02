@@ -911,6 +911,7 @@ class EvidenceTest(SimpleCase):
     def test_so_does_its_dump_in_the_time_of_any_run_of_the_build(self):
         """An access violation has no word in the world's own output (2026-12-24), and one came after the last line of
         a world that had played everything."""
+        self.another(records.BEFORE)
         (self.runs / LATER).mkdir()
         self.realm.world("16:01")
         (self.realm.server.parent / "Crashes").mkdir()  # the yes says whether it is there
@@ -921,16 +922,17 @@ class EvidenceTest(SimpleCase):
                 dump = self.realm.dump(hour)
                 self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
                 dump.unlink()
-        self.realm.dump(-1)  # before the first run of the build
+        self.realm.dump(-8.78)  # under another build's run
         self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
         self.assertEqual(self.goes_on(), before)
 
     def test_a_yes_names_the_folder_in_which_it_found_none(self):
         """The server makes it at its first crash, so a folder that isn't there says only that none came before."""
+        self.another(records.BEFORE)
         where = str(self.realm.server.parent / "Crashes")
         self.assertIn(f"crash dumps from the time of this build's runs: none in {where}, which isn't there: the server "
                       "makes it at its first crash\n", self.goes_on())
-        self.realm.dump(-1)
+        self.realm.dump(-8.78)  # under that run
         self.assertIn(f"crash dumps from the time of this build's runs: none in {where}\n", self.goes_on())
 
     def test_without_the_server_beside_it_nobody_knows_whether_that_is_the_place(self):
@@ -1083,7 +1085,7 @@ class EvidenceTest(SimpleCase):
         """As by the rule for passed sets, which has the cases."""
         self.stim(records.THRONE)
         self.goes_on()
-        (self.realm.logs / "worldserver-20261220_073100.out").unlink()
+        (self.realm.logs / "worldserver-20261220_060100.out").unlink()
         self.refused(f"crash: no signed line for {records.THRONE} none ")
 
     def test_a_run_whose_state_lacks_its_sessions_refuses(self):

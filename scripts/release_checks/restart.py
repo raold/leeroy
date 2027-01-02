@@ -140,7 +140,7 @@ def _worlds(files: Files, folder: Path, realm: Path, text: str) -> str | None:
     if len(killed) != 1 or not killed[0].up or killed[0].ended:
         return (f"in its {KILLED} line the output of the one world that it killed, worldserver-<date>_<time>.out, one "
                 f"that began in the time of {folder.name}")
-    if dumps := worlds.dumps(folder, realm):
+    if dumps := worlds.dumps(files, folder, realm):
         return f"a time in which no world crashed: {', '.join(dumps)}"
     if killed[0].broke:
         return f"a world that somebody killed: {killed[0].file} says itself why it ended"

@@ -836,7 +836,7 @@ class WorldTest(JudgedCase):
                     self.sessions(folder)
                 next((self.runs / folder).glob("*/Server.log")).unlink()
                 self.goes_on()
-                for out in self.realm.logs.glob("worldserver-20261220_07*.out"):
+                for out in self.realm.logs.glob("worldserver-20261220_0[67]*.out"):
                     out.unlink()
                 self.refused(f"crash: no signed line for {folder}(/s1)? none ")
 
@@ -844,12 +844,12 @@ class WorldTest(JudgedCase):
         """They keep no state. Three dungeons were played on one build in one night (2027-01-02)."""
         self.stim(THRONE)
         self.goes_on()
-        (self.realm.logs / "worldserver-20261220_073100.out").unlink()
+        (self.realm.logs / "worldserver-20261220_060100.out").unlink()
         self.refused(f"crash: no signed line for {THRONE} none [(]{THRONE}: 1 outputs of its worlds for 2 sessions; "
                      "signed only with a cause")
         self.approvals = [f"crash {THRONE} none somebody cleaned up the disk"]
         self.goes_on()
-        self.realm.world("07:50")  # somebody's, after its report
+        self.realm.world("06:40")  # somebody's, after its report
         self.goes_on()
         log = self.runs / THRONE / "after-restart" / "Server.log"
         log.write_text(CRASHED, encoding="utf-8")
@@ -861,14 +861,14 @@ class WorldTest(JudgedCase):
         shutil.rmtree(self.runs / THRONE)
         self.stim(THRONE)
         (self.runs / THRONE / "report.json").rename(self.runs / THRONE / "progress.json")  # it was stopped
-        (self.realm.logs / "worldserver-20261220_074100.out").unlink()
-        (self.realm.logs / "worldserver-20261220_075000.out").unlink()
+        (self.realm.logs / "worldserver-20261220_061100.out").unlink()
+        (self.realm.logs / "worldserver-20261220_064000.out").unlink()
         self.refused(f"crash: no signed line for {THRONE} none ")
 
     def test_an_older_kind_of_run_names_its_one_world_s_logs_alone(self):
         self.stim(THRONE, ends=(ENDED,), native_logs={"Server.log": "0" * 64, "Ticks.log": "1" * 64})
         self.goes_on()
-        (self.realm.logs / "worldserver-20261220_073100.out").unlink()
+        (self.realm.logs / "worldserver-20261220_060100.out").unlink()
         self.refused(f"crash: no signed line for {THRONE} none [(]{THRONE}: 0 outputs of its worlds for 1 sessions")
 
     def test_the_restart_test_of_another_dungeon_lists_its_worlds(self):

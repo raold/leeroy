@@ -86,9 +86,8 @@ def later(folder: Path, began: str) -> bool:
     return any(name[1] > began for path in folder.glob("worldserver-*.out") if (name := OUTPUT.fullmatch(path.name)))
 
 
-def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
-    """Every world that began in the run's time, whoever started it."""
-    spans = times(run, sessions)
+def among(files: Files, folder: Path, spans: list[tuple[str, str]]) -> list[World]:
+    """Every world of this realm that began in these times, whoever started it."""
     outputs = {path: OUTPUT.fullmatch(path.name) for path in sorted(folder.glob("worldserver-*.out"))}
     if strange := [path.name for path, name in outputs.items() if name is None]:
         raise ValueError(f"nobody knows when the world of {', '.join(strange)} began")
@@ -96,6 +95,11 @@ def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
     return [_read(files, path, path.name, began=name[1], last=path.stat().st_mtime, realm=folder.parent.name,
                   newest=name[1] == newest)
             for path, name in outputs.items() if any(start <= name[1] < end for start, end in spans)]
+
+
+def of(files: Files, run: Path, folder: Path, sessions=()) -> list[World]:
+    """Every world that began in the run's time, but for those of which stood.py found that they are no run's."""
+    return [world for world in among(files, folder, times(run, sessions)) if folder / world.file not in files.apart]
 
 
 def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[World], list[str]]:
@@ -139,11 +143,15 @@ def crashes(folder: Path) -> Path:
     return server.parent / "Crashes"
 
 
-def dumps(run: Path, folder: Path, sessions=()) -> list[str]:
-    """What the realm's server left of its crashes in the run's time. Of some the output has no word."""
-    spans = times(run, sessions)
-    return [path.name for path in sorted(crashes(folder).glob("*.dmp"))
-            if any(start <= stamp(path.stat().st_mtime) < end for start, end in spans)]
+def fell(folder: Path, spans: list[tuple[str, str]]) -> dict[Path, str]:
+    """What this realm's server left of its crashes in these times, each with its own."""
+    found = {path: stamp(path.stat().st_mtime) for path in sorted(crashes(folder).glob("*.dmp"))}
+    return {path: at for path, at in found.items() if any(start <= at < end for start, end in spans)}
+
+
+def dumps(files: Files, run: Path, folder: Path, sessions=()) -> list[str]:
+    """What it left of them in the run's time. Of some the output has no word."""
+    return [path.name for path in fell(folder, times(run, sessions)) if path not in files.apart]
 
 
 def no_dumps(folders) -> str:
@@ -152,9 +160,10 @@ def no_dumps(folders) -> str:
                      for where in sorted({crashes(folder) for folder in folders}))
 
 
-def crashed(found: list[World], run: Path, folder: Path, sessions=()) -> list[str]:
+def crashed(files: Files, found: list[World], run: Path, folder: Path, sessions=()) -> list[str]:
     """What shows that the server itself crashed under the run."""
-    shown = [f"{world.file} says itself why it ended" for world in found if world.broke] + dumps(run, folder, sessions)
+    shown = [f"{world.file} says itself why it ended" for world in found if world.broke] + dumps(
+        files, run, folder, sessions)
     return [f"{run.name}: the server crashed, and no signed line lifts that: {', '.join(shown)}"] if shown else []
 
 
