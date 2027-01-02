@@ -135,8 +135,8 @@ def between(files: Files, runs: Runs, mine: list[sets.Kept], realm: Path,
     leaves the paths out that this gives back, and every other check still counts them.
 
     A run claims each that began before it was over, and what its sessions were played in. Of another build's session
-    that no run was played in, that is only the first world, if it came soon. This build's sets that went on beside
-    another build's run claim every one from there to the next run.
+    that no run was played in, that is only the first world, if it came soon and the state says that it booted. This
+    build's sets that went on beside another build's run claim every one from there to the next run.
 
     Only a run of this realm claims anything here. Of another build's that has to be known, or its worlds are named.
     One of this build claims where its own check looks for its worlds, so that somebody asks for each (PM, 2027-01-02).
@@ -158,7 +158,7 @@ def _between(files: Files, runs: Runs, mine: list[sets.Kept], realm: Path, behin
             claims.append((start, min(_done(folder, True), worlds.times(folder, [start])[1][1])))
         elif of.played:
             claims.append((start, f"{of.played:{worlds.STAMP}}"))
-        elif of.booted is not False:
+        elif of.booted:  # a runner that was stopped while the start was held may have had no world
             claims += [(at, at) for at in starts if start <= at <= soon][:1]
     for before, after in zip([None, *runs.dated], [*runs.dated, None]):
         own = before in ours and before in here  # its own check counts every world up to the next run's folder
