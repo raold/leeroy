@@ -921,8 +921,10 @@ class WorldTest(JudgedCase):
         self.assertNotIn("a world that crashed after", self.refused("the server crashed, and no signed line lifts"))
 
     def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
+        self.another(BEFORE)
         self.realm.server.unlink()
-        self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in ")
+        said = self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in ")
+        self.assertIn(f"{BEFORE}: its worlds can't be read (ValueError: no worldserver.exe in ", said)
 
     def test_so_does_the_log_that_the_sets_kept_of_a_session(self):
         self.ends[SETS, "s2"] = HALTED
