@@ -15,7 +15,7 @@ def _config(tmp_path, settings):
 def test_missing_file_or_section_defaults_on(tmp_path):
     path = tmp_path / "missing.toml"
     assert load_realm_config(path) == RealmConfig(
-        enabled=True, gank_human=True, trial_rank=4, member_cap=120,
+        enabled=True, trial_rank=4, member_cap=120,
         his_birthday="", guild_anniversary="")
     path.write_text('[human]\nnickname = "example"\n', encoding="utf-8")
     assert load_realm_config(path) == RealmConfig()
@@ -27,11 +27,18 @@ def test_partial_settings_keep_other_defaults_and_accept_utf8_bom(tmp_path):
     assert load_realm_config(path) == RealmConfig(enabled=True)
 
 
-@pytest.mark.parametrize("key", ["enabled", "gank_human"])
 @pytest.mark.parametrize("value", ['1', '0', '"true"', '[]', '{}'])
-def test_switches_require_toml_booleans(tmp_path, key, value):
-    with pytest.raises(ConfigError, match=rf"realm\.{key}"):
-        load_realm_config(_config(tmp_path, f"{key} = {value}\n"))
+def test_the_switch_requires_a_toml_boolean(tmp_path, value):
+    with pytest.raises(ConfigError, match=r"realm\.enabled"):
+        load_realm_config(_config(tmp_path, f"enabled = {value}\n"))
+
+
+@pytest.mark.parametrize("value", ["true", "false", '"local-value-sentinel"'])
+def test_the_retired_ganker_switch_is_told_and_turns_nothing_off(tmp_path, caplog, value):
+    """Nothing ever read it. An old mind.toml that still sets it keeps its Realm."""
+    cfg = load_realm_config(_config(tmp_path, f"gank_human = {value}\ntrial_rank = 5\n"))
+    assert cfg == RealmConfig(trial_rank=5) and not hasattr(cfg, "gank_human")
+    assert "realm.gank_human is ignored" in caplog.text and "sentinel" not in caplog.text
 
 
 @pytest.mark.parametrize("rank", [2, 9])

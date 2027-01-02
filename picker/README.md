@@ -10,8 +10,7 @@ The picker only orders drafts that exist. It is no content filter: no line is le
 for what it says, and gate P0 (`leeroy_mind/turing/pickergate.py`) refuses a picker that avoids
 explicit drafts.
 
-It is GPL-3.0-or-later ([LICENSE](LICENSE)): the Apache-2.0 libraries it needs may not go into the mind,
-which is GPL-2.0-only.
+It is GPL-3.0-or-later ([LICENSE](LICENSE)); the mind is GPL-2.0-or-later.
 
 ## Setting it up
 
