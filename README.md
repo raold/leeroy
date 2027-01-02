@@ -964,7 +964,8 @@ temporary repositories, synthetic databases and stub services.
 A dungeon that the dojo has judged goes live with `ac-release-judged.py`, started
 from a checkout of `main` and never from the live one. It rests on
 `ac-release-native.py`, which reads the evidence: the dojo's reports and the lines
-a person has signed.
+a person has signed. Its `restart` reads a finished restart test alone, with the
+same code, so that whatever lacks in it is known right after the test.
 
 ```bash
 python scripts/ac-release-judged.py check ...   # read, rehearse and say how the gate stands; changes nothing live
