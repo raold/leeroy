@@ -289,6 +289,9 @@ class Release(judged.Release):
         if (how := self.notes.steps().get("rows", "not begun")) not in ("begun", "done"):
             raise Refused([f"rows: {how}, so nothing of this release is in these tables, and what is may be a later "
                            "one's"])
+        if not self.notes.holds("tables before"):
+            raise Refused(["these tables weren't kept yet when it broke off, so no part had begun and nothing has to "
+                           f"be put back: {self.command('back', self.out)}"])
         if self._server_ran():
             raise Refused(["a server has run since the first part, so these tables may hold what it wrote: this goes "
                            "to the PM"])
