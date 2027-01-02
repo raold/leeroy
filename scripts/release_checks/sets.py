@@ -5,8 +5,8 @@ The judge's own code judges the folder again, and says what the machine's guard 
 which runs the build had. It is never this checkout's copy (`judge`).
 
 What this can't know: sets of the same build in the data folder of another realm, a run whose folder was gone before the
-sets were judged, and a crash in a run of the build that no signed line names. The rounds and readings are in
-beside.py."""
+sets were judged. Whether the server crashed in any other run of the build is asked in stood.py. The rounds and readings
+are in beside.py."""
 from __future__ import annotations
 
 from datetime import datetime
