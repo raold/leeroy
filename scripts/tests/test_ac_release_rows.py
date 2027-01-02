@@ -79,7 +79,11 @@ class RowsCase(ReleaseCase):
         self.addCleanup(setattr, MadeUpServer, "at", Path("patches", "install"))
         self.proof.mkdir()
         with contextlib.redirect_stdout(io.StringIO()):
-            self.rows.proof.prove(self.machine, self.a_dump(), self.proof, server=MadeUpServer, run=release_parts.run)
+            try:
+                self.rows.proof.prove(self.machine, self.a_dump(), self.proof, server=MadeUpServer,
+                                      run=release_parts.run)
+            except self.refused_ as error:
+                self.fail(f"there is no proof to begin with: {error}")
         self.args = types.SimpleNamespace(run=self.root.parent / "runs/stim", sha="", approvals="", build=self.build,
                                           dungeon="sc", settings=self.settings, live=self.brc, proof=self.proof)
         self.release = self.a_release(self.out)
