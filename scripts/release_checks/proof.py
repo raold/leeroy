@@ -77,8 +77,8 @@ class Mysql:
         if made.returncode:
             raise Refused([f"the copy's MySQL couldn't be made: {log}"])
         self.running = self._popen(
-            [server, "--no-defaults", f"--datadir={self.data}", f"--tmpdir={brief}", f"--log-error={log}",
-             f"--port={self.port}",
+            [server, "--no-defaults", "--no-monitor",  # else this is a program that starts the server and watches it
+             f"--datadir={self.data}", f"--tmpdir={brief}", f"--log-error={log}", f"--port={self.port}",
              "--bind-address=127.0.0.1", "--mysqlx=0", "--skip-log-bin", "--skip-name-resolve",
              f"--sql-mode={self.mode}", "--innodb-buffer-pool-size=512M", "--innodb-flush-log-at-trx-commit=0",
              f"--init-file={begin.as_posix()}"],
@@ -93,7 +93,7 @@ class Mysql:
                 raise Refused([f"the copy's MySQL ended at its start: {log}"])
             self._wait(APART_S)
         self._is_the_copy()
-        print(f"the copy's own MySQL runs on 127.0.0.1:{self.port}, in {self.data}")
+        print(f"the copy's own MySQL runs on 127.0.0.1:{self.port}, in {self.data}, as process {self.running.pid}")
 
     def _where(self, login: str = OWN) -> subprocess.CompletedProcess:
         return self._asked("mysql.exe", "-N", "-B", "-r", "-e", "SELECT @@port, @@datadir", login=login)
@@ -233,7 +233,9 @@ def prove(machine, dump: Path, out: Path, server=Mysql, run=subprocess.run) -> N
         raise Refused([f"{out / PROOF} is there already: another proof needs another folder"])
     folder = out / "proof"
     if (left := folder / "mysql" / PID).is_file():
-        began = machine.began(pid := int(left.read_text(encoding="utf-8")))
+        if not (pid := left.read_text(encoding="utf-8", errors="replace").strip()).isdecimal():
+            print(f"{left} holds no number, so nobody can say here whether an earlier proof's MySQL still runs")
+        began = machine.began(int(pid)) if pid.isdecimal() else None
         if began is not None and began <= left.stat().st_mtime:  # a later one only got its number
             raise Refused([f"the MySQL of an earlier proof still runs in {left.parent} (pid {pid}): a proof that is "
                            "killed leaves it. Nobody needs it, so end that program first"])
