@@ -765,6 +765,15 @@ def test_fine():
         self.assertIn("fails, and that is known: tests/test_talk.py::test_it[...]",
                       self.run_it("aside", "--merge", self.plan))
 
+    def test_a_failure_that_pytest_counts_and_does_not_name_is_not_known(self):
+        """A known test whose clean-up fails as well is one name and two failures."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        said = 1, "1 failed, 5 passed, 1 error in 0.10s", ["tests/test_talk.py::test_it"], []
+        with patch.object(self.script, "_pytest", return_value=said):
+            self.refused_check("the tests of mind fail on the merged tree: 1 failed, 5 passed, 1 error",
+                               "--known", "tests/test_talk.py::test_it", self.WHY)
+
     def test_tests_that_never_end_are_stopped(self):
         self.write(self.root, {self.TALK: self.MINE})
         self.rehearse({self.TALK: self.THEIRS, "mind/tests/test_talk.py":
