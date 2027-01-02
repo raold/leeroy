@@ -67,7 +67,8 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str,
     else:
         parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
             files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
-        parts.append(stood.check(files, run, report, dungeon, build, signed, parts[0].rests))
+        parts.append(stood.check(files, run, report, dungeon, build, signed, [
+            line for part in parts for line in part.rests]))
     if not runs_it:
         parts.insert(1, _strand(files, Path(repo), [run.parent, Path(runs)], report, build, without))
     needs = approvals.findings()

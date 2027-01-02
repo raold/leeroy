@@ -1,17 +1,17 @@
 """Whether the server stood on a build: it crashed and hung in no world of it, whatever was played there. No signed line
-lifts a crash, and each hang needs one with its cause, as in `hangs` (PM, 2027-01-01).
+lifts a crash. Each hang needs one with its cause, as in `hangs`, and so has each world that didn't end in order, since
+one that was killed in the middle of a hang looks like that (PM, 2027-01-01).
 
 The sets' own rule reads the folders of the dungeon's sets and stimuli, and those that were shown to the judge. A full
 run, or a test of another dungeon, was played on the same server, so this looks into every folder of the build. The
 simpler rule goes through them all by itself and asks each one here.
 
-What this can't know: a run whose folder is gone, and one in the data folder of another realm. By the sets' rule also a
-world of such another run that ended without a word and left no dump: there nobody asks why."""
+What this can't know: a run whose folder is gone, and one in the data folder of another realm."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from . import hangs, judge, sets, worlds
+from . import hangs, judge, restart, sets, worlds
 from .approvals import Files, Found, Refused
 
 
@@ -52,14 +52,31 @@ def unread(folder: Path, error: Exception) -> str:
     return f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})"
 
 
+def newest_test(mine: list[sets.Kept], dungeon: str) -> str:
+    """The folder of the newest restart test, which has its own check of how its worlds ended. An older one's killed
+    world needs its line like any."""
+    return max((its.folder.name for its in mine if restart.is_one(its.folder, dungeon)), default="")
+
+
+def ends(its: list[worlds.World], tests: bool) -> dict[str, str]:
+    """What a yes says of each world that didn't end in order, by its output. `tests`: the newest restart test's."""
+    return {world.file: "" if world.up and world.ended else f"{world.file}{', by the restart test' * tests}"
+            for world in its}
+
+
+def told(every: dict[str, str], folders: int) -> str:
+    return (f"worlds of this build: {len(every)}, in {folders} run folders; not in order: "
+            + (", ".join(filter(None, every.values())) or "none"))
+
+
 def no_dumps(seen: hangs.Seen) -> str:
     return "crash dumps from the time of this build's runs: none in " + worlds.no_dumps(home for home, _ in seen)
 
 
-def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signed: Path, told: list[str]) -> Found:
-    """Whether it did in every run of the build, beside the sets in `run`. `told`: what the sets' own check says already
-    of damaged records that are another build's."""
-    found, seen = Found([], {}, []), []
+def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signed: Path, said: list[str]) -> Found:
+    """Whether it did in every run of the build, beside the sets in `run`. `said`: what a yes says already, also of
+    damaged records that are another build's."""
+    found, seen, every = Found([], {}, []), [], {}
     try:
         realm = worlds.logs(report)
         kept, damaged, rests = sets._kept(files, run, dungeon, build, since(files, run.parent, build))
@@ -68,17 +85,21 @@ def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signe
     except sets.UNREAD as error:
         return Found([f"report.json: an entry of it can't be read ({type(error).__name__}: {error})"], {}, [])
     found.bad.extend(damaged)
-    found.rests.extend(line for line in rests if line not in told)
-    for folder, records, another in kept.values():
-        if another:
-            continue
+    mine = [its for its in kept.values() if not its.another]
+    newest = newest_test(mine, dungeon)
+    for folder, records, _ in mine:
         try:
             home, _, its, crashed = of(files, folder, records, realm)
-            found.bad.extend(crashed)
-            seen.append((home, its))
         except sets.UNREAD as error:
             found.bad.append(unread(folder, error))
-    if not found.bad:
-        found.rests.append(no_dumps(seen))
+            continue
+        found.bad.extend(crashed)
+        seen.append((home, its))
+        every.update(ends(its, folder.name == newest))
+        if folder.name != newest:
+            against, needs = worlds.ended(its, folder)
+            found.bad.extend(against)
+            found.needs.update(needs)
+    found.rests.extend([*(line for line in rests if line not in said), told(every, len(mine)), no_dumps(seen)])
     hung = hangs.check(files, seen, signed)
-    return Found(found.bad + hung.bad, hung.needs, found.rests + hung.rests)
+    return Found(found.bad + hung.bad, found.needs | hung.needs, found.rests + hung.rests)

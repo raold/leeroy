@@ -193,7 +193,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
     whoever asks whether one hung. The stimuli's worlds and the newest restart test's have their own checks of their
     end. An older one's killed world needs its line like any."""
     played, every, going, seen, rule = [], {}, [], [], DUNGEONS[dungeon]
-    newest = max((its.folder.name for its in kept if restart.is_one(its.folder, dungeon)), default="")
+    newest = stood.newest_test(kept, dungeon)
     for folder, records, _ in kept:
         state, kind = records.get("state.json"), rule.kind.fullmatch(folder.name)
         if kind is None:
@@ -207,8 +207,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
             found.bad.extend(crashed)
             seen.append((home, its))
             tests = folder.name == newest
-            every.update({world.file: "" if world.up and world.ended else
-                          f"{world.file}{', by the restart test' * tests}" for world in its})
+            every.update(stood.ends(its, tests))
             if tests or f"-{dungeon}-stim-" in folder.name:
                 continue
             if sessions and _being_played(state, its, folder, home):
@@ -574,8 +573,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
           for full in here),
         *(f"not counted, on other rows: {full.names}: {full.text}" for full in there),
         *(_verdict(files, its) for its in mine if f"-{dungeon}-sets-" in its.folder.name),
-        f"worlds of this build: {len(every)}, in {len(mine)} run folders; not in order: "
-        + (", ".join(filter(None, every.values())) or "none"),
+        stood.told(every, len(mine)),
         _rest(word[0], counted)])
     if others := [its.folder.name for its in mine
                   if (kind := DUNGEONS[dungeon].kind.fullmatch(its.folder.name)) and kind["other"]]:
