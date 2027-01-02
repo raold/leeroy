@@ -487,6 +487,8 @@ output in `patches/`:
   - 0122: the damage dealers kill Ozumat's sappers together, and the tank holds
     the rest.
   - 0124: two Corla fights at once can't take each other's posts.
+  - 0132: in Temple of the Jade Serpent a group no longer rests in the pools
+    on the way to Wise Mari.
 - **Portals** (playerbots patch 0107): a bot keeps walking to the portal its
   master went through until it is through as well.
 - **No step without a floor** (playerbots patches 0120 and 0121): a bot refuses a

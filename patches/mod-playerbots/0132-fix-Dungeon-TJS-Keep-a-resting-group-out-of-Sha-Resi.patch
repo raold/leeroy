@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 2 Jan 2027 10:27:53 -0500
+Date: Sat, 2 Jan 2027 10:30:28 -0500
 Subject: [PATCH] fix(Dungeon/TJS): Keep a resting group out of Sha Residue
 
 A Corrupt Living Water leaves its pool where it dies, in front of Wise Mari
@@ -10,44 +10,62 @@ lies there for 60 s and takes about 1,500 health a second.
 
 - A pool counts everywhere in the temple now. A bot in one steps out, and one
   that eats or drinks there stops first.
-- Strategies gain a question beside EndsRest: whether a bot out of combat may
-  walk to a spot. MoveTo and Follow ask it before they set out, so neither a
+- Strategies gain a question beside EndsRest: whether an action's walk may end
+  at a spot. MoveTo and Follow ask it while the bot has no fight, so neither a
   corpse's loot nor the place beside the leader takes the bot back in. A
   forced move is not asked, and a bot in a pool may take any way out.
+- The tank's own way stays open, since dungeon-clear would call a refused step
+  stuck. With no fight on it waits beside a pool until that has gone.
 - Each time a bot goes into a pool the log says so, with its count for that
   pool.
 ---
- src/Ai/Base/Actions/MovementActions.cpp |  9 +++++++++
- src/Ai/Dungeon/TJS/TJSRules.h           | 15 +++++++++++++++
- src/Ai/Dungeon/TJS/TJSStrategy.cpp      | 10 ++++++++++
- src/Ai/Dungeon/TJS/TJSStrategy.h        |  4 ++++
- src/Ai/Dungeon/TJS/TJSTriggers.cpp      | 14 ++++++++++++++
- src/Ai/Dungeon/TJS/TJSTriggers.h        |  6 ++++++
- src/Bot/Engine/Engine.cpp               |  2 ++
- src/Bot/Engine/Engine.h                 |  2 ++
- src/Bot/Engine/Strategy/Strategy.h      |  5 +++++
- src/Bot/PlayerbotAI.cpp                 |  5 +++++
+ src/Ai/Base/Actions/MovementActions.cpp | 16 +++++++
+ src/Ai/Dungeon/TJS/TJSMultipliers.cpp   |  7 +++
+ src/Ai/Dungeon/TJS/TJSMultipliers.h     |  2 +-
+ src/Ai/Dungeon/TJS/TJSRules.h           | 34 ++++++++++++++
+ src/Ai/Dungeon/TJS/TJSStrategy.cpp      | 20 +++++++++
+ src/Ai/Dungeon/TJS/TJSStrategy.h        |  4 ++
+ src/Ai/Dungeon/TJS/TJSTriggers.cpp      | 60 ++++++++++++++++++++++---
+ src/Ai/Dungeon/TJS/TJSTriggers.h        |  6 +++
+ src/Bot/Engine/Engine.cpp               |  2 +
+ src/Bot/Engine/Engine.h                 |  2 +
+ src/Bot/Engine/Strategy/Strategy.h      |  5 +++
+ src/Bot/PlayerbotAI.cpp                 | 17 +++++++
  src/Bot/PlayerbotAI.h                   |  1 +
- 11 files changed, 73 insertions(+)
+ 13 files changed, 170 insertions(+), 6 deletions(-)
 
 diff --git a/src/Ai/Base/Actions/MovementActions.cpp b/src/Ai/Base/Actions/MovementActions.cpp
-index 2999c10a..a7a6712f 100644
+index 2999c10a..816393b6 100644
 --- a/src/Ai/Base/Actions/MovementActions.cpp
 +++ b/src/Ai/Base/Actions/MovementActions.cpp
-@@ -55,6 +55,12 @@ bool MechanicEscapePending(Player* bot)
+@@ -55,6 +55,16 @@ bool MechanicEscapePending(Player* bot)
      return guard && guard->Active() &&
             guard->MechanicRefuses(bot, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
  }
 +
-+bool FollowEndRefused(PlayerbotAI* /*botAI*/, Action const& /*walk*/, Player* /*bot*/, Unit* /*target*/,
-+                      float /*distance*/, float /*angle*/)
++// Follow bypasses MoveTo's door here as well. The core's generator puts the bot its own reach and the distance from the
++// target, at the angle from where the target faces.
++bool FollowEndRefused(PlayerbotAI* botAI, Action const& walk, Player* bot, Unit* target, float distance, float angle)
 +{
-+    return false;
++    float const away = bot->GetCombatReach() + distance;
++    float const bearing = target->ToAbsoluteAngle(angle);
++    return botAI->RefusesWalkTo(walk, target->GetPositionX() + away * std::cos(bearing),
++                                target->GetPositionY() + away * std::sin(bearing), target->GetPositionZ());
 +}
  }
  
  MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
-@@ -1262,6 +1268,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
+@@ -194,6 +204,9 @@ bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle
+         PlayerbotMechanicGuard* guard = PlayerbotMechanicGuard::Get();
+         if (guard && guard->Active() && guard->MechanicRefuses(bot, x, y, z))
+             return false;
++        // And while it has no fight, an encounter's strategy keeps it from a walk that ends in a hazard.
++        if (botAI->RefusesWalkTo(*this, x, y, z))
++            return false;
+     }
+ 
+     UpdateMovementState();
+@@ -1262,6 +1275,9 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
          return false;
      }
  
@@ -57,11 +75,49 @@ index 2999c10a..a7a6712f 100644
      bot->HandleEmoteCommand(0);
  
      if (bot->IsSitState())
+diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
+index 115de13e..64d706ea 100644
+--- a/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
++++ b/src/Ai/Dungeon/TJS/TJSMultipliers.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "AttackAction.h"
+ #include "ChooseTargetActions.h"
++#include "FollowActions.h"
+ #include "GenericSpellActions.h"
+ #include "MovementActions.h"
+ #include "Playerbots.h"
+@@ -67,6 +68,12 @@ float TjsPositionMultiplier::GetValue(Action* action)
+         return 1.0f;
+     if (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot))
+         return 0.0f;
++    // R3: with no fight on, the tank leads and waits beside a pool until it has gone. Its way on may cross the pool,
++    // and the step out would turn it round at the edge again and again. A walk to loot or to a leader is judged by its
++    // end (MopDungeonTjsStrategy::RefusesWalkTo).
++    if (botAI->GetState() == BOT_STATE_NON_COMBAT && !bot->IsInCombat() && PlayerbotAI::IsTank(bot) &&
++        !dynamic_cast<FollowAction*>(action) && !dynamic_cast<MoveToLootAction*>(action) && TjsBesideResidue(bot))
++        return 0.0f;
+     // R4 holds only while a dry spot is found (I3): in the pool, every stock move; on dry floor, a formation move (set
+     // behind, tank face: the beam turns, so behind her buys nothing and her turning would walk melee in) and a reach
+     // move that would end in the pool.
+diff --git a/src/Ai/Dungeon/TJS/TJSMultipliers.h b/src/Ai/Dungeon/TJS/TJSMultipliers.h
+index c0a8d950..2ecf3a66 100644
+--- a/src/Ai/Dungeon/TJS/TJSMultipliers.h
++++ b/src/Ai/Dungeon/TJS/TJSMultipliers.h
+@@ -18,7 +18,7 @@ public:
+ };
+ 
+ // While a bot stands in a Hydrolance volley, Sha Residue or Jade Fire, or in the pool under Wash Away, no stock move
+-// runs: the strategy's own step takes it out.
++// runs: the strategy's own step takes it out. With no fight on, the tank waits beside a Sha Residue pool as well.
+ class TjsPositionMultiplier : public Multiplier
+ {
+ public:
 diff --git a/src/Ai/Dungeon/TJS/TJSRules.h b/src/Ai/Dungeon/TJS/TJSRules.h
-index a84d3ae4..5c94baee 100644
+index a84d3ae4..2174c8a6 100644
 --- a/src/Ai/Dungeon/TJS/TJSRules.h
 +++ b/src/Ai/Dungeon/TJS/TJSRules.h
-@@ -164,6 +164,21 @@ inline bool InZones(Point spot, std::vector<Zone> const& zones)
+@@ -164,6 +164,40 @@ inline bool InZones(Point spot, std::vector<Zone> const& zones)
      return false;
  }
  
@@ -72,34 +128,70 @@ index a84d3ae4..5c94baee 100644
 +    int times;
 +    bool inside;
 +};
++constexpr float SAME_POOL = 0.1f;  // a pool never moves
 +
 +// Takes the pools that lie there now and returns the ones the bot has just gone into, as places in visits.
-+inline std::vector<std::size_t> NotePools(std::vector<PoolVisit>& /*visits*/, Point /*bot*/,
-+                                          std::vector<Zone> const& /*pools*/)
++// One that has gone is forgotten, so a later one in its place starts from none.
++inline std::vector<std::size_t> NotePools(std::vector<PoolVisit>& visits, Point bot, std::vector<Zone> const& pools)
 +{
-+    return {};
++    std::vector<PoolVisit> lying;
++    std::vector<std::size_t> entered;
++    for (Zone const& pool : pools)
++    {
++        PoolVisit visit{pool.at, 0, false};
++        for (PoolVisit const& known : visits)
++            if (Distance(known.at, pool.at) < SAME_POOL)
++                visit = known;
++        bool const inside = Inside(bot, pool.at, pool.keepOut);
++        if (inside && !visit.inside)
++        {
++            ++visit.times;
++            entered.push_back(lying.size());
++        }
++        visit.inside = inside;
++        lying.push_back(visit);
++    }
++    visits = lying;
++    return entered;
 +}
 +
  // The smaller angle between two orientations, whatever turns they carry.
  inline float AngleBetween(float a, float b)
  {
 diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.cpp b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
-index b440c921..45b295f9 100644
+index b440c921..b4cae4e9 100644
 --- a/src/Ai/Dungeon/TJS/TJSStrategy.cpp
 +++ b/src/Ai/Dungeon/TJS/TJSStrategy.cpp
-@@ -48,3 +48,13 @@ void MopDungeonTjsStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetVa
+@@ -8,6 +8,8 @@
+ 
+ #include <list>
+ 
++#include "FollowActions.h"
++#include "MovementActions.h"
+ #include "Playerbots.h"
+ #include "TJSMultipliers.h"
+ #include "TJSTriggers.h"
+@@ -48,3 +50,21 @@ void MopDungeonTjsStrategy::AppendTargetExclusions(GuidSet& exclusions, TargetVa
                  exclusions.insert(creature->GetGUID());
      }
  }
 +
++// R3: a bot that eats or drinks asks no trigger for up to 20 s.
 +bool MopDungeonTjsStrategy::EndsRest()
 +{
-+    return false;
++    return TjsInShaResidue(botAI->GetBot());
 +}
 +
-+bool MopDungeonTjsStrategy::RefusesWalkTo(Action const& /*walk*/, float /*x*/, float /*y*/, float /*z*/)
++// R3: not back into a pool, for the loot in its middle or for the place beside the leader. The tank's own way stays
++// open: dungeon-clear calls a refused step stuck and leaves a foe it can't reach alone for a minute, so the tank waits
++// beside a pool instead (TjsPositionMultiplier).
++bool MopDungeonTjsStrategy::RefusesWalkTo(Action const& walk, float x, float y, float z)
 +{
-+    return false;
++    Player* bot = botAI->GetBot();
++    if (PlayerbotAI::IsTank(bot) && !dynamic_cast<MoveToLootAction const*>(&walk) &&
++        !dynamic_cast<FollowAction const*>(&walk))
++        return false;
++    return TjsWalksIntoResidue(bot, {x, y, z});
 +}
 diff --git a/src/Ai/Dungeon/TJS/TJSStrategy.h b/src/Ai/Dungeon/TJS/TJSStrategy.h
 index 835dd8f7..de79376b 100644
@@ -117,30 +209,108 @@ index 835dd8f7..de79376b 100644
  
  #endif
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.cpp b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-index 8e22354e..27876075 100644
+index 8e22354e..21d93620 100644
 --- a/src/Ai/Dungeon/TJS/TJSTriggers.cpp
 +++ b/src/Ai/Dungeon/TJS/TJSTriggers.cpp
-@@ -315,6 +315,20 @@ bool TjsInShaResidue(Player* bot)
+@@ -31,6 +31,8 @@
+ namespace
+ {
+ float const HAZARD_SEARCH = 30.0f;  // the largest keep-out is 9 yd, and a step lands within 15 yd of the bot
++float const WALK_SEARCH = 100.0f;   // the farthest a walk's end is looked at
++float const WAITS_BESIDE = 5.0f;    // a step out of a pool lands within about 4 yd of its keep-out
+ float const TARGET_RANGE = 60.0f;
+ // A step out of a hazard: rings around the bot, nearest first, and bearings from the way away from the hazard.
+ constexpr std::array<float, 5> STEP_RINGS = {4.0f, 7.0f, 10.0f, 13.0f, 16.0f};
+@@ -134,6 +136,11 @@ struct SeenVolley
+ std::mutex volleyMutex;
+ std::unordered_map<uint32, SeenVolley> seenVolleys;
+ 
++// R3: the pools each bot has seen, by its low GUID. The lock guards the map only: a bot's entry is read and written
++// from its own map's thread.
++std::mutex residueMutex;
++std::unordered_map<uint32, std::vector<TjsRules::PoolVisit>> residueVisits;
++
+ // R2: the volley under way. mod-leeroy's DATA_HYDRO_PHASE names it (M2); without it, the facing nearest Mari's, since
+ // she turns to it as she starts the volley.
+ TjsRules::Volley CurrentVolley(Player* bot, Creature* mari)
+@@ -199,14 +206,15 @@ void VolleyHazards(Player* bot, TjsHazards& hazards)
+ }
+ 
+ // R3: each Corrupt Living Water leaves a Sha Residue pool where it dies, a dynamic object of 106653. Its aura reaches
+-// a target within its radius plus the target's size (I2).
+-void ResidueHazards(Player* bot, TjsHazards& hazards)
++// a target within its radius plus the target's size (I2). Not only in Mari's fight: the waters in front of her (59873)
++// leave one as well, where the group then rests.
++void ResidueHazards(Player* bot, TjsHazards& hazards, float search = HAZARD_SEARCH)
+ {
+-    if (!EncounterHelpers::IsBossInProgress(bot, TJS_MAP_ID, TJS_BOSS_MARI))
++    if (bot->GetMapId() != TJS_MAP_ID)
+         return;
+     float const keepOut = TjsRules::KeepOut(SpellRadius(SPELL_SHA_RESIDUE), TjsRules::RESIDUE_FALLBACK,
+                                             TjsRules::Margin(true, bot->GetObjectSize()));
+-    for (Position const& pool : EncounterHelpers::GetDynamicObjectPositions(bot, HAZARD_SEARCH, SPELL_SHA_RESIDUE))
++    for (Position const& pool : EncounterHelpers::GetDynamicObjectPositions(bot, search, SPELL_SHA_RESIDUE))
+     {
+         hazards.zones.push_back({PointOf(pool), keepOut});
+         hazards.zoneTags.push_back({SPELL_SHA_RESIDUE, 0});
+@@ -315,6 +323,45 @@ bool TjsInShaResidue(Player* bot)
      return TjsRules::InZones(PointOf(bot), hazards.zones);
  }
  
-+bool TjsWalksIntoResidue(Player* /*bot*/, TjsRules::Point /*end*/)
++bool TjsWalksIntoResidue(Player* bot, TjsRules::Point end)
 +{
-+    return false;
++    if (!bot->IsAlive())
++        return false;
++    TjsRules::Point const at = PointOf(bot);
++    TjsHazards hazards;
++    ResidueHazards(bot, hazards, std::min(WALK_SEARCH, TjsRules::Distance(at, end) + HAZARD_SEARCH));
++    // A bot that stands in one may take any way out, a least-bad step too.
++    return !TjsRules::InZones(at, hazards.zones) && TjsRules::InZones(end, hazards.zones);
 +}
 +
-+bool TjsBesideResidue(Player* /*bot*/)
++bool TjsBesideResidue(Player* bot)
 +{
-+    return false;
++    TjsHazards hazards;
++    ResidueHazards(bot, hazards);
++    for (TjsRules::Zone& zone : hazards.zones)
++        zone.keepOut += WAITS_BESIDE;
++    return TjsRules::InZones(PointOf(bot), hazards.zones);
 +}
 +
-+void TjsNoteResidue(Player* /*bot*/)
++void TjsNoteResidue(Player* bot)
 +{
++    if (!bot->IsAlive())
++        return;
++    TjsHazards hazards;
++    ResidueHazards(bot, hazards);
++    std::vector<TjsRules::PoolVisit>* visits = nullptr;
++    {
++        std::lock_guard lock(residueMutex);
++        visits = &residueVisits[bot->GetGUID().GetCounter()];
++    }
++    for (std::size_t const i : TjsRules::NotePools(*visits, PointOf(bot), hazards.zones))
++    {
++        TjsRules::PoolVisit const& visit = (*visits)[i];
++        LOG_INFO("playerbots", "tjs_pool_entered bot={} x={:.1f} y={:.1f} times={} combat={}",
++                 bot->GetGUID().GetCounter(), visit.at.x, visit.at.y, visit.times, bot->IsInCombat() ? 1 : 0);
++    }
 +}
 +
  bool TjsInJadeFire(Player* bot)
  {
      if (!bot->IsAlive())
+@@ -513,7 +560,10 @@ Player* TjsTouchToDispel(Player* bot, std::string& spell)
+ 
+ bool TjsHazardTrigger::IsActive()
+ {
+-    return bot->GetMapId() == TJS_MAP_ID && (TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot));
++    if (bot->GetMapId() != TJS_MAP_ID)
++        return false;
++    TjsNoteResidue(bot);
++    return TjsInHydrolance(bot) || TjsInShaResidue(bot) || TjsInJadeFire(bot);
+ }
+ 
+ bool TjsWashAwayTrigger::IsActive() { return bot->GetMapId() == TJS_MAP_ID && TjsLeavesPool(bot); }
 diff --git a/src/Ai/Dungeon/TJS/TJSTriggers.h b/src/Ai/Dungeon/TJS/TJSTriggers.h
 index 774e4a14..855a60e2 100644
 --- a/src/Ai/Dungeon/TJS/TJSTriggers.h
@@ -215,15 +385,27 @@ index 99c9ee8d..59616426 100644
      virtual uint32 GetType() const { return STRATEGY_TYPE_GENERIC; }
      virtual ActionNode* GetAction(std::string const name);
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index a00a0876..cc486553 100644
+index a00a0876..e3f53dce 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -2002,6 +2002,11 @@ void PlayerbotAI::EndRestEarly()
+@@ -2002,6 +2002,23 @@ void PlayerbotAI::EndRestEarly()
      }
  }
  
-+bool PlayerbotAI::RefusesWalkTo(Action const& /*walk*/, float /*x*/, float /*y*/, float /*z*/)
++bool PlayerbotAI::RefusesWalkTo(Action const& walk, float x, float y, float z)
 +{
++    Engine* engine = engines[BOT_STATE_NON_COMBAT];
++    if (!engine || !engine->MayRefuseWalks())
++        return false;
++    // A bot with a target has its fight before the core has it in combat, which takes the first hit.
++    if (currentState != BOT_STATE_NON_COMBAT || bot->IsInCombat())
++        return false;
++    for (std::string const& name : engine->GetStrategies())
++    {
++        Strategy* strategy = engine->GetStrategy(name);
++        if (strategy && strategy->RefusesWalkTo(walk, x, y, z))
++            return true;
++    }
 +    return false;
 +}
 +
