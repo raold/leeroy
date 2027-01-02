@@ -117,14 +117,20 @@ class StartCopy:
 
 def clear_left_overs(folder: Path) -> None:
     """Delete what a killed copy left half written, by exact name and only of own_label()s: under
-    the instance lock no such copy can be in the making (`db snapshot` refuses these labels)."""
-    if not folder.is_dir():
+    the instance lock no such copy can be in the making (`db snapshot` refuses these labels).
+    What can't be listed, looked at or deleted stays, and stops neither the start nor its copy."""
+    try:
+        found = sorted(folder.iterdir()) if folder.is_dir() else []
+    except OSError as e:
+        log("snapshot_partial_kept", level=logging.WARNING, error=type(e).__name__)
         return
-    for p in sorted(folder.iterdir()):
-        if not _LEFT.fullmatch(p.name) or p.is_symlink() or not p.is_file():
+    for p in found:
+        if not _LEFT.fullmatch(p.name):
             continue
         size = None
         try:
+            if p.is_symlink() or not p.is_file():
+                continue
             size = p.stat().st_size
             p.unlink()
         except OSError as e:
