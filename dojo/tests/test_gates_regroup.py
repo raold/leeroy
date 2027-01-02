@@ -446,7 +446,7 @@ class WholeRunNumbersTest(unittest.TestCase):
         return max(row["t"] for row in rows if boss is None or row["entry"] == judge.ENTRIES[boss])
 
     def test_one_regrouped_run_is_left_out_by_name_and_two_are_too_many(self):
-        for judge, bar, _ in self.EVERY:
+        for judge, bar, _ in (*self.EVERY, (tjs, "C5", None)):  # which hangs on two bosses, Mari's pulls and Liu's end
             with self.subTest(short(judge), bar=bar):
                 one, two = (self.read(judge, dict.fromkeys(places, 1))[bar] for places in ((2,), (2, 5)))
                 self.assertEqual(one.verdict, "pass", one.detail)

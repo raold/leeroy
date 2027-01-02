@@ -240,6 +240,16 @@ class Cases:
         self.approvals.append(f"lost_run {folder} tp-150000 {line}")
         self.refused("full runs: 2 cleared")
 
+    def test_one_whose_party_regrouped_is_no_clear_though_it_is_a_success(self):
+        """A group that gave up its dead and began again at the entrance didn't get through (PM, 2027-01-01)."""
+        folder, run = f"20261220_150000-{self.key}-full-15aaaaaa", self.run_of()
+        boss = next(of["entry"] for of in run.record["bossTimeline"] if of.get("entry"))
+        run.record.update(schema=15, regroups=[dict(t=60, entry=boss)])
+        self.full(folder, run, seed=104)
+        self.refused(f"lost_run: no signed line for {folder} tp-150000 .*lost: 4 of 4 bosses dead in 2400 s")
+        self.approvals.append(f"lost_run {folder} tp-150000 its party regrouped")
+        self.assertIn("full runs on this build and these rows: 3 cleared, 1 lost", self.goes_on())
+
     def test_a_clear_without_every_boss_is_not_proven(self):
         """`success` is dungeon-clear's word alone, and its roster doesn't say that a boss of it is missing."""
         bosses = self.rules.BOSSES
