@@ -503,6 +503,9 @@ class EditsTest(Checkout):
         for what, change in {**self.DAMAGE, "no mode": lambda record: record["files"][0].pop("mode"),
                              "a deleted file with a hash": lambda record: next(
                                  row for row in record["files"] if "D" in row["state"]).update(sha="0" * 64),
+                             "a word for home": lambda record: record.update(home="false"),
+                             "a number for home": lambda record: record.update(home=1),
+                             "nothing for home": lambda record: record.update(home=None),
                              "merged files": lambda record: record.update(onto=dict(tree="0" * 40, files=[]))}.items():
             with self.subTest(what):
                 self.damaged(self.out / "edits.json", change, "no edits that can be read", "back")
@@ -1070,6 +1073,14 @@ def test_fine():
                     {self.USE: use.replace(b"a(): return 1", b"a(): return 0")})
                 self.refused_check("test_use fails at another place without the merge", *known)
             self.git("checkout", "-q", "--", ".")
+
+    def test_a_known_failure_without_a_place_is_not_known(self):
+        """Two places that nobody knows aren't the same one."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
+        with patch.object(self.script, "_spot", return_value=None):
+            self.refused_check("fails at another place without the merge", "--known",
+                               "tests/test_talk.py::test_it[broken - so]", self.WHY)
 
     def test_one_test_has_one_reason(self):
         """Only the last one would be kept."""
