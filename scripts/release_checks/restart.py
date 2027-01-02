@@ -76,7 +76,7 @@ def _steps(files: Files, folder: Path, text: str) -> tuple[str, datetime]:
         raise Refused([f"{folder.name}/{STEPS}: it can't be read whole, it lacks {'; '.join(lacks)}"])
     took = (f"{stop[2]} {(datetime.fromisoformat(gone[1]) - datetime.fromisoformat(stop[1])).total_seconds():.0f} s "
             f"after `{stop[3]}`" for stop, gone in stops)
-    return (f"from the order to stop until the process was gone, by its {STEPS}: {', '.join(took) or 'none'}",
+    return (f"from the order to stop until the process was gone, by its {STEPS}: {', '.join(took)}",
             datetime.fromisoformat(kills[0]))
 
 
