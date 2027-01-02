@@ -10,8 +10,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from leeroy_dojo.realm import sets
 import release_records as records
+from leeroy_dojo.realm import sets
 
 START = 1_798_700_000.0
 READY = "2026-12-31 07:00:00 WORLD: World Initialized In 1 Minutes 12 Seconds"
