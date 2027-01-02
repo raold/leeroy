@@ -5,6 +5,10 @@ core writes each tick of 100 ms and more into the realm's `Ticks.log` once it is
 silence there is no gap, but every world writes one of about half a second as it comes up: a world without that line has
 a log that nobody can go by.
 
+A world that was killed in the middle of a hang leaves no line of it here. It didn't end in order, so it needs a `crash`
+line with its cause. Only the world that the newest restart test killed needs none: there a person compares the last
+write of its output with the time of the kill.
+
 The machine's guard holds a world while the owner plays, and then a tick lasts as long as the hold. That is no hang if
 no more than 5 seconds of it are left without the hold, and if the world's own process was held. A signed line names a
 copy of the guard's events. A hang needs a line of its own for each tick, with its cause."""
