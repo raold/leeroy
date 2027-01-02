@@ -19,6 +19,7 @@ restart test: R1 passed: five bots inside, shut down between two fights, worldse
 restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
 restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
 restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: killed on purpose at 2026-12-20 18:59:08, its output's last line 8 s before
 strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
 strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
 strand 20261220_020000-sota-00000002 <sha256> full run of the judged build
@@ -60,6 +61,7 @@ restart test: R1 passed: five bots inside, shut down between two fights, worldse
 restart test: R2 passed: the same in the fight with Corla, worldserver-20261220_182100.out
 restart test: R3 passed: the process was killed, worldserver-20261220_184100.out
 restart test: R4 passed: stopped without the rows, worldserver-20261220_190100.out, started with them, worldserver-20261220_192100.out
+restart test: killed on purpose at 2026-12-20 18:59:08, its output's last line 8 s before
 strand 20261220_000000-sota-00000000 <sha256> probe of the judged build
 strand 20261220_010000-sota-00000001 <sha256> 7v7 of the judged build
 strand 20261220_020000-sota-00000002 <sha256> full run of the judged build

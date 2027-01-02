@@ -364,6 +364,10 @@ class JudgedCase(unittest.TestCase):
                for n, end in enumerate(ends)]
         (folder / "restart.txt").write_text(RESTARTED.format(
             *(world.name for world in its), build=self.source["worldserver_sha256"]), encoding="utf-8")
+        (folder / "steps.txt").write_text(
+            f"{at + timedelta(minutes=45)} w3 +240 s: the boss in instance 2: pulled and killed\n"
+            f"{at + timedelta(minutes=59, seconds=8)} w3 +1088 s: the process is killed; its output was last written "
+            "at +1080 s\n", encoding="utf-8")
         return folder / "restart.txt"
 
     def passed(self, source):

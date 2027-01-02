@@ -571,6 +571,25 @@ class RestartTest(BesideCase):
                 self.evidence(old, new)
                 self.lacks("restart", "R[1-4] passed")
 
+    def test_the_page_says_how_long_the_killed_world_was_silent(self):
+        """One that hung just then leaves nothing else behind. Only the number: what it means a person says."""
+        for minutes, silent in ((18, 8), (17, 68)):
+            with self.subTest(silent=silent):
+                self.stood(2, minutes)
+                self.assertIn("restart test: killed on purpose at 2026-12-20 18:59:08, its output's last line "
+                              f"{silent} s before\n", self.goes_on())
+
+    def test_it_says_so_if_the_time_of_the_kill_is_nowhere(self):
+        steps = self.beside_file["restart"].with_name("steps.txt")
+        text = steps.read_text(encoding="utf-8")
+        for name, left in (("none", text.replace("the process is killed", "")), ("two", text + text), ("gone", None)):
+            with self.subTest(name):
+                steps.unlink() if left is None else steps.write_text(left, encoding="utf-8")
+                said = self.goes_on()
+                self.assertIn("restart test: NOT known is how long the killed world had been silent by then: its "
+                              "steps.txt doesn't say once when it was killed\n", said)
+                self.assertNotIn("killed on purpose at", said)
+
     def test_the_world_it_killed_belongs_to_it_alone(self):
         """Without its folder the same world is the last run's before it."""
         self.goes_on()
