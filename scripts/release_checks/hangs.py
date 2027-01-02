@@ -8,14 +8,13 @@ been quicker, or its log lacks it, so it needs a `no_tick` line with a reason. A
 refuses if a world of the build may have run then, and is named if none did.
 
 A world that was killed in the middle of a hang leaves no line of it here. It didn't end in order, so it needs a `crash`
-line with its cause. Only the world that the newest restart test killed needs none: for that one the page says how long
-its logs had been silent by then, and a person reads it.
+line with its cause; by the sets' rule only one of the sets, their stimuli or what was signed beside them. The world
+that the newest restart test killed needs none: for that one the page says how long its logs had been silent by then,
+and a person reads it.
 
 The machine's guard holds a world while the owner plays, and then a tick lasts as long as the hold. That is no hang if
 no more than 5 seconds of it are left without the hold, and if the world's own process was held. A signed line names a
-copy of the guard's events. A hang needs a line of its own for each tick, with its cause.
-
-Only the simpler rule asks this so far. The sets' own rule doesn't yet."""
+copy of the guard's events. A hang needs a line of its own for each tick, with its cause."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta

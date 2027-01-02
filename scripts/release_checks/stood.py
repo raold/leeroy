@@ -1,5 +1,5 @@
-"""Whether the server stood on a build: it crashed in no world of it, whatever was played there. No signed line lifts a
-crash (PM, 2027-01-01).
+"""Whether the server stood on a build: it crashed and hung in no world of it, whatever was played there. No signed line
+lifts a crash, and each hang needs one with its cause, as in `hangs` (PM, 2027-01-01).
 
 The sets' own rule reads the folders of the dungeon's sets and stimuli, and those that were shown to the judge. A full
 run, or a test of another dungeon, was played on the same server, so this looks into every folder of the build. The
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import judge, sets, worlds
+from . import hangs, judge, sets, worlds
 from .approvals import Files, Found, Refused
 
 
@@ -52,11 +52,11 @@ def unread(folder: Path, error: Exception) -> str:
     return f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})"
 
 
-def no_dumps(seen: list[tuple[Path, list[worlds.World]]]) -> str:
+def no_dumps(seen: hangs.Seen) -> str:
     return "crash dumps from the time of this build's runs: none in " + worlds.no_dumps(home for home, _ in seen)
 
 
-def check(files: Files, run: Path, report: dict, dungeon: str, build: str, told: list[str]) -> Found:
+def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signed: Path, told: list[str]) -> Found:
     """Whether it did in every run of the build, beside the sets in `run`. `told`: what the sets' own check says already
     of damaged records that are another build's."""
     found, seen = Found([], {}, []), []
@@ -80,4 +80,5 @@ def check(files: Files, run: Path, report: dict, dungeon: str, build: str, told:
             found.bad.append(unread(folder, error))
     if not found.bad:
         found.rests.append(no_dumps(seen))
-    return found
+    hung = hangs.check(files, seen, signed)
+    return Found(found.bad + hung.bad, hung.needs, found.rests + hung.rests)
