@@ -331,6 +331,13 @@ class Cases:
         self.approvals.append(f"failed_bar {folder} G6 the owner knows it")
         self.assertTrue(self.goes_on().startswith(f"THE NORMAL TESTS FAILED, {folder}. 1 check failed: G6"))
 
+    def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
+        """Also one in its stimuli or in a full run that it had cleared by then."""
+        for hour, folder in ((10.5, self.stim_folder), (13.5, self.fulls[1])):
+            dump = self.realm.dump(hour)
+            self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
+            dump.unlink()
+
     def test_only_its_own_restart_test_is_one(self):
         """One of another dungeon killed a world too, and that one needs its line like any."""
         other = self.runs / "20261220_180000-brc-restart"

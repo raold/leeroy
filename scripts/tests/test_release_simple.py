@@ -797,6 +797,42 @@ class EvidenceTest(SimpleCase):
                 shutil.rmtree(run)
                 (self.realm.logs / output).unlink()
 
+    def test_a_line_for_one_is_signed_only_if_the_server_didn_t_crash(self):
+        (self.runs / LATER).mkdir()
+        self.realm.world("16:01", CRASHED)
+        self.refused("crash: no signed line for worldserver-20261220_160100.out .*a cause that was found and that lies "
+                     "outside the code that goes live: the PC restarted or the world was killed on purpose; never for "
+                     "a crash of the server")
+
+    def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
+        """The owner's rule begins with it: the server didn't crash on this build (PM, 2027-01-01)."""
+        (self.runs / LATER).mkdir()
+        for word in ("ABORTED", "ASSERTION FAILED", "FATAL ERROR"):
+            with self.subTest(word=word):
+                world = self.realm.world("16:01", f"a line before it\n>> {word}\n\nand where it was")
+                self.approvals = [f"crash {world.name} {sha(world)} somebody killed it on purpose"]
+                self.refused(f"{LATER}: the server crashed, and no signed line lifts that: {world.name} says itself "
+                             "why it ended")
+        world = self.realm.world("16:01", CRASHED)
+        self.approvals = [f"crash {world.name} {sha(world)} somebody killed it on purpose"]
+        self.goes_on()
+
+    def test_so_does_its_dump_in_the_time_of_any_run_of_the_build(self):
+        """An access violation has no word in the world's own output (2026-12-24), and one came after the last line of
+        a world that had played everything."""
+        (self.runs / LATER).mkdir()
+        self.realm.world("16:01")
+        before = self.goes_on()
+        for hour, folder in ((10.5, STIM), (11.5, CONTROL), (12.5, SETS), (16.1, LATER),
+                             (18.5, "20261220_180000-brc-restart")):
+            with self.subTest(folder=folder):
+                dump = self.realm.dump(hour)
+                self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
+                dump.unlink()
+        self.realm.dump(8.9)  # before the first run of the build
+        self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
+        self.assertEqual(self.goes_on(), before)
+
     def test_a_world_of_a_folder_that_names_no_build_is_this_build_s_after_its_first_run(self):
         folder = self.runs / "20261220_170000-brc-something"
         folder.mkdir()
