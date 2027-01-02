@@ -876,7 +876,14 @@ class EvidenceTest(SimpleCase):
 
     def test_a_full_run_whose_world_left_no_output_refuses(self):
         (self.realm.logs / "worldserver-20261220_120100.out").unlink()
-        self.refused(f"{SETS}: s1: no output of its world is there")
+        self.refused(f"REFUSED: {SETS}: s1: no output of its world is there")  # and no line signs that
+        self.sessions(CONTROL)
+        for folder in (ROUNDS, CONTROL):
+            log = self.runs / folder / "s1" / "Server.log"
+            kept = log.read_bytes()
+            log.unlink()
+            self.refused(f"REFUSED: {folder}: its s1/Server.log is missing")
+            log.write_bytes(kept)
 
     def test_a_world_that_crashed_in_any_run_of_the_build_needs_its_line(self):
         """Also one of a control run, of a reading or of the rounds, which no other line names."""
@@ -911,6 +918,7 @@ class EvidenceTest(SimpleCase):
     def test_so_does_its_dump_in_the_time_of_any_run_of_the_build(self):
         """An access violation has no word in the world's own output (2026-12-24), and one came after the last line of
         a world that had played everything."""
+        self.another(records.BEFORE)
         (self.runs / LATER).mkdir()
         self.realm.world("16:01")
         (self.realm.server.parent / "Crashes").mkdir()  # the yes says whether it is there
@@ -921,22 +929,24 @@ class EvidenceTest(SimpleCase):
                 dump = self.realm.dump(hour)
                 self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
                 dump.unlink()
-        self.realm.dump(-1)  # before the first run of the build
+        self.realm.dump(-8.78)  # under another build's run
         self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
         self.assertEqual(self.goes_on(), before)
 
     def test_a_yes_names_the_folder_in_which_it_found_none(self):
         """The server makes it at its first crash, so a folder that isn't there says only that none came before."""
+        self.another(records.BEFORE)
         where = str(self.realm.server.parent / "Crashes")
         self.assertIn(f"crash dumps from the time of this build's runs: none in {where}, which isn't there: the server "
                       "makes it at its first crash\n", self.goes_on())
-        self.realm.dump(-1)
+        self.realm.dump(-8.78)  # under that run
         self.assertIn(f"crash dumps from the time of this build's runs: none in {where}\n", self.goes_on())
 
     def test_without_the_server_beside_it_nobody_knows_whether_that_is_the_place(self):
         self.realm.server.unlink()
         self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in "
                      f"{re.escape(str(self.realm.server.parent))}, and it leaves its crash dumps beside itself")
+        self.refused("the worlds between two builds can't be read [(]ValueError: no worldserver.exe in ")
 
     def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
         self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20
@@ -1048,6 +1058,55 @@ class EvidenceTest(SimpleCase):
         (self.runs / "runs by hand" / "state.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
         self.goes_on()
 
+    def test_a_restart_test_counts_as_this_build_s_whatever_server_it_names(self):
+        """This rule has always asked for it. Only the look that is new to the rule for passed sets lets one go."""
+        crashed = f"{records.TESTED}: the server crashed, and no signed line lifts that"
+        self.server_named(records.TESTED, ">> ABORTED")
+        self.assertNotIn("its report names", self.refused(crashed))
+        self.another(records.BEFORE, worldserver_sha256="9" * 64)
+        self.assertNotIn("let go", self.refused(crashed))
+
+    def test_what_lies_between_two_builds_is_named(self):
+        lost = "20261219_120000-brc-something"
+        (self.runs / lost).mkdir()
+        self.another(records.BEFORE)
+        out = self.realm.world(began(records.BEFORE) + timedelta(hours=7), ">> ABORTED")
+        self.another("20261219_090000-brc-control-88888888")  # what lies between two others is none of its business
+        self.realm.world(began(records.BEFORE) - timedelta(hours=5), ">> ABORTED")
+        self.refused("between: no signed line for 1 ")
+        self.approvals.append("between 1 the older build, its own first lines say so")
+        said = self.goes_on()
+        self.assertIn(f"{lost} names no build that can be read, and it is taken for another one's", said)
+        self.assertIn(f"worlds that no run claims, between this build's runs and another's: 1: {out.name} (CRASHED)",
+                      said)
+
+    def test_a_crash_behind_a_run_of_this_build_stays_that_run_s(self):
+        """Up to the next run's folder, whoseever that is. This rule has always asked for it, and no line lifts it."""
+        records.dated(self.runs / STIM / "report.json", began(STIM) + timedelta(minutes=30))
+        out = self.realm.world(began(STIM) + timedelta(minutes=40), ">> ABORTED")
+        against = f"{STIM}: the server crashed, and no signed line lifts that: "
+        self.refused(f"{against}{out.name} says itself why it ended")
+        self.another("20261220_104500-tott-control-88888888")
+        self.assertNotIn("between:", self.refused(f"{against}{out.name} says itself why it ended"))
+        self.approvals.append("between 1 the older build, its own first lines say so")
+        self.refused(f"{against}{out.name} says itself why it ended")
+        out.unlink()
+        dump = self.realm.dump(10.68)
+        self.refused(f"{against}{re.escape(dump.name)}")
+
+    def test_the_stimuli_of_another_dungeon_are_asked_for_their_worlds_too(self):
+        """As by the rule for passed sets, which has the cases."""
+        self.stim(records.THRONE)
+        self.goes_on()
+        (self.realm.logs / "worldserver-20261220_060100.out").unlink()
+        self.refused(f"crash: no signed line for {records.THRONE} none ")
+
+    def test_a_run_whose_state_lacks_its_sessions_refuses(self):
+        path = self.sessions("20261220_173000-tott-tries-x-1234abcd") / "state.json"
+        self.goes_on()
+        path.write_text(json.dumps(dict(source=self.source, runs=[])), encoding="utf-8")
+        self.refused("20261220_173000-tott-tries-x-1234abcd: its worlds can't be read [(]KeyError: 'sessions'[)]")
+
     def test_the_worlds_are_counted_and_the_killed_one_is_named(self):
         said = self.goes_on()
         self.assertRegex(said, r"worlds of this build: \d+, in \d+ run folders; not in order: "
@@ -1155,6 +1214,27 @@ class StimulusTest(SimpleCase):
         del report["instances"]
         path.write_text(json.dumps(report), encoding="utf-8")
         self.assertIn(f"passed: G8, G9, C8, by the judge {judge}", self.goes_on())
+
+    def test_a_report_that_only_the_judge_s_own_code_reads_refuses(self):
+        """Whoever looks for the build's runs must not open it before: then it reads as one that was looked at here."""
+        start = "    for run in reversed(_stim_runs(layout, table, source)):\n"
+        more = ("        for path in Path(layout.data).glob(f\"runs/{run['folder']}/live-report.json\"):\n"
+                "            path.read_bytes()\n")
+        self.other_judge(("sets.py", start, f"{start}{more}"))
+        self.goes_on()
+        (self.runs / STIM / "live-report.json").write_text("{}", encoding="utf-8")
+        self.refused(f"judge: its own code also read {STIM}/live-report.json, and nothing here looked at it")
+
+    def test_a_runner_that_was_stopped_leaves_one_world_without_a_log(self):
+        """As by the rule for passed sets, which has the cases."""
+        for run in (OLDER, records.THRONE):
+            with self.subTest(run=run):
+                self.setUp()
+                self.stopped(run)
+                self.realm.world(began(run) + timedelta(minutes=40))  # somebody's
+                self.goes_on()
+                (self.realm.logs / f"worldserver-{began(run) + timedelta(minutes=11):{records.STAMP}}.out").unlink()
+                self.refused(f"crash: no signed line for {run} none [(]nobody knows whether {run} had one world more")
 
     def test_what_the_judge_s_own_code_can_t_say_refuses(self):
         """Nobody else asks for a failing line in the build's other stimuli, so no answer must not read as none."""

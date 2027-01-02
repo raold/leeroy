@@ -172,7 +172,8 @@ class ShownTest(JudgedCase):
 
     def test_their_worlds_are_looked_for_in_their_own_realm(self):
         there, output = records.Realm(self.data / "elsewhere", "claude-brc-2"), self.outputs[self.rounds]
-        shutil.move(output, there.logs / output.name)
+        there.world(datetime.strptime(output.stem[-15:], records.STAMP))  # with its ticks, as a real one's
+        output.unlink()
         self.refused(f"REFUSED: {self.rounds.name}: s1: no output of its world is there")
         self.change(self.rounds / "rounds-report.json",
                     lambda said: said["preflight"].update(layout=str(there.layout)))

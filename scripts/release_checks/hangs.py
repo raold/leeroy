@@ -13,9 +13,7 @@ its logs had been silent by then, and a person reads it.
 
 The machine's guard holds a world while the owner plays, and then a tick lasts as long as the hold. That is no hang if
 no more than 5 seconds of it are left without the hold, and if the world's own process was held. A signed line names a
-copy of the guard's events. A hang needs a line of its own for each tick, with its cause.
-
-Only the simpler rule asks this so far. The sets' own rule doesn't yet."""
+copy of the guard's events. A hang needs a line of its own for each tick, with its cause."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta

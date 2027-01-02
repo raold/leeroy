@@ -29,8 +29,6 @@ STOPPED = ("error", "paused", "shutdown_error")
 JUDGED_REST, LIVE_REST = "rest settings: the judged ones", "rest settings: live's own"
 CHOSEN = "judged-rest"  # the word by which the PM chooses them, whatever the reading says
 ROUNDS_FILE, LIVE_FILE = "rounds-report.json", "live-report.json"
-UNASKED = ("NOT read: how the worlds of this build's other runs ended, as tries, diagnosis and control runs; a crash "
-           "in a run that no signed line names goes by in silence")
 
 
 def _over(report: dict) -> bool:
@@ -194,7 +192,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str, signed: Path, sim
     the lines in `signed` names, and every other folder of rounds or of a reading of the same build. By the simpler
     rule there are no sets and no readings to sign, and every world of the build is asked elsewhere."""
     source = report["source"] if isinstance(report.get("source"), dict) else {}
-    found = Found([], needs(source), [UNASKED])
+    found = Found([], needs(source), [])
     if simple:
         found = Found([], {key: need for key, need in found.needs.items() if key == ("rounds",)}, [])
     try:

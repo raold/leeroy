@@ -26,7 +26,7 @@ sys.path[:0] = [str(ROOT / "dojo"), str(ROOT / "dojo" / "tests")]
 import test_brc_judge as good  # noqa: E402 - the dojo's own whole runs of Blackrock
 import test_sota as match  # noqa: E402 - and its made-up matches
 from instance_lines import pulls_of, told  # noqa: E402 - what the stimuli's own instances write
-from leeroy_dojo.realm import basis, brc, ids, sets, sota  # noqa: E402
+from leeroy_dojo.realm import basis, brc, ids, sets, sota, stim  # noqa: E402
 
 DAY = datetime(2026, 12, 20)
 STAMP = "%Y%m%d_%H%M%S"
@@ -202,6 +202,8 @@ class Realm:
         return folder
 
 
+BEFORE, TESTED = "20261219_150000-brc-control-77777777", "20261220_173000-tjs-restart"  # another build's
+FOLLOWS, THRONE = "20261221_100000-brc-control-88888888", "20261220_060000-tott-stim-99999999"
 SETS, STIM = "20261220_120000-brc-sets-aaaaaaaa", "20261220_100000-brc-stim-bbbbbbbb"
 OLDER = "20261220_090000-brc-stim-cccccccc"
 LINES = {name: lines for name, lines in good.STIMULI.items() if name != "xp"} | {"restart-prep": []}  # xp: from S5
@@ -354,6 +356,24 @@ class JudgedCase(unittest.TestCase):
                 instance=7, startedAtMs=int(ran[0]["started_at"] + 90) * 1000))])), encoding="utf-8")
         return run
 
+    def another(self, folder, ends=(ENDED,), **more):
+        """A run of another build, with more in its source, and its state as old as it."""
+        source = dict(self.source, revisions=dict(self.source["revisions"], source="c" * 40), **more)
+        run = self.sessions(folder, ends, source=source)
+        dated(run / "state.json", began(folder) + timedelta(minutes=30))
+        return run
+
+    def server_named(self, folder, end=ENDED, build="9" * 64, worlds=()):
+        """What another dungeon's restart test leaves: a world, and a report that names its server and no commit."""
+        run = self.runs / folder
+        run.mkdir(exist_ok=True)
+        (run / "report.json").write_text(json.dumps(dict(
+            kind="dojo-tjs-restart", format=1, build=build, sets=None, end="passed", proof=[], worlds=list(worlds))),
+            encoding="utf-8")
+        dated(run / "report.json", began(folder) + timedelta(minutes=30))
+        self.realm.world(began(folder) + timedelta(minutes=5), end)
+        return run
+
     def restarted(self, hour=18, ends=(ENDED, ENDED, CRASHED, ENDED, ENDED), up=()):
         """The evidence of a restart test that began at this hour, in its folder, with its worlds: these ends, the third
         one killed, and those in `up`, by their number, never up."""
@@ -420,6 +440,15 @@ class JudgedCase(unittest.TestCase):
                              for name, of in (lines or LINES).items()], instances=PULLS)
         (run / "report.json").write_text(json.dumps(dict(said, **more)), encoding="utf-8")
         return dated(run / "report.json", at + timedelta(minutes=30))
+
+    def stopped(self, folder):
+        """A stimulus run whose runner was stopped under its second world: what it writes down as it goes, by its own
+        code, and no log of that world."""
+        report = self.stim(folder)
+        stim.save_progress(report.parent, json.loads(report.read_text(encoding="utf-8")))
+        report.unlink()
+        shutil.rmtree(report.parent / "after-restart")
+        return dated(report.with_name("progress.json"), began(folder) + timedelta(minutes=12))
 
     def judged_by(self, commit):
         """These sets and their stimuli, judged by another commit."""

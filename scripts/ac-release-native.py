@@ -19,7 +19,7 @@ from typing import NamedTuple
 sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_checks import (approvals, beside, dungeons, judge, live as lives, numbers, restart, sets,  # noqa: E402
-                            simple, strand, worlds)
+                            simple, stood, strand, worlds)
 from release_checks.approvals import Refused  # noqa: E402
 
 
@@ -66,6 +66,9 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str,
     else:
         parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
             files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
+        every, said = stood.check(files, run, report, dungeon, build, signed), [
+            line for part in parts for line in part.rests]
+        parts.append(every._replace(rests=[line for line in every.rests if line not in said]))
         played = "set"
     if other or sql_out or live:
         parts += [lives.rows(files, sql_out and Path(sql_out), sql or {}, played),

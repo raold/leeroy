@@ -23,7 +23,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from . import approvals, beside, hangs, judge, restart, sets, worlds
+from . import approvals, beside, hangs, judge, restart, sets, stood, worlds
 from .approvals import Files, Found, Need, Needs, Refused
 from .dungeons import DUNGEONS, FIRST
 
@@ -171,32 +171,6 @@ def _word(lines: list[list[str]], dungeon: str) -> tuple[str | None, str, Needs]
     return word, " ".join(reason), {("simple", word): Need(why)}
 
 
-def _commits(files: Files, folder: Path) -> set[str]:
-    """The source commits that a run's records name, as far as they can be read. Who rests on them reads them again."""
-    found = set()
-    for name in sets.OF_A_BUILD:
-        try:
-            found.add(judge.commit_of(files.record(folder / name)))
-        except Refused:
-            pass
-    return found - {None}
-
-
-def _since(files: Files, runs: Path, build: str) -> set[Path]:
-    """Every run's folder that may be the build's, whatever was played in it: from its first one on. One before that
-    which names no build is another's only if a run of another build came after it. One without a date in its name has
-    no place among them, so it is always looked at."""
-    every = sorted(path for path in runs.iterdir() if path.is_dir())
-    folders = [path for path in every if worlds.FOLDER.match(path.name)]
-    commits = [_commits(files, folder) for folder in folders]
-    first = next((n for n, of in enumerate(commits) if build in of), len(folders))
-    return {*every} - {*folders[:max((n + 1 for n in range(first) if commits[n]), default=0)]}
-
-
-def _report(records: dict[str, dict]) -> dict | None:
-    return next((records[name] for name in ("report.json", *sets.OF_SHOWN) if name in records), None)
-
-
 def _being_played(state: dict, its: list[worlds.World], folder: Path, realm: Path) -> bool:
     """Nobody wrote an end of its last session, and no other world has started in the realm since. Two can't run at
     once."""
@@ -219,7 +193,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
     whoever asks whether one hung. The stimuli's worlds and the newest restart test's have their own checks of their
     end. An older one's killed world needs its line like any."""
     played, every, going, seen, rule = [], {}, [], [], DUNGEONS[dungeon]
-    newest = max((its.folder.name for its in kept if restart.is_one(its.folder, dungeon)), default="")
+    newest = stood.newest_test(kept, dungeon)
     for folder, records, _ in kept:
         state, kind = records.get("state.json"), rule.kind.fullmatch(folder.name)
         if kind is None:
@@ -229,15 +203,11 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
         if full and state is None and any(folder.iterdir()):
             found.bad.append(f"{folder.name}: no state.json, so nobody knows which full runs it had")
         try:
-            home = sets._realm(_report(records), realm)
-            sessions = sets._sessions(state) if state and {"runs", "sessions"} <= state.keys() else []
-            starts = [f"{of.start:{worlds.STAMP}}" for of in sessions]
-            its = worlds.of(files, folder, home, starts)
-            found.bad.extend(worlds.crashed(its, folder, home, starts))
+            home, sessions, its, crashed = stood.of(files, folder, records, realm)
+            found.bad.extend(crashed)
             seen.append((home, its))
             tests = folder.name == newest
-            every.update({world.file: "" if world.up and world.ended else
-                          f"{world.file}{', by the restart test' * tests}" for world in its})
+            every.update(stood.ends(its, tests))
             if tests or f"-{dungeon}-stim-" in folder.name:
                 continue
             if sessions and _being_played(state, its, folder, home):
@@ -246,12 +216,11 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
                                  "its runs are counted yet")
                 going += [folder.name] * (full in rule.counted)
                 continue
-            own, against, needs = sets._sets_worlds(
-                files, folder, home, sessions, decides=False, shown=full in rule.counted) if sessions else (
-                    [], *worlds.ended(its, folder))
+            own, against, needs = stood.asked(files, folder, records, home, sessions, its,
+                                               shown=full in rule.counted, rests=True)
             told, torn = _told(files, folder, state, home) if full and state is not None else ({}, "")
         except sets.UNREAD as error:
-            found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
+            found.bad.append(stood.unread(folder, error))
             continue
         found.bad.extend(against)
         found.needs.update(needs)
@@ -524,15 +493,16 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if f"-{dungeon}-stim-" not in run.name:
             raise Refused([f"kind: {run.name} says that it is {report.get('kind')}, and its name says something else"])
         report = named(report)
-        kept, damaged, rests = sets._kept(files, run, dungeon, build, _since(files, run.parent, build))
-        found.rests.extend(rests)
+        runs = stood.since(files, run.parent, build)
+        kept, damaged, rests = sets._kept(files, run, dungeon, build, runs.folders)
+        found.rests.extend(rests + runs.rests)
         by, wrong = sets.commits(repo, report, build)
         found.bad.extend(wrong)
         if damaged:
             raise Refused(damaged)  # nothing that rests on them can be asked
         if by is not None:
-            sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, build, by,
-                        dungeon, (word, reason), signed, found)
+            sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, runs, build,
+                        by, dungeon, (word, reason), signed, found)
     except Refused as error:
         found.bad.extend(error.reasons)
     except sets.UNREAD as error:
@@ -541,10 +511,14 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
 
 
 def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kept], kept: dict[str, sets.Kept],
-          build: str, by: str, dungeon: str, word: tuple[str | None, str], signed: Path,
+          around: stood.Runs, build: str, by: str, dungeon: str, word: tuple[str | None, str], signed: Path,
           found: Found) -> dict[str, str]:
     """What the judge's own code and the build's folders say, into `found`."""
     realm, source = worlds.logs(report), report["source"]
+    free, _ = stood.between(files, around, mine, realm)
+    found.bad.extend(free.bad)
+    found.needs.update(free.needs)
+    found.rests.extend(free.rests)
     played, every, going, seen = _worlds(files, mine, realm, source, dungeon, found)
     judged = [its for its in played if not its.other and not its.beside]
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
@@ -606,14 +580,12 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
           for full in here),
         *(f"not counted, on other rows: {full.names}: {full.text}" for full in there),
         *(_verdict(files, its) for its in mine if f"-{dungeon}-sets-" in its.folder.name),
-        f"worlds of this build: {len(every)}, in {len(mine)} run folders; not in order: "
-        + (", ".join(filter(None, every.values())) or "none"),
+        stood.told(every, len(mine)),
         _rest(word[0], counted)])
     if others := [its.folder.name for its in mine
                   if (kind := DUNGEONS[dungeon].kind.fullmatch(its.folder.name)) and kind["other"]]:
         found.rests.append(f"played on this build and NOT read here, but for how its worlds ended: {', '.join(others)}")
-    found.rests.append("crash dumps from the time of this build's runs: none in "
-                       + worlds.no_dumps(home for home, _ in seen))
+    found.rests.append(stood.no_dumps(seen))
     for part in (sets._signable(report, said), stimuli._replace(rests=[]), hangs.check(files, seen, signed),
                  restart.since(files, run.parent, realm, source, dungeon, run.name[:15], last, "the stimuli"),
                  *([beside.check(files, run, report, dungeon, signed, simple=True)] if dungeon == FIRST else [])):

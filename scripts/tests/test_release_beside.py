@@ -94,7 +94,8 @@ class RoundsTest(BesideCase):
         report = self.another(dict(may_start="no", because=["lost"]), source=older, ends=(CRASHED,))
         self.assertNotIn(self.OTHER, self.goes_on())
         report.write_text("{", encoding="utf-8")
-        self.assertIn(f"{self.OTHER} is another build's, and its rounds-report.json can't be read", self.goes_on())
+        self.assertEqual(self.goes_on().count(
+            f"{self.OTHER} is another build's, and its rounds-report.json can't be read"), 1)
 
     def test_rounds_that_name_no_build_are_not_another_s(self):
         for revisions in ({}, None, [], "a build", dict(core="0" * 40)):
@@ -226,8 +227,11 @@ class WorldTest(BesideCase):
                 self.hold(folder.name, "tp-another", plan)
                 self.refused(f"{folder.name}: the guard held {plan}, and its report counts it")
 
-    def test_a_yes_says_whose_crash_nobody_asked_for(self):
-        self.assertIn("a crash in a run that no signed line names goes by in silence", self.goes_on())
+    def test_a_yes_says_how_the_worlds_of_all_the_build_s_runs_ended(self):
+        said = self.goes_on()
+        self.assertRegex(said, r"(?m)^worlds of this build: \d+, in \d+ run folders; not in order: "
+                               "worldserver-20261220_184100.out, by the restart test$")
+        self.assertNotIn("goes by in silence", said)
 
 
 class BuildTest(BesideCase):
@@ -821,12 +825,21 @@ class RestartTest(BesideCase):
                 self.setUp()
                 self.lacks_a_crash(self.realm.dump(at))
         self.setUp()
-        self.realm.dump(began - 1 / 60)
+        dump = self.realm.dump(began - 1 / 60)
+        said = self.refused(f"(?m)^REFUSED: .*-brc-live-.*: the server crashed, and .*: {re.escape(dump.name)}$")
+        self.assertNotIn("in which no world crashed", said)  # the run's before it, and the same build's
+        self.of_another(began - 1 / 30)
         self.realm.dump(began + 1, "020e207d73eb_worldserver.exe_[20-12_19-0-0].txt")
         self.goes_on()
-        (self.runs / f"{records.DAY + timedelta(hours=began + 2):{records.STAMP}}-brc-diag-ffffffff").mkdir()
-        self.realm.dump(began + 2)  # the next run's own
+        self.of_another(began + 2)
+        self.realm.dump(began + 2.1)  # the next run's own
         self.goes_on()
+
+    def of_another(self, hour):
+        """A run of another build that began at this hour."""
+        named = dict(self.source["revisions"], source="c" * 40)
+        self.sessions(f"{records.DAY + timedelta(hours=hour):{records.STAMP}}-brc-diag-ffffffff",
+                      source=dict(self.source, revisions=named))
 
     def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
         self.realm.server.unlink()
@@ -856,11 +869,17 @@ class RestartTest(BesideCase):
         self.approvals[:] = [f"restart {newer.parent} {sha(newer)}"]
         self.refused("restart_run: no signed line for 20261220_180000-brc-restart")
         self.approvals.append("restart_run 20261220_180000-brc-restart a member was pinned too late")
+        self.refused(f"crash: no signed line for {self.KILLED} ")  # only the newest one explains its own
+        self.approvals.append(f"crash {self.KILLED} {sha(self.realm.logs / self.KILLED)} killed on purpose by the test")
         self.assertIn("restart_run 20261220_180000-brc-restart a member was pinned too late", self.goes_on())
 
     def test_one_between_the_stimuli_and_the_end_of_the_sets_refuses(self):
-        """It writes to the characters' database. One from before the stimuli was another build's."""
+        """It writes to the characters' database. One from before the stimuli says nothing of them, but it was played on
+        this build too, which ran already, so the world that it killed needs its line."""
         self.restarted(6)
+        killed = "worldserver-20261220_064100.out"
+        self.refused(f"crash: no signed line for {killed} ")
+        self.approvals.append(f"crash {killed} {sha(self.realm.logs / killed)} killed on purpose by the test")
         self.goes_on()
         for hour in (11, 12.5, 13.5):  # and one is made while the last session of the sets still plays
             with self.subTest(hour=hour):

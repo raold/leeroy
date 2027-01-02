@@ -5,8 +5,8 @@ The judge's own code judges the folder again, and says what the machine's guard 
 which runs the build had. It is never this checkout's copy (`judge`).
 
 What this can't know: sets of the same build in the data folder of another realm, a run whose folder was gone before the
-sets were judged, and a crash in a run of the build that no signed line names. The rounds and readings are in
-beside.py."""
+sets were judged. Whether the server crashed in any other run of the build is asked in stood.py. The rounds and readings
+are in beside.py."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -99,10 +99,10 @@ def ask(repo: Path, commit: str, run: Path, key: str) -> dict:
     return judge.ask(repo, commit, ASK, repo, run, key)
 
 
-def _of_another(build: str, records: dict[str, dict]) -> bool:
+def _of_another(build: str, records: dict[str, dict], reports: tuple[str, ...] = ()) -> bool:
     """Whether the records that can be read of a run each name another source commit. A run without one may be this
-    build's."""
-    named = {commit_of(records[name]) for name in OF_A_BUILD if name in records}
+    build's. `reports`: more records that name it."""
+    named = {commit_of(records[name]) for name in (*OF_A_BUILD, *reports) if name in records}
     return bool(named) and None not in named and build not in named
 
 
@@ -112,8 +112,8 @@ def _named(report: dict) -> list[str]:
     return [of["folder"] for of in report.get("shown_by") or [] if of["folder"] != report.get("stimuli_report")]
 
 
-def _kept(files: Files, run: Path, key: str, build: str,
-          shown: set[Path]) -> tuple[dict[str, Kept], list[str], list[str]]:
+def _kept(files: Files, run: Path, key: str, build: str, shown: set[Path],
+          reports: tuple[str, ...] = ()) -> tuple[dict[str, Kept], list[str], list[str]]:
     """The records in every folder that this check and the judge's own code look into, by the folder's name; why any of
     them refuses; and what a yes says. They are read here and nowhere else, before that code is asked, so nobody after
     this can take a damaged record for a missing one. It is let go only if the others beside it say that the run is
@@ -121,14 +121,14 @@ def _kept(files: Files, run: Path, key: str, build: str,
     found, bad, rests = {}, [], []
     for folder in sorted({run, *run.parent.glob(f"*-{key}-stim-*"), *run.parent.glob(f"*-{key}-sets-*"), *shown}):
         records, damaged = {}, {}
-        names = [*RECORDS, *(*OF_SHOWN, RULINGS) * (folder in shown)]
+        names = [*RECORDS, *(*OF_SHOWN, RULINGS) * (folder in shown), *reports]
         for path in (*(folder / name for name in names), *sorted(folder.glob("report.*.json"))):
             try:
                 if (record := files.record(path, list if path.name == RULINGS else dict)) is not None:
                     records[path.name] = record
             except Refused as error:
                 damaged[path.name] = error.reasons
-        found[folder.name] = Kept(folder, records, another := _of_another(build, records))
+        found[folder.name] = Kept(folder, records, another := _of_another(build, records, reports))
         if another:
             rests += [f"{folder.name} is another build's, and its {name} can't be read" for name in damaged]
         else:
@@ -355,17 +355,19 @@ def _own(session: Session, found: list[worlds.World], until: str) -> list[worlds
             if not session.runs or world.began <= f"{session.start + worlds.SOON:{worlds.STAMP}}"]
 
 
-def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool) -> tuple[list[worlds.World], list[str]]:
+def _logs(files: Files, run: Path, sessions: dict[str, dict], decides: bool,
+          rests: bool = True) -> tuple[list[worlds.World], list[str]]:
     """Every Server.log in a run's folder, each as it was kept, and what is missing or changed. A run that decides kept
-    one of every session. Another one may have been killed before it did."""
+    one of every session. Another one may have been killed before it did. If nothing rests on a run, one that is gone
+    stands against nothing: its world's output is asked as well, and needs a line if it is gone too."""
     named = {f"{name}/Server.log": logs.get("Server.log") for name, logs in sessions.items()
-             if decides or logs.get("Server.log")}
+             if decides or logs.get("Server.log") and (rests or (run / name / "Server.log").is_file())}
     there = [f"{path.parent.name}/{path.name}" for path in sorted(run.glob("*/Server.log"))]
     return worlds.kept(files, run, named | {name: files.sha(run / name) for name in there if name not in named})
 
 
 def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], decides: bool,
-                 shown: bool = False) -> tuple[list[worlds.World], list[str], Needs]:
+                 shown: bool = False, rests: bool = True) -> tuple[list[worlds.World], list[str], Needs]:
     """The worlds that these sets were played in, what stands against all the worlds of their time, and what those
     need. A pass rests on a run that decides and on one that was shown to the judge."""
     starts = [f"{session.start:{worlds.STAMP}}" for session in sessions]
@@ -380,7 +382,8 @@ def _sets_worlds(files: Files, run: Path, realm: Path, sessions: list[Session], 
             bad.append(why)
         elif session.booted and not mine:  # nothing rests on that run, and nobody can bring the output back
             unseen[name] = Need(f"{why}; {worlds.CAUSE}", reason="the cause")
-    logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides)
+    logs, gone = _logs(files, run, {session.name: session.logs for session in sessions if session.booted}, decides,
+                       rests)
     count = sum(log.file.rpartition("/")[0] not in unseen for log in logs)
     if not bad and len(found) < count:
         bad.append(f"{run.name}: {len(found)} outputs of its worlds for {count} sessions")
@@ -405,6 +408,32 @@ def _deciding(report: dict | None, folder: Path, key: str, said: dict) -> list[s
     return bad
 
 
+def _had(folder: Path, records: dict[str, dict]) -> tuple[int, bool, str]:
+    """How many worlds a run that keeps no state had, whether it may have had one more, and until when they began: a
+    later one is somebody else's. Its report names the logs that it kept. A stimulus runner that was stopped before that
+    leaves its progress.json, which names none, and the logs themselves, and it keeps each when its world has ended. So
+    it had one more, unless it was stopped between two, where it may wait for hours."""
+    report, logs = records.get("report.json"), [*folder.glob("*/Server.log")]
+    native = (report or {}).get("native_logs") or {}
+    if strange := [name for name, of in native.items()
+                   if not (isinstance(of, dict) or name.endswith(".log") and isinstance(of, str))]:
+        raise ValueError(f"nobody knows which logs its report means by {', '.join(strange)}")
+    named = sum("Server.log" in of if isinstance(of, dict) else name == "Server.log" for name, of in native.items())
+    last = folder / ("progress.json" if report is None else "report.json")
+    return (max(named, len(logs)), report is None and "progress.json" in records,
+            worlds.stamp(last.stat().st_mtime) if last.is_file() else "9")
+
+
+def _one_more(folder: Path, there: int, count: int, perhaps: bool) -> Needs:
+    """Whether a run had one more world than outputs are there, nobody can tell, so it needs a line even where a lost
+    output refuses for good. One that is missing for a log is asked already."""
+    if not perhaps or there != count:
+        return {}
+    return {("crash", folder.name, "none"): Need(
+        f"nobody knows whether {folder.name} had one world more than the {there} whose outputs are there, since its "
+        "runner was stopped before it wrote a report", reason="what became of it")}
+
+
 def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str, realm: Path, said: dict,
              later: str = AFTER_BEGUN) -> tuple[list[worlds.World], Found]:
     """Every stimulus run of the build and how its worlds ended, and the worlds of the one that the passes rest on."""
@@ -425,22 +454,22 @@ def _stimuli(files: Files, run: Path, kept: dict[str, Kept], key: str, used: str
             path = folder / "report.json"
             passed = "passed" if report.get("ok") is True else "did not pass"
             found.rests.append(f"stimuli {folder.name} {files.sha(path)} {which}{passed}")
-            written = f"{datetime.fromtimestamp(path.stat().st_mtime):{worlds.STAMP}}"
         else:
             found.rests.append(f"stimuli {folder.name} none {which}without a report")
-            written = "9"
         if (cleared := records.get("cleared.json")) is not None:
             found.rests.append(f"cleared {folder.name}: {_text(cleared.get('reason'))} ({_text(cleared.get('by'))})")
         try:
             sessions = (report or progress or {}).get("native_logs") or {}
             its = worlds.of(files, folder, _realm(report or progress, realm))
-            mine = [world for world in its if world.began <= written]
+            count, perhaps, until = _had(folder, records)
+            mine = [world for world in its if world.began <= until]
             logs, gone = _logs(files, folder, sessions, decides)
         except UNREAD as error:
             found.bad.append(f"{folder.name}: its worlds can't be read ({type(error).__name__}: {error})")
             continue
         # A boot that was refused is a session too, and it kept no log of a world.
-        count = len(sessions) if decides else max(sum("Server.log" in its for its in sessions.values()), len(logs))
+        count = len(sessions) if decides else count
+        found.needs.update(_one_more(folder, len(mine), count, perhaps))
         if len(mine) < count or decides and not count:
             found.bad.append(f"{folder.name}: {len(mine)} outputs of its worlds for {count} sessions")
         watched += mine if decides else []
