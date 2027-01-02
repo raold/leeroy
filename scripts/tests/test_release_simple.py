@@ -1074,7 +1074,7 @@ class EvidenceTest(SimpleCase):
         self.another(records.BEFORE)
         out = self.realm.world(began(records.BEFORE) + timedelta(hours=7), ">> ABORTED")
         self.another("20261219_090000-brc-control-88888888")  # what lies between two others is none of its business
-        self.realm.world(began(records.BEFORE) - timedelta(hours=1), ">> ABORTED")
+        self.realm.world(began(records.BEFORE) - timedelta(hours=5), ">> ABORTED")
         self.refused("between: no signed line for 1 ")
         self.approvals.append("between 1 the older build, its own first lines say so")
         said = self.goes_on()
