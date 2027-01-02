@@ -160,6 +160,30 @@ class SqlTest(MachineCase):
         self.assertEqual(self.asked, [])
 
 
+class TablesTest(MachineCase):
+    """Some tables of a database, out into a file and in again."""
+    def test_a_dump_may_be_of_these_tables_alone(self):
+        self.assertIn("tables", inspect.signature(self.machine.dump).parameters, "it always takes them all")
+        self.answers = [(0, ""), (0, "")]
+        self.machine.dump("CharacterDatabaseInfo", path := self.root / "some.sql", ["item", "creature"])
+        self.machine.dump("CharacterDatabaseInfo", path)
+        some, all_ = self.asked
+        self.assertEqual(some[-3:], ["chars", "item", "creature"])
+        self.assertEqual(some[2:-2], all_[2:])  # else the same rows are another text
+
+    def test_it_goes_back_into_its_database_by_the_same_login(self):
+        self.assertTrue(hasattr(self.machine, "load"), "nothing puts it back")
+        (path := self.root / "some.sql").write_text("rows\n", encoding="utf-8")
+        self.answers = [(0, ""), (1, "")]
+        self.machine.load("CharacterDatabaseInfo", path)
+        asked, = self.asked
+        self.assertEqual((asked[0], asked[-1], Path(self.how["stdin"].name)), (self.said["mysql"], "chars", path))
+        self.assertNotIn(PASSWORD, " ".join(asked))
+        self.assertIn('port="3307"', self.credentials)
+        with self.assertRaisesRegex(OSError, "mysql ended with 1"):
+            self.machine.load("CharacterDatabaseInfo", path)
+
+
 class ProgramsTest(MachineCase):
     def listed(self, *programs, end=True):
         return 0, "".join(f"{pid}\t{name}\t{path}\r\n" for pid, name, path in programs) + "end\r\n" * end

@@ -7,11 +7,12 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import types
 import unittest
 
 import release_parts
-from release_parts import CREATURES, MAP
+from release_parts import CREATURES, MAP, noted
 import release_records as records
 from test_ac_release_config import ITEMS
 from test_ac_release_import import load
@@ -42,8 +43,16 @@ class RowsMachine(MadeUpMachine):
             return [[str(self.instances)]]
         return super().sql(database, query)
 
-    def dump(self, database, path):
-        path.write_text(dump_of(self.case.now_in(), self.case.more), encoding="utf-8")
+    def dump(self, database, path, tables=()):
+        path.write_text(dump_of(self.case.now_in(), self.case.more, tables), encoding="utf-8")
+
+    def load(self, database, path):
+        """The rows of a dump are the installers' world again. Their record stays as it is."""
+        rows = {}
+        for name, row in re.findall(r"INSERT INTO `(\w+)` VALUES \('([^']*)'\);", path.read_text(encoding="utf-8")):
+            rows.setdefault(name, []).append(row)
+        (scale,), (out,) = rows["spell_dbc"], rows["map_dbc"]
+        self.case.change(scale=None if scale == "0" else scale, exit=out == "1", **{"in": rows.get("creature", [])})
 
     def programs(self):
         return self.runs
@@ -68,6 +77,7 @@ class RowsCase(ReleaseCase):
         for root in (staged, self.played):
             self.write(root / "maps/7250101.map", "ground\n")
             self.write(root / "vmaps/725.vmtree", "tree\n")
+        self.begins()
         self.parts = release_parts.named(self.installers)
         self.parts[2]["data"] = str(staged)
         self.before = self.bytes()
@@ -96,6 +106,9 @@ class RowsCase(ReleaseCase):
         self.patch(self.judged.gate, "twice", lambda *_: None)
         self.patch(self.judged.running, "look", lambda *args: self.looked.append(args) or self.found)
         self.patch(self.judged, "_run", self.rows._run)
+
+    def begins(self):
+        """What else live has before the proof is made."""
 
     def a_release(self, out):
         release = self.rows.Release(self.machine, out, self.args, self.machine.wait)
@@ -476,8 +489,21 @@ class BackTest(RowsCase):
         self.write(self.data / "vmaps/725.vmtree", "tree\n")
         self.run_()
         (self.data / "vmaps/725.vmtree").unlink()
-        self.run_("back", refuses="taking rows back: vmaps/725.vmtree isn't there as it was before")
+        self.run_("back", refuses="taking rows back: vmaps/725.vmtree isn't there as it was before: .*played.*"
+                                  "725.vmtree is that file. Copy it there, then the same command")
         self.assertFalse(all(self.machine.servers().values()))
+        self.write(self.data / "vmaps/725.vmtree", (self.played / "vmaps/725.vmtree").read_text(encoding="utf-8"))
+        self.run_("back")
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_a_map_file_that_changed_after_a_server_had_run_is_somebody_s(self):
+        self.run_()
+        (path := self.data / "maps/7250101.map").write_bytes(b"\0" * 7)
+        self.run_("back", refuses="7250101.map was changed since and would stay: .*delete it, then the same command")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        path.unlink()
+        self.run_("back")
+        self.untouched(restarted=True)
 
     def test_a_config_that_was_edited_since_is_named_before_the_stop(self):
         """Nothing overwrites it, and the same command goes on once it is one of the two again."""
@@ -489,6 +515,183 @@ class BackTest(RowsCase):
         self.bots.write_bytes((self.out / "config/0.new").read_bytes())
         self.run_("back")
         self.untouched(restarted=True)
+
+
+class PowerCut(BaseException):
+    """Nothing catches it, since nothing goes on after one."""
+
+
+class CutTest(RowsCase):
+    """The power goes while the parts go in. No server has run on them then, and what an installer wrote last may be
+    lost or torn, since none of them flushes it."""
+    def cut(self, **then):
+        """Right after the last part's rows. `then`: what its record says once the power is back."""
+        ran = self.release.installers
+
+        def cuts(argv, **how):
+            said = ran(argv, **how)
+            if argv[-2:] == [CREATURES, "--go"]:
+                raise PowerCut
+            return said
+        self.release.installers = cuts
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.change(**then)
+        self.assertFalse(any(self.machine.servers().values()))
+
+    def there(self, command):
+        self.assertIn(command, self.rows.COMMANDS, "there is no such command")
+
+    def test_rows_that_no_record_names_keep_the_servers_down_until_their_tables_are_back(self):
+        """No installer takes them out any more, so the old servers would start on them."""
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="taking rows back: creature: not as before the first part, and no server has run "
+                                  "since then.*ac-release-rows.py'? tables --go --settings .* --out .*release-sc")
+        self.assertEqual((self.now_in()["in"], any(self.machine.servers().values())), ([CREATURES], False))
+        self.there("tables")
+        said = self.run_("tables")
+        self.assertRegex(said, "creature, map_dbc, spell_dbc: as before the first part.*ac-release-rows.py'? back --go")
+        self.assertEqual((self.now_in()["in"], any(self.machine.servers().values())), ([], False))
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_what_the_old_server_wrote_after_the_dump_is_no_such_difference(self):
+        """It runs until the stop. Compared with the dump, its rows would keep the servers down for good."""
+        script = self.machine.script
+
+        def writes(name, *args, **how):
+            if (name, args) == ("ac-server.sh", ("stop",)):
+                self.more = [("creature", ["the server's own"])]
+            return script(name, *args, **how)
+        self.machine.script = writes
+        self.change(fails=CREATURES)
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        said = self.run_(refuses="(?s)rows: .*a deadlock.*everything before it was taken back")
+        self.assertIn("not as in the dump from before: creature (changed", said)
+        self.untouched(restarted=True)
+
+    def test_the_tables_come_back_only_where_nothing_else_can_help(self):
+        self.there("tables")
+        self.run_("tables", refuses="the notes hold no tables before")  # no part has begun
+        self.cut()
+        self.run_("tables", refuses=f"{MAP}.sql, {CREATURES}.sql: still in by the installers' records, so `back` takes "
+                                    "them out")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_nor_once_a_server_has_run_on_this_release(self):
+        self.there("tables")
+        self.run_()
+        self.change(rows={}, files={})
+        self.run_("tables", refuses="a server has run on this release, so these tables may hold what it wrote")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+
+    def test_tables_that_were_kept_badly_are_not_put_back(self):
+        self.there("tables")
+        for text in ("-- nothing\n", None):
+            with self.subTest(text=text):
+                self.setUp()
+                self.cut(rows=noted(MAP))
+                self.run_("back", refuses="creature: not as before the first part")
+                kept = self.out / "tables-before.sql"
+                kept.unlink() if text is None else kept.write_text(text, encoding="utf-8")
+                self.run_("tables", refuses=f"tables-before.sql isn't what it was, and nothing was changed: .*{SET}"
+                                            ".*acore_world.sql has these tables as well, from before the stop")
+                self.assertEqual(self.now_in()["in"], [CREATURES])
+                self.doCleanups()
+
+    def test_a_record_that_the_cut_tore_is_named_with_its_newest_copy(self):
+        self.cut()
+        (its := self.installers / "world.json").write_bytes(b"\0" * 40)
+        self.run_("back", refuses="world.json can't be read whole, and .*world.json is its copy from after the last "
+                                  "part that went in or out: put that one in its place, then the same command")
+        copy = Path(re.search("whole, and (.*) is its copy", self.why)[1])
+        its.write_bytes(copy.read_bytes())
+        self.assertEqual(self.now_in()["in"], [MAP])  # here the record is the world, too, and the copy is from then
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_the_records_are_copied_after_each_part_in_either_way(self):
+        """One that an installer makes only now as well."""
+        ran, seen, copies = self.release.installers, [], self.out / "records-now" / AT
+
+        def notes(argv, **how):
+            said = ran(argv, **how)
+            if "--go" in argv:
+                seen.append([json.loads((copies / "world.json").read_text(encoding="utf-8"))[name]
+                             for name in ("scale", "exit", "in")] if copies.is_dir() else None)
+                self.write(self.installers / "state.json", json.dumps(len(seen)))
+            return said
+        self.release.installers = notes
+        self.run_()
+        self.assertEqual(seen, [[None, False, []], ["0.22", False, []], ["0.22", True, []], ["0.22", True, [MAP]]])
+        self.assertEqual((copies / "state.json").read_text(encoding="utf-8"), "4")
+        seen.clear()
+        self.run_("back")
+        self.assertEqual(seen, [["0.22", True, [MAP, CREATURES]], ["0.22", True, [MAP]], ["0.22", True, []],
+                                ["0.22", False, []]])
+        self.assertEqual(json.loads((copies / "world.json").read_text(encoding="utf-8"))["scale"], None)
+        before = self.out / "records" / AT
+        self.assertEqual(json.loads((before / "world.json").read_text(encoding="utf-8"))["in"], [])
+        self.assertFalse((before / "state.json").exists())
+
+    def test_what_the_way_back_rests_on_is_on_the_disk_before_a_part_goes_in(self):
+        self.assertTrue(hasattr(self.rows, "flushed"), "nothing flushes it")
+        flushed, written = self.rows.flushed, []
+        self.patch(self.rows, "flushed", lambda path: (written.append(Path(path).name), flushed(path))[1])
+        ran = self.release.installers
+        self.release.installers = lambda argv, **how: (written.append("a part") if "--go" in argv else None,
+                                                       ran(argv, **how))[1]
+        self.run_()
+        self.assertLess(written.index("tables-before.sql"), first := written.index("a part"))
+        self.assertIn("world.json.tmp", written[:first])
+        self.assertIn("world.json.tmp", written[first:])
+
+    def test_a_map_file_that_the_cut_tore_goes_by_itself(self):
+        self.cut()
+        (self.data / "maps/7250101.map").write_bytes(b"\0" * 7)
+        self.assertRegex(self.run_("back"), "7250101.map goes: it isn't what was put there, and no server has read it")
+        self.untouched(restarted=True)
+
+    def test_one_that_was_there_before_never_does(self):
+        self.cut()
+        notes = self.release.notes
+        notes.keep("maps before", {**notes.kept("maps before"), "maps/7250101.map": "a" * 64})
+        (path := self.data / "maps/7250101.map").write_bytes(b"\0" * 7)
+        self.run_("back", refuses="7250101.map was changed since and would stay")
+        self.assertTrue(path.is_file())
+
+
+class SharedTest(RowsCase):
+    """One of the map's files came with another dungeon. The proof never plays that: on its copy the record names the
+    file by its place on live, so there it is nobody's."""
+    def begins(self):
+        self.write(path := self.data / "vmaps/725.vmtree", "tree\n")
+        self.file = str(path)
+        self.change(files={self.file: dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), owners=["another"])})
+
+    def owners(self):
+        return {path: file["owners"] for path, file in self.now_in()["files"].items()}
+
+    def test_it_is_noted_as_both_s_and_stays_after_the_way_back(self):
+        self.run_()
+        self.assertEqual(self.owners()[self.file], ["another", MAP])
+        self.assertEqual(len(self.owners()), 2)
+        self.assertIn("1 files that another dungeon has too", self.run_("back"))
+        self.assertEqual(self.owners(), {self.file: ["another"]})
+        self.assertEqual(Path(self.file).read_text(encoding="utf-8"), "tree\n")
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_it_never_goes_by_itself(self):
+        self.change(fails=CREATURES)
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        back = self.release.rows_back
+        self.release.rows_back = lambda: (Path(self.file).write_bytes(b"\0" * 5), back())
+        self.run_(refuses="vmaps/725.vmtree isn't there as it was before: .*played.*725.vmtree is that file")
+        self.assertEqual(Path(self.file).read_bytes(), b"\0" * 5)
+        self.assertFalse(any(self.machine.servers().values()))
 
 
 class LaterTest(RowsCase):
@@ -557,6 +760,13 @@ class MainTest(RowsCase):
         self.patch(self.rows, "SCRIPTS", self.root.resolve() / "scripts")
         code, said = self.main("after")
         self.assertEqual((code, "started in the live checkout" in said), (1, True))
+
+    def test_what_changes_live_needs_its_word(self):
+        for command in ("go", "back", "tables"):
+            with (self.subTest(command=command), contextlib.redirect_stderr(io.StringIO()) as why,
+                  self.assertRaises(SystemExit)):
+                self.main(command)
+            self.assertRegex(why.getvalue(), "the following arguments are required: --go")
 
 
 class ProveTest(RowsCase):
