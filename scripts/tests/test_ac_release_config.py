@@ -203,6 +203,8 @@ class ConfigTest(Judged):
         self.run_config("write")
         self.put(self.clear, "newer\n")
         self.refused("edited since", "undo")  # now it was written
+        self.refused("edited since", "write")
+        self.refused("edited since", "undo")  # and it still was, whatever the second one met
 
     def test_a_folder_that_says_nothing_of_it_may_have_been_written(self):
         """Those of older releases are so, Blackrock's among them."""
