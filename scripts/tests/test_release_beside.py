@@ -698,7 +698,10 @@ class RestartTest(BesideCase):
             return self.command(["restart", "--run", str(run), "--of", str(of)])
         code, said = asked()
         self.assertEqual((code, [line for line in said.splitlines() if line.startswith("restart test: ")]), (0, page))
-        self.assertEqual(said.splitlines()[-1], f"nothing lacks in it; its line: restart {proof.parent.resolve()} "
+        self.assertEqual(said.splitlines()[-1], "NOT asked here: a long tick, a world without its first line, and a "
+                         "damaged Ticks.log outside the killed world's time. The release asks for those, too")
+        # `first.sh`, which plays the first restart test of a build, goes by this beginning and by "REFUSED: " below.
+        self.assertEqual(said.splitlines()[-2], f"nothing lacks in it; its line: restart {proof.parent.resolve()} "
                                                 f"{sha(proof)}")
         older, before = self.restarted(15), self.restarted(6)  # one after that run of the build, and one before it
         code, said = asked()
@@ -713,6 +716,7 @@ class RestartTest(BesideCase):
                 code, said = asked()
                 self.assertEqual(code, 1, said)
                 self.assertRegex(said, f"(?m)^REFUSED: .*{re.escape(why)}")
+                self.assertNotRegex(said, "(?m)^nothing lacks in it")
                 proof.write_text(self.text, encoding="utf-8")
                 steps.write_text(whole, encoding="utf-8")
         for run, of, why in ((older.parent, self.runs / records.SETS, "it lacks the newest restart test since"),

@@ -573,6 +573,77 @@ class BackTest(ReleaseCase):
                                     "ac-release.sh was started")
         self.assertEqual(self.run_("back").strip(), "nothing to take back")
 
+    def rows_later(self, at):
+        """The notes of a release of rows."""
+        notes = records.part("steps").Notes(self.machine.data / "snapshots/rows-1/phases.json")
+        notes.keep("rows at", at)
+        notes.keep("way back", "python ac-release-rows.py back --go --out rows-1")
+        notes.put("rows", "done")
+        return notes
+
+    def stands(self):
+        """The release is in, whole, and its server runs."""
+        self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
+        self.assertEqual(self.in_world(), [MAP, CREATURES])
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_it_waits_until_every_later_release_of_rows_is_out(self):
+        """The old server would meet creatures whose scripts only this build has."""
+        self.run_()
+        notes = self.rows_later(self.machine.clock + 5)
+        for how in ("done", "begun"):
+            notes.put("rows", how)
+            self.run_("back", refuses="^rows-1 came later and stands\nfirst take that release back: python "
+                                      "ac-release-rows.py back --go --out rows-1$")
+            self.stands()
+        notes.put("rows", "undone")
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_rows_from_before_it_are_no_hindrance(self):
+        """The old server had them, too."""
+        self.rows_later(self.machine.clock - 5)
+        self.run_()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_release_that_never_started_its_server_asks_for_no_later_one(self):
+        self.rows_later(self.machine.clock + 10 ** 6)
+        self.broken_off()
+        self.run_("back")
+        self.untouched(restarted=False)
+
+    def test_an_installer_that_outlives_a_killed_release_holds_every_other_command(self):
+        """It may still write, whichever release started it, and only the file that it has open says so."""
+        self.assertTrue(hasattr(self.judged, "HELD"), "its installer gets no such file")
+        ran, seen, held = self.release.installers, set(), self.machine.data / self.judged.HELD
+
+        def sees(argv, **how):
+            seen.add(how["stdin"].name)
+            return ran(argv, **how)
+        self.release.installers = sees
+        self.run_()
+        self.assertEqual(seen, {str(held)})
+        self.patch(records.part("approvals").time, "sleep", lambda _: None)
+        with records.part("parts").holding(held):
+            for command in ("back", "check", "go"):
+                with self.subTest(command=command):
+                    self.run_(command, refuses="still open. An installer that an earlier run started may have it")
+                    self.stands()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_config_that_was_edited_since_is_named_before_the_stop(self):
+        """Nothing overwrites it, and the same command goes on once it is one of the two again."""
+        self.run_()
+        planned = self.bots.read_bytes()
+        self.put(self.bots, "newer\n")
+        self.run_("back", refuses="^[^:]*playerbots.conf was edited since: ")
+        self.stands()
+        self.bots.write_bytes(planned)
+        self.run_("back")
+        self.untouched(restarted=True)
+
     def test_a_way_back_that_fails_ends_there_and_says_what_is_left(self):
         self.run_()
         [helper] = (self.machine.data / "snapshots").glob("pre-release-*-recovery/ac-release-patches.py")

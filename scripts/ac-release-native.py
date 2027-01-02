@@ -105,6 +105,8 @@ def _restart(args: argparse.Namespace) -> None:
     for key, need in found.needs.items():
         print(f"needs its line too: {' '.join(key)} {need.rest} ({need.why})")
     print(f"nothing lacks in it; its line: restart {folder} {files.sha(folder / restart.FILE)}")
+    print("NOT asked here: a long tick, a world without its first line, and a damaged Ticks.log outside the killed "
+          "world's time. The release asks for those, too")
 
 
 def _numbers(args: argparse.Namespace) -> None:
@@ -123,7 +125,8 @@ COMMANDS = {
                 "needs it and --live, and whoever gives one of them needs the other",
         live=f"the folder of the release that put this build onto live, or {lives.BUILDS} if this release builds it")),
     "restart": (_restart, "a finished restart test, as `report` will read it: what lacks in it", dict(
-        run="the restart test's folder", of="a run of the same build with a report, the stimuli's or the sets'"), {}),
+        run="the restart test's folder",
+        of="the stimuli's folder of the same build. With the sets' one, a test from before them isn't named"), {}),
     "numbers": (_numbers, "the planned patches", dict(
         repo="the repository that holds main", journal="the plan of ac-release-patches.py",
         build="the judged build's commit", live="live's commit before the import"), {})}
