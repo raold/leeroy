@@ -216,9 +216,7 @@ def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dung
                                  "its runs are counted yet")
                 going += [folder.name] * (full in rule.counted)
                 continue
-            own, against, needs = sets._sets_worlds(
-                files, folder, home, sessions, decides=False, shown=full in rule.counted) if sessions else (
-                    [], *worlds.ended(its, folder))
+            own, against, needs = stood.asked(files, folder, home, sessions, its, shown=full in rule.counted)
             told, torn = _told(files, folder, state, home) if full and state is not None else ({}, "")
         except sets.UNREAD as error:
             found.bad.append(stood.unread(folder, error))
@@ -494,8 +492,9 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if f"-{dungeon}-stim-" not in run.name:
             raise Refused([f"kind: {run.name} says that it is {report.get('kind')}, and its name says something else"])
         report = named(report)
-        kept, damaged, rests = sets._kept(files, run, dungeon, build, stood.since(files, run.parent, build))
-        found.rests.extend(rests)
+        runs = stood.since(files, run.parent, build)
+        kept, damaged, rests = sets._kept(files, run, dungeon, build, runs.folders)
+        found.rests.extend(rests + runs.rests)
         by, wrong = sets.commits(repo, report, build)
         found.bad.extend(wrong)
         if damaged:
@@ -503,6 +502,7 @@ def check(files: Files, repo: Path, run: Path, report: dict, build: str, dungeon
         if by is not None:
             sql = _look(files, repo, run, report, [its for its in kept.values() if not its.another], kept, build, by,
                         dungeon, (word, reason), signed, found)
+            stood.between(files, runs.last, worlds.logs(report), found)
     except Refused as error:
         found.bad.extend(error.reasons)
     except sets.UNREAD as error:

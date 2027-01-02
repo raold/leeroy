@@ -112,7 +112,7 @@ def kept(files: Files, run: Path, named: dict[str, str | None]) -> tuple[list[Wo
     return found, bad
 
 
-def _how(world: World) -> str:
+def how(world: World) -> str:
     """How a world ended that didn't end in order, as far as anybody can know: the last one of a realm may just run."""
     if world.newest:
         how = "is still up, or was cut off" if world.up else "never came up, or has not yet"
@@ -126,7 +126,7 @@ def ended(found: list[World], run: Path) -> tuple[list[str], Needs]:
     return ([f"{run.name}: {world.file} was last written before it began" for world in found
              if world.began and world.span[1] < world.span[0]],
             {("crash", world.file, world.sha): Need(
-                f"a world of {run.name} that {_how(world)}; {CAUSE}",
+                f"a world of {run.name} that {how(world)}; {CAUSE}",
                 reason="the cause") for world in found if not (world.up and world.ended)})
 
 

@@ -362,7 +362,7 @@ class JudgedCase(unittest.TestCase):
         dated(run / "state.json", began(folder) + timedelta(minutes=30))
         return run
 
-    def tested(self, folder, end=ENDED, build="9" * 64):
+    def server_named(self, folder, end=ENDED, build="9" * 64):
         """What another dungeon's restart test leaves: a world, and a report that names its server and no commit."""
         run = self.runs / folder
         run.mkdir(exist_ok=True)

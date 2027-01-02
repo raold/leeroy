@@ -845,20 +845,20 @@ class WorldTest(JudgedCase):
         """A run's record has to name that server beside another commit, and none beside this one: the same commit can
         be built twice, and its servers have two hashes (PM, 2027-01-02)."""
         crashed = f"{TESTED}: the server crashed, and no signed line lifts that"
-        self.tested(TESTED, ">> ABORTED")
+        self.server_named(TESTED, ">> ABORTED")
         self.refused(crashed)  # nobody knows this server
         self.another(BEFORE, worldserver_sha256="9" * 64)
         self.goes_on()
         for build in (self.source["worldserver_sha256"], "8" * 64, None, ["9" * 64]):
             with self.subTest(build=build):
-                self.tested(TESTED, ">> ABORTED", build=build)
+                self.server_named(TESTED, ">> ABORTED", build=build)
                 self.refused(crashed)
-        self.tested(TESTED, ">> ABORTED")
+        self.server_named(TESTED, ">> ABORTED")
         self.sessions(ELSEWHERE, source=dict(self.source, worldserver_sha256="9" * 64))
         self.refused(crashed)  # this build's too
 
     def test_one_that_names_no_server_is_nobody_s(self):
-        self.tested(TESTED, ">> ABORTED", build=None)
+        self.server_named(TESTED, ">> ABORTED", build=None)
         self.another(BEFORE, worldserver_sha256=None)
         self.refused(f"{TESTED}: the server crashed, and no signed line lifts that")
 
@@ -869,7 +869,7 @@ class WorldTest(JudgedCase):
         (self.runs / lost / "state.json").write_text("{", encoding="utf-8")
         self.another(BEFORE, worldserver_sha256="9" * 64)
         self.refused(f"{lost}/state.json: it can't be read whole")
-        self.tested("20261219_200000-tjs-restart")
+        self.server_named("20261219_200000-tjs-restart")
         self.assertIn(f"{lost} names no build that can be read, and it is taken for another one's: a run of that came "
                       "after it and before this build's first. Nobody asked how its worlds ended\n", self.goes_on())
 

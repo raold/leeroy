@@ -1051,11 +1051,11 @@ class EvidenceTest(SimpleCase):
     def test_another_build_s_restart_test_is_known_by_its_server(self):
         """As by the rule for passed sets, which has the cases."""
         crashed = f"{records.TESTED}: the server crashed, and no signed line lifts that"
-        self.tested(records.TESTED, ">> ABORTED")
+        self.server_named(records.TESTED, ">> ABORTED")
         self.refused(crashed)
         self.another(records.BEFORE, worldserver_sha256="9" * 64)
         self.goes_on()
-        self.tested(records.TESTED, ">> ABORTED", build="8" * 64)
+        self.server_named(records.TESTED, ">> ABORTED", build="8" * 64)
         self.refused(crashed)
 
     def test_what_lies_between_two_builds_is_named(self):
