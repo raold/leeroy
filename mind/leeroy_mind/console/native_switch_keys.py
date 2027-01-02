@@ -116,6 +116,7 @@ Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcKarshFirst
+Playerbots.BrcKarshPath
 Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
@@ -216,6 +217,7 @@ Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
 Playerbots.BrcKarshFirst
+Playerbots.BrcKarshPath
 Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
