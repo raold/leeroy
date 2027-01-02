@@ -599,8 +599,11 @@ class RestartTest(BesideCase):
         self.assertIn(f"{head}{', '.join(took).replace('w2 33', 'w2 103')}\n", self.goes_on())
         steps.write_text(text.replace("2026-12-20 18:39:00 not running\n", ""), encoding="utf-8")
         self.assertIn(f"{head}{', '.join(took[:1] + took[2:])}; NOT known for 1 more\n", self.goes_on())
-        steps.unlink()
+        steps.write_text("2026-12-20 18:45:00 w3 +240 s: the boss in instance 2: pulled and killed\n", encoding="utf-8")
         self.assertIn(f"{head}none\n", self.goes_on())
+        steps.unlink()
+        self.assertIn(f"restart test: NOT known is how long each world took {head[14:-12]}own record: it has no "
+                      "steps.txt\n", self.goes_on())
 
     def test_it_says_so_if_the_time_of_the_kill_is_nowhere(self):
         steps = self.beside_file["restart"].with_name("steps.txt")
