@@ -511,6 +511,8 @@ output in `patches/`:
   - 0039, 0049: on normal, Beauty's puppies are pulled one at a time before her and
     fought at the camp.
   - 0044: no member is sent to a spot without a floor.
+  - 0052: in Temple of the Jade Serpent the tank goes for the trial's two foes
+    when they wait beside the group.
 - **Test runs for the dojo** (mod-dungeon-clear): a `.dc test` run can start at a
   later boss (0025 Blackrock Caverns, 0030 Throne of the Tides) and records its
   rest settings (0037). In The Stonecore and The Vortex Pinnacle it lasts five

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 2 Jan 2027 06:16:29 -0500
+Date: Sat, 2 Jan 2027 10:29:18 -0500
 Subject: [PATCH] Go for the encounter's foes while the group holds beside them
 
 The Lorewalker's trial wakes two foes beside the group. They look for a target
@@ -14,8 +14,8 @@ leader goes for the nearest that can be attacked while nobody fights.
  .../Data/Events/DungeonEventTables.h          |   7 ++
  .../Events/TempleOfTheJadeSerpentEvents.cpp   |   5 +-
  src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   1 +
- t/TestTempleOfTheJadeSerpentEvents.cpp        | 113 ++++++++++++++++++
- 7 files changed, 229 insertions(+), 1 deletion(-)
+ t/TestTempleOfTheJadeSerpentEvents.cpp        | 114 ++++++++++++++++++
+ 7 files changed, 230 insertions(+), 1 deletion(-)
 
 diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
 index 8344baa5..80ec651d 100644
@@ -236,7 +236,7 @@ index 4c0d248f..f2aae7fb 100644
  
      // --- action floors (time only) -----------------------------------------
 diff --git a/t/TestTempleOfTheJadeSerpentEvents.cpp b/t/TestTempleOfTheJadeSerpentEvents.cpp
-index 00539a9f..9ecd3939 100644
+index 00539a9f..55948ad1 100644
 --- a/t/TestTempleOfTheJadeSerpentEvents.cpp
 +++ b/t/TestTempleOfTheJadeSerpentEvents.cpp
 @@ -15,6 +15,7 @@
@@ -247,14 +247,15 @@ index 00539a9f..9ecd3939 100644
  #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
  #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
  #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
-@@ -374,6 +375,118 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
+@@ -374,6 +375,119 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
          EXPECT_LE(Dist3d(hold.x, hold.y, hold.z, p.x, p.y, p.z) + 2.0f, hold.radius) << p.x << ", " << p.y;
  }
  
 +// The story's own foes. The trial's two wake beside the group and wait for it, so the group has to go for them itself:
 +// seed 102 of the first played runs stood 24 to 30 yd from them for ten minutes, nobody hurt (2027-01-02). The suns and
 +// Zao are only a net. They hang within sight of whoever fights the Scroll on its spot, so the group is in their fight
-+// before the hold begins (seed 992, the same day); where the Scroll came to the group, as in seed 102, they do not.
++// before the hold begins (seed 992, the same day: the tank 14 yd from the nearest sun). In seed 102 the Scroll had come
++// 12 yd to the group: from there the nearest sun would have hung about 24 yd away, out of sight.
 +namespace
 +{
 +    constexpr std::uint32_t STRIFE = 59051;
