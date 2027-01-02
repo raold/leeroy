@@ -1,4 +1,4 @@
-# Temple of the Jade Serpent (patch 0097)
+# Temple of the Jade Serpent (patches 0097 and 0132)
 
 Temple of the Jade Serpent is the first Mists of Pandaria 5-man ported to this server, as map 960.
 mod-leeroy scripts its four encounters (`modules/mod-leeroy/src/Dungeons/TempleOfTheJadeSerpent/`);
@@ -11,13 +11,14 @@ floor) live in `src/Ai/Dungeon/TJS/TJSRules.h` and are tested by `tests/TjsRules
 tests compile real code from the patched module against fakes: `TjsPositionMultiplier.cpp` the
 position multiplier, `TjsWashAway.cpp` `TjsWashAwayUp`, `TjsLeaveHazard.cpp` the hazard step and
 its least-bad fallback, and `TjsWorld.cpp` the hazard scans, steps, climb out of the pool, targets,
-dispel, exclusions and forced-target multiplier in a fake world. The `patches` workflow builds and
-runs them all.
+dispel, exclusions, forced-target multiplier and the rest beside a pool in a fake world.
+`WalkRefused.cpp` and `NoFloorDoor.cpp` hold who asks a strategy about a walk. The `patches` workflow
+builds and runs them all.
 
 Each check reads the encounter's boss state first (mod-leeroy's `DATA_WISE_MARI` 0,
 `DATA_LOREWALKER` 1, `DATA_LIU` 2 and `DATA_SHA_OF_DOUBT` 3, through `EncounterHelpers::IsBossInProgress`),
-so outside a running encounter no trigger looks at the world. The bosses are read by the GUIDs the
-instance keeps (`GetGuidData`), not looked for.
+so outside a running encounter no trigger looks at the world, except for Sha Residue (patch 0132,
+below). The bosses are read by the GUIDs the instance keeps (`GetGuidData`), not looked for.
 
 ## Hazards (R2, R3, R7)
 
@@ -33,7 +34,7 @@ except a wave's path, which runs along the floor.
 | Hydrolance, Left and Right: five fixed spots on that side of Wise Mari (56448) | 106105 | 6 yd |
 | Hydrolance, Bottom: every Hydrolance trigger (56542) within 50 yd of Mari | 106267 | 9 yd |
 | Hydrolance's pulse: 7 spots along the volley's facing, from Mari's combat reach out every 2 yd (16.5 to 28.5 yd from her) | 106104 | 4.5 yd |
-| Sha Residue: the pool each Corrupt Living Water (56511) leaves where it dies, a dynamic object | 106653 | 7 yd for a player (5, its 1.5 yd size and half a yard) |
+| Sha Residue: the pool each Corrupt Living Water (56511, and 59873 in front of Mari) leaves where it dies, a dynamic object | 106653 | 7 yd for a player (5, its 1.5 yd size and half a yard) |
 | Liu's Jade Fire (56893) | 107110 | 4.5 yd |
 | A Serpent Wave (56789): 5 yd either side of its path, from where it is to 100 yd ahead | none | 5 yd |
 
@@ -56,6 +57,28 @@ Hydrolance and Sha Residue, or the creature's entry for Jade Fire and a wave; `g
 low GUID, or 0 for a fixed spot or a pool; `from` and `to` are the yards outside the nearest edge
 (below 0 inside it) where the bot stands and where it steps. The triggers (56542, 56861, 56789,
 56893) are never targets.
+
+### Resting beside Sha Residue (patch 0132)
+
+The waters in front of Mari leave a pool as well, 60 s long and about 1,500 health a second, just
+where the group rests. So a pool counts everywhere in the temple, whatever encounter runs:
+
+- A bot in one steps out, as in her fight, and one that eats or drinks there stops first (`EndsRest`).
+- While a bot has no fight, no walk takes it into one: `MoveTo` and `Follow` ask the strategy
+  (`RefusesWalkTo`) where the walk ends. That covers the loot in the pool's middle, the place beside
+  the leader and dungeon-clear's moves. What a walk only crosses does not count, a forced move is not
+  asked, and a bot standing in a pool may take any way out.
+- The tank's own way stays open, loot and following excepted: dungeon-clear calls a step refused 8
+  times stuck, and leaves a foe the tank gets no nearer to in 8 s alone for 60 s. Instead the tank
+  waits while it stands within 5 yd of a pool's keep-out and has no fight.
+
+Each way into a pool is one line in the log: `tjs_pool_entered bot= x= y= times= combat=`, with the
+bot's low GUID, the pool's middle, how often this bot has gone into this pool, and whether it was in
+combat. The count starts again when the pool has gone or the bot has been more than 30 yd away; to
+count a run, count the lines.
+
+A follow already under way can still carry a bot in when its leader moves on. The step takes it out,
+and the next follow is refused.
 
 ## The fights
 

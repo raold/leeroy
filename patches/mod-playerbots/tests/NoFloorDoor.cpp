@@ -281,6 +281,17 @@ struct PlayerbotAI
 {
     Player* master = nullptr;
     Rebuff forceRebuff;
+    // Patch 0132: the one spot a strategy keeps the bot from walking to.
+    bool refuses = false;
+    float refusedX = 0.0f;
+    float refusedY = 0.0f;
+    void const* asker = nullptr;
+    template <class Walk>
+    bool RefusesWalkTo(Walk const& walk, float x, float y, float /*z*/)
+    {
+        asker = &walk;
+        return refuses && x == refusedX && y == refusedY;
+    }
     Player* GetMaster() { return master; }
     float GetReactDelay() const { return 100.0f; }
 };
@@ -594,6 +605,29 @@ void AnExactWaypointPassesTheSameDoor()
     check(steps.empty(), "nobody moves");
 }
 
+// Patch 0132: every walk to a point passes this door, whoever asks for it: loot, the way to the leader, a regroup.
+void AWalkAStrategyRefusesIsNotMade()
+{
+    Scene s;
+    s.ai.refuses = true;
+    s.ai.refusedX = 5.0f;
+    check(!s.To(5.0f, 0.0f, FLOOR, true), "an exact waypoint to the refused spot");
+    check(!s.To(5.0f, 0.0f, FLOOR, false), "and a walk along a path");
+    check(steps.empty() && lastMovement.set == 0, "nobody moves, and no move is on record that others would wait for");
+    check(s.To(4.0f, 0.0f, FLOOR, true) && steps.size() == 1, "another spot stays open");
+    MovementAction walk(&s.ai, &s.bot);
+    walk.MoveTo(645, 5.0f, 0.0f, FLOOR, false, false, false, true, MovementPriority::MOVEMENT_COMBAT);
+    check(s.ai.asker == &walk, "the strategies hear which action wants to walk");
+}
+
+void AForcedMoveIsNotAskedOfTheStrategies()
+{
+    Scene s;
+    s.ai.refuses = true;
+    s.ai.refusedX = 5.0f;
+    check(s.To(5.0f, 0.0f, FLOOR, true, MovementPriority::MOVEMENT_FORCED) && steps.size() == 1, "a mechanic's own move");
+}
+
 // What a normal step costs: one comparison. No path is built and no water is asked for.
 void OtherMovesAreNotAsked()
 {
@@ -795,6 +829,8 @@ int main()
              &AStepBackDoesNotGoThroughTheFloor,
              &AllAnglesRefusedCostNoTurn,
              &AnExactWaypointPassesTheSameDoor,
+             &AWalkAStrategyRefusesIsNotMade,
+             &AForcedMoveIsNotAskedOfTheStrategies,
              &OtherMovesAreNotAsked,
              &ASteepWayDownToAFloorWithTheMeshStaysOpen,
              &MapsWithoutTheMeshAndWaterStayOpen,
