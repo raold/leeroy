@@ -586,8 +586,9 @@ class RestartTest(BesideCase):
             with self.subTest(name):
                 steps.unlink() if left is None else steps.write_text(left, encoding="utf-8")
                 said = self.goes_on()
-                self.assertIn("restart test: NOT known is how long the killed world had been silent by then: its "
-                              "steps.txt doesn't say once when it was killed\n", said)
+                self.assertIn("restart test: NOT known is how long the killed world had been silent by then: that "
+                              "takes the one time of the kill in its steps.txt and the one output in its R3 line\n",
+                              said)
                 self.assertNotIn("killed on purpose at", said)
 
     def test_the_world_it_killed_belongs_to_it_alone(self):
