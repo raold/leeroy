@@ -833,6 +833,7 @@ class EvidenceTest(SimpleCase):
         a world that had played everything."""
         (self.runs / LATER).mkdir()
         self.realm.world("16:01")
+        (self.realm.server.parent / "Crashes").mkdir()  # the yes says whether it is there
         before = self.goes_on()
         for hour, folder in ((8.5, ROUNDS), (10.5, STIM), (12.5, SETS), (16.1, LATER),
                              (18.5, "20261220_180000-brc-restart")):
