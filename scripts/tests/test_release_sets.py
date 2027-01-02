@@ -1132,7 +1132,8 @@ class WorldTest(JudgedCase):
         the hash of that file, and a run with both says which realm a hash is. If nobody knows, the world is named."""
         here, other, both = self.source["layout_sha256"], "6" * 64, "8" * 64
         for name, digest, preflight in (
-                ("this one's hash", here, None), ("another's path", here, lambda there: there),
+                ("this one's hash", here, None), ("this one's path", None, lambda there: self.preflight),
+                ("another's path", here, lambda there: there),
                 ("another's hash", other, None), ("nobody's hash", "7" * 64, None), ("no hash", None, None),
                 ("the hash of both", both, None),
                 ("a hash of no form", [here], None), ("a path of no form", "7" * 64, lambda there: dict(layout=5)),
@@ -1158,7 +1159,7 @@ class WorldTest(JudgedCase):
                 for path in run.glob("*.json"):
                     records.dated(path, began(BEFORE) + timedelta(minutes=30))
                 outs = [self.realm.world(began(BEFORE) + timedelta(minutes=n), ">> ABORTED").name for n in (20, 41)]
-                if name == "this one's hash":
+                if name.startswith("this one's"):
                     self.assertNotIn("no run claims", self.goes_on())
                 else:
                     self.refused(self.whose(2, *outs))
