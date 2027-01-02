@@ -609,6 +609,49 @@ class Workflow(unittest.TestCase):
         self.assertIn("actions: read", jobs()["main-stale"])
 
 
+class ScriptTests(unittest.TestCase):
+    """The files of scripts/tests. One that nobody runs passes in silence."""
+    # What is no test, each by its name: a pattern would let the next forgotten test through.
+    HELPERS = {"made_up_release.py": "the release that test_ac_release_stopped.py starts and stops",
+               "release_records.py": "the made-up runs that the test_release_*.py read",
+               "release_simple_pages.txt": "the pages that test_release_simple.py compares"}
+    # A line that starts one, in a workflow or in a script of that folder. A filter or a comment only names it.
+    STARTS = re.compile(r'(?m)^(?! *#).*?(?:(?:\bbash|\bpython3|\bpwsh -NoProfile -File) (?:leeroy/)?scripts/tests/'
+                        r'|-s scripts/tests -p |" "\$scripts/tests/)([\w.-]+)')
+    LISTED = re.compile(r"(?ms)^files=\((.*?)^\)")  # what ac-release.sh runs
+
+    def started(self, *texts):
+        """By a workflow, or by a script that one of them starts."""
+        found, todo = set(), list(texts)
+        while todo:
+            text = todo.pop()
+            names = set(self.STARTS.findall(text)) | set(" ".join(self.LISTED.findall(text)).split())
+            todo += [(ROOT / "scripts/tests" / name).read_text(encoding="utf-8") for name in names - found
+                     if name.endswith(".sh")]
+            found |= names
+        return found
+
+    def test_every_one_is_run_or_named_as_no_test(self):
+        there = {path.removeprefix("scripts/tests/") for path in TRACKED if path.startswith("scripts/tests/")}
+        started = self.started(*(path.read_text(encoding="utf-8")
+                                 for path in sorted((ROOT / ".github/workflows").glob("*.yml"))))
+        self.assertEqual(there - started - set(self.HELPERS), set(), "no workflow runs it")
+        self.assertEqual(set(self.HELPERS) - there, set(), "it is gone")
+        self.assertEqual(set(self.HELPERS) & started, set(), "it is run, so it is a test")
+
+    def test_a_line_that_only_names_one_does_not_run_it(self):
+        for line, runs in (("        run: python3 scripts/tests/a.py --all", {"a.py"}),
+                           ("          python3 leeroy/scripts/tests/a.py one \\", {"a.py"}),
+                           ("        run: python3 -m unittest discover -s scripts/tests -p a.py", {"a.py"}),
+                           ('exec "$python" "$scripts/tests/a.py"', {"a.py"}),
+                           ("files=(\n  a.py b.py\n  c.py\n)\n", {"a.py", "b.py", "c.py"}),
+                           ("    paths: ['scripts/tests/a.py']", set()), ("      - 'scripts/tests/a.py'", set()),
+                           ("        # run: python3 scripts/tests/a.py", set()),
+                           ("        run: shellcheck scripts/tests/*.sh", set())):
+            with self.subTest(line=line):
+                self.assertEqual(self.started(line), runs)
+
+
 class PrReady(unittest.TestCase):
     """scripts/pr-ready.sh reads main's copy of the table to decide which skipped check it excuses before a merge. Its
     own functions run here on this table and this workflow, so neither side can change alone."""
