@@ -679,6 +679,31 @@ class WorldTest(JudgedCase):
                 self.sessions(folder, ends=(ENDED, ">> ABORTED"), source=other)
                 self.goes_on()  # another build's
 
+    def test_a_world_that_ended_without_a_word_in_any_run_of_the_build_needs_its_line(self):
+        """One that somebody killed in the middle of a hang looks like that (PM, 2027-01-01)."""
+        for folder in (FULL_RUN, ELSEWHERE):
+            for end, up, how in ((CRASHED, True, "did not end in order"), (HALTED, True, "did not end in order"),
+                                 (ENDED, False, "never came up")):
+                with self.subTest(folder=folder, end=end[-20:], up=up):
+                    self.setUp()
+                    self.sessions(folder)
+                    out = self.realm.world("07:30", end, up=up)
+                    self.refused(f"crash: no signed line for {out.name} {sha(out)} [(]a world of {folder} that {how}; "
+                                 ".*outside the code that")
+                    self.approvals = [f"crash {out.name} {sha(out)} the power went out here"]
+                    self.assertIn(f"  used: {self.approvals[0]}\n    for: a world of {folder} that {how}; ",
+                                  self.goes_on())
+
+    def test_only_the_newest_restart_test_explains_the_world_that_it_killed(self):
+        older, newest = self.beside_file["restart"].parent.name, self.restarted(20)
+        self.put_beside("restart", newest, newest.parent, newest.read_text(encoding="utf-8"))
+        self.approvals = [f"restart_run {older} a bot was missing and we tried again"]
+        out = self.realm.logs / "worldserver-20261220_184100.out"
+        self.assertNotIn("worldserver-20261220_204100.out", self.refused(f"crash: no signed line for {out.name} "))
+        self.approvals.append(f"crash {out.name} {sha(out)} that test killed it on purpose")
+        self.assertIn(f"not in order: {out.name}, worldserver-20261220_204100.out, by the restart test\n",
+                      self.goes_on())
+
     def test_a_world_that_hung_in_any_run_of_the_build_needs_its_line(self):
         """It ends in order all the same, so nothing else asks about it (PM, 2027-01-01)."""
         other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
@@ -867,10 +892,12 @@ class WorldTest(JudgedCase):
                      change=lambda: records.dated(out, began(SETS)))
 
     def test_worlds_after_the_next_run_s_folder_are_none_of_this_one_s_but_for_its_own_sessions(self):
-        """Sets that go on after a break run on beside later folders."""
+        """Sets that go on after a break run on beside later folders. That one's own world needs a line as its."""
         def between():
             (self.runs / "20261220_123000-brc-rounds-ffffffff").mkdir()
-        self.goes_on(change=lambda: (between(), self.realm.world("12:40", CRASHED)))
+        said = self.refused("crash: no signed line for worldserver-20261220_124000.out .*a world of 20261220_123000-brc"
+                            "-rounds-ffffffff ", change=lambda: (between(), self.realm.world("12:40", CRASHED)))
+        self.assertNotIn(f"a world of {SETS}", said)
         self.setUp()
         self.ends[SETS, 2] = CRASHED
         self.refused("crash: no signed line for worldserver-20261220_130100.out", change=between)

@@ -225,8 +225,11 @@ class WorldTest(BesideCase):
                 self.hold(folder.name, "tp-another", plan)
                 self.refused(f"{folder.name}: the guard held {plan}, and its report counts it")
 
-    def test_a_yes_says_whose_crash_nobody_asked_for(self):
-        self.assertIn("a crash in a run that no signed line names goes by in silence", self.goes_on())
+    def test_a_yes_says_how_the_worlds_of_all_the_build_s_runs_ended(self):
+        said = self.goes_on()
+        self.assertRegex(said, r"(?m)^worlds of this build: \d+, in \d+ run folders; not in order: "
+                               "worldserver-20261220_184100.out, by the restart test$")
+        self.assertNotIn("goes by in silence", said)
 
 
 class BuildTest(BesideCase):
