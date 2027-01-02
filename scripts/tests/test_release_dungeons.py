@@ -242,17 +242,17 @@ class Cases:
 
     def test_one_whose_party_regrouped_is_no_clear_though_it_is_a_success(self):
         """A group that gave up its dead and began again at the entrance didn't get through (PM, 2027-01-01)."""
-        folder, unknown = f"20261220_150000-{self.key}-full-15aaaaaa", "nobody can tell whether its party regrouped"
+        folder, unknown = f"20261220_150000-{self.key}-full-15aaaaaa", "nobody can read whether its party regrouped"
         boss = next(of["entry"] for of in self.run_of().record["bossTimeline"] if of.get("entry"))
         for its, seconds, why in (  # of a record with a part that it can't read, the judge takes no number at all
                 ({}, None, unknown), (dict(regroups=None), None, unknown), (dict(regroups={}), None, unknown),
-                (dict(regroups=[dict(t=60, entry=boss)]), 2400, f"its party regrouped: .*60.*{boss}")):
+                (dict(regroups=[dict(t=60, entry=boss)]), 2400, "the party regrouped at 60 s")):
             with self.subTest(its=its):
                 run = self.run_of()
                 run.record.update(schema=15, **its)
                 self.full(folder, run, seed=104)
                 self.refused(f"lost_run: no signed line for {folder} tp-150000 .*"
-                             f"lost: 4 of 4 bosses dead in {seconds} s.*{why}")
+                             f"lost: 4 of 4 bosses dead in {seconds} s, [^;]*; {why}, so it is no clear[)]")
         self.approvals.append(f"lost_run {folder} tp-150000 its party regrouped")
         self.assertIn("full runs on this build and these rows: 3 cleared, 1 lost", self.goes_on())
 
