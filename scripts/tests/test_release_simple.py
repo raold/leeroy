@@ -941,6 +941,7 @@ class EvidenceTest(SimpleCase):
         self.realm.server.unlink()
         self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in "
                      f"{re.escape(str(self.realm.server.parent))}, and it leaves its crash dumps beside itself")
+        self.refused("the worlds between two builds can't be read [(]ValueError: no worldserver.exe in ")
 
     def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
         self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20
@@ -1056,7 +1057,7 @@ class EvidenceTest(SimpleCase):
         """As by the rule for passed sets, which has the cases."""
         crashed = f"{records.TESTED}: the server crashed, and no signed line lifts that"
         self.server_named(records.TESTED, ">> ABORTED")
-        self.refused(crashed)
+        self.refused(f"{crashed}: .*; its report names the server 99999999 and no build, so it counts as this one's")
         self.another(records.BEFORE, worldserver_sha256="9" * 64)
         self.goes_on()
         self.server_named(records.TESTED, ">> ABORTED", build="8" * 64)

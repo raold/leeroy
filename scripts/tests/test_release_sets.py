@@ -863,6 +863,8 @@ class WorldTest(JudgedCase):
         (self.runs / THRONE / "report.json").rename(self.runs / THRONE / "progress.json")  # it was stopped
         (self.realm.logs / "worldserver-20261220_061100.out").unlink()
         (self.realm.logs / "worldserver-20261220_064000.out").unlink()
+        for log in (self.runs / THRONE).glob("*/Server.log"):
+            log.unlink()
         self.refused(f"crash: no signed line for {THRONE} none ")
 
     def test_a_boot_that_was_refused_had_no_world(self):
@@ -876,6 +878,7 @@ class WorldTest(JudgedCase):
 
     def test_an_older_kind_of_run_names_its_one_world_s_logs_alone(self):
         self.stim(THRONE, ends=(ENDED,), native_logs={"Server.log": "0" * 64, "Ticks.log": "1" * 64})
+        shutil.rmtree(self.runs / THRONE / "before-restart")  # it kept no log
         self.goes_on()
         (self.realm.logs / "worldserver-20261220_060100.out").unlink()
         self.refused(f"crash: no signed line for {THRONE} none [(]{THRONE}: 0 outputs of its worlds for 1 sessions")
@@ -1017,6 +1020,9 @@ class WorldTest(JudgedCase):
         records.dated(self.realm.dump(0), began(BEFORE) + timedelta(hours=7, minutes=5, seconds=50))
         self.approvals = ["between 1 the older build, its own first lines say so"]
         self.assertIn(self.free(f"{first} (in order)", f"{second} (CRASHED)"), self.goes_on())
+        self.approvals = []
+        records.dated(self.realm.dump(0), began(BEFORE) + timedelta(minutes=13))  # the run's own, from before both
+        self.assertIn(self.free(f"{first} (in order)", f"{second} (in order)"), self.goes_on())
 
     def test_a_run_that_was_judged_anew_was_over_by_its_first_report(self):
         run = self.another(BEFORE)
@@ -1044,7 +1050,7 @@ class WorldTest(JudgedCase):
         self.assertNotIn("no run claims", self.goes_on())
         self.realm.world(began(BEFORE) + timedelta(hours=1), ">> ABORTED")
         self.refused("between: no signed line for 1 ")
-        state = dict(source=dict(revisions=dict(source="c" * 40)))  # and no session that anybody can read
+        state = dict(source=dict(revisions=dict(source="c" * 40)), runs=None, sessions=None)  # nobody can read those
         (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
         self.assertIn("worldserver-20261219_152100.out (without a last word)", self.sign_between())
 
@@ -1073,7 +1079,9 @@ class WorldTest(JudgedCase):
         self.assertIn(self.free(f"{dump.name} (a crash without an output)"), self.sign_between())
         early = self.realm.world(began(BEFORE), ">> ABORTED")
         self.refused(self.whose(2, early.name, dump.name))
-        records.dated(report, began(SETS) + timedelta(hours=11))  # this build's run wasn't over
+        last = report.with_name("progress.json")
+        last.write_text(json.dumps(dict(kind="dojo-brc-restart")), encoding="utf-8")
+        records.dated(last, began(SETS) + timedelta(hours=11))  # this build's run wasn't over
         self.approvals = []
         self.refused(against)
 
