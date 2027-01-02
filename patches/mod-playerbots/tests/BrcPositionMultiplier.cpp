@@ -1,5 +1,6 @@
 // Patch 0092: BrcPositionMultiplier::GetValue comes from the applied module. The actions (with playerbots' real class
-// tree) and Blackrock Caverns' holds are game boundaries. Patch 0098 adds the chain and burst multipliers.
+// tree) and Blackrock Caverns' holds are game boundaries. Patch 0098 adds the chain and burst multipliers; patch 0126
+// has the burst's keep the Army of the Dead out of the dungeon.
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -229,6 +230,22 @@ int main()
     }
     romoggEngaged = true;
     check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f, "nothing off the list waits out a chain");
+
+    // Patch 0126: the army's ghouls taunt whatever isn't flagged as a boss, and none of the five is; on trash they wake
+    // the next pack. So no bot calls them in here, whoever fights and whatever the chain does.
+    CastSpellAction army("army of the dead");
+    for (bool const fights : { false, true })  // trash or nobody, then a boss
+    {
+        romoggEngaged = fights;
+        for (bool const waits : { false, true })
+        {
+            burstWaits = waits;
+            check(burst.GetValue(&army) == 0.0f, fights ? "a boss in the fight: no army" : "on trash: no army");
+            check(burst.GetValue(&bolt) == 1.0f && burst.GetValue(&spree) == 1.0f && burst.GetValue(&follow) == 1.0f,
+                  "and it holds nothing else");
+            check(burst.GetValue(&lust) == (waits ? 0.0f : 1.0f), "and the boosts go as before");
+        }
+    }
 
     std::cout << "brc position multiplier: ok\n";
     return 0;

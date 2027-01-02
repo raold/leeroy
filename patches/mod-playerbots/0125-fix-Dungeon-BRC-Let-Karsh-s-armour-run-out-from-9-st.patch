@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:29:38 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Let Karsh's armour run out from 9 stacks on
+
+Each new stack of Superheated Quicksilver Armor hits the whole group with a
+Heat Wave for 900 times their number. His tank took him back into the lava
+with 5s left whatever the stacks, and each trip brought about two more. In
+the fights recorded at item level 245 the sixth trip, at 86 to 87s, hit
+everybody for 24000 to 28000 within two seconds, and four of the six
+fights that lasted that long lost somebody.
+
+- From 9 stacks on the tank stays out of the lava until the armour has run
+  out, and then heats it again as at the start of the fight.
+- It goes by the stacks alone. Armour that can't be read counts as none, as
+  before.
+- Heroic keeps the old rule: his Bound Flames come there each time the
+  armour runs out.
+---
+ src/Ai/Dungeon/BRC/BRCRules.h      | 9 ++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 5 +++--
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/Ai/Dungeon/BRC/BRCRules.h b/src/Ai/Dungeon/BRC/BRCRules.h
+index 1cf5bb6a..3b1db3f8 100644
+--- a/src/Ai/Dungeon/BRC/BRCRules.h
++++ b/src/Ai/Dungeon/BRC/BRCRules.h
+@@ -33,6 +33,9 @@ constexpr float BEAM_STEP_ASIDE = 4.0f;
+ // Karsh: the tank keeps 5 stacks of Superheated Quicksilver Armor on him, and takes him back to the lava with 5 s left.
+ constexpr int KARSH_HELD_STACKS = 5;
+ constexpr int KARSH_REFRESH_MS = 5000;
++// From this many stacks on he stays out until the armour has run out. Each new stack hits the whole group for 900 times
++// their number, and each trip into the lava brings about two.
++constexpr int KARSH_COOL_STACKS = 9;
+ // The tank stands this far past the lava's middle, so Karsh stops in it; it holds him out at 15 yd, else at 18.
+ constexpr float KARSH_SPOT_BEYOND = 2.0f;
+ constexpr float KARSH_HOLD = 15.0f;
+@@ -104,8 +107,12 @@ inline std::vector<Point> BeamEscapes(Point source, Point zealot, Point bot)
+     return spots;
+ }
+ 
+-inline LavaStep KarshStep(int stacks, int msLeft)
++// On heroic there is no such limit yet: his Bound Flames come there each time the armour runs out, and nobody has looked
++// at whether the party can take them.
++inline LavaStep KarshStep(int stacks, int msLeft, bool heroic)
+ {
++    if (stacks >= KARSH_COOL_STACKS && !heroic)
++        return LavaStep::Hold;
+     return stacks < KARSH_HELD_STACKS || msLeft < KARSH_REFRESH_MS ? LavaStep::Enter : LavaStep::Hold;
+ }
+ 
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index 03d7e1da..01f8fd23 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -203,7 +203,8 @@ Creature* KarshTankedBy(Player* bot)
+     return karsh && karsh->GetVictim() == bot ? karsh : nullptr;
+ }
+ 
+-// Where his tank takes him: into the lava until his armour holds, then out to 15 yd; Stuck when no spot is free.
++// Where his tank takes him: into the lava until his armour holds, then out to 15 yd, from 9 stacks on until it has run
++// out; Stuck when no spot is free.
+ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+ {
+     Aura* armor = karsh->GetAura(SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
+@@ -211,7 +212,7 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+     int const msLeft = armor ? armor->GetDuration() : 0;
+     BrcRules::Point const lava = PointOf(KARSH_LAVA);
+     float const z = KARSH_LAVA.GetPositionZ();
+-    if (BrcRules::KarshStep(stacks, msLeft) == BrcRules::LavaStep::Enter)
++    if (BrcRules::KarshStep(stacks, msLeft, karsh->GetMap()->IsHeroic()) == BrcRules::LavaStep::Enter)
+     {
+         if (karsh->GetExactDist2d(KARSH_LAVA) <= KARSH_HEATS - 1.0f)
+             return BrcRules::MovePlan::Stay;

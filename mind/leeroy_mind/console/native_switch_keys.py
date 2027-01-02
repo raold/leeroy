@@ -115,6 +115,8 @@ Playerbots.BotSendMailEnabled
 Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
+Playerbots.BrcKarshFirst
+Playerbots.BrcKarshPath
 Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay
@@ -214,6 +216,8 @@ PLAYERBOTS_OURS = frozenset("""
 Playerbots.BrcBeamPath
 Playerbots.BrcBeautySpreadNearTank
 Playerbots.BrcChainHealer
+Playerbots.BrcKarshFirst
+Playerbots.BrcKarshPath
 Playerbots.BrcSkullcrackerDefenses
 Playerbots.BrcSkullcrackerKeepRunning
 Playerbots.BrcSkullcrackerQuickestWay

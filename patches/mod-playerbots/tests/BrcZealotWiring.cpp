@@ -207,6 +207,8 @@ public:
     void AppendTargetExclusions(GuidSet& exclusions, TargetValueExclusionType type) override;
 
 private:
+    void SpareConflagrations(GuidSet& /*exclusions*/) {}  // Karsh's, in BrcKarshFirst.cpp
+
     PlayerbotAI* botAI;
 };
 #include "BrcTargetExclusions.inc"

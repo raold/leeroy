@@ -279,6 +279,30 @@ extract_method("${brc}/BRCTriggers.cpp" "void BrcBeamNoWay(Player* bot, Position
 extract_method("${brc}/BRCActions.cpp" "bool BrcCorlaBeamAction::Execute(Event /*event*/)" BrcCorlaBeamExecute)
 add_executable(brc_beam_wiring_test BrcBeamWiring.cpp)
 target_include_directories(brc_beam_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0125: Karsh's tank lets his armour run out from 9 stacks on.
+extract_method("${brc}/BRCTriggers.cpp" "Creature* KarshTankedBy(Player* bot)" BrcKarshTankedBy)
+extract_method("${brc}/BRCTriggers.cpp" "BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)"
+    BrcKarshTankPlan)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcHoldsKarsh(Player* bot)" BrcHoldsKarsh)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshTankMove(Player* bot, Position& to)" BrcKarshTankMove)
+add_executable(brc_karsh_wiring_test BrcKarshWiring.cpp)
+target_include_directories(brc_karsh_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
+# Patch 0128: from a place that no straight line leaves, his tank takes the navmesh's way into the lava.
+extract_method("${brc}/BRCTriggers.cpp"
+    "Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)" BrcIdleEnemyBy)
+extract_method("${brc}/BRCTriggers.cpp"
+    "BrcRules::KarshWay SearchKarshWay(Player* bot, std::vector<BrcRules::Point> const& spots, float z)"
+    BrcSearchKarshWay)
+extract_method("${brc}/BRCTriggers.cpp"
+    "bool KarshWayRound(Player* bot, std::vector<BrcRules::Point> const& spots, float z, Position& to)"
+    BrcKarshWayRound)
+extract_method("${brc}/BRCTriggers.cpp" "std::optional<float> BrcKarshWayYards(Player* bot, Position const& to)"
+    BrcKarshWayYards)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshNoWay(" BrcKarshNoWay)
+extract_method("${brc}/BRCTriggers.cpp" "void BrcKarshWayTaken(Player* bot, float yards)" BrcKarshWayTaken)
+extract_method("${brc}/BRCActions.cpp" "bool BrcKarshTankAction::Execute(Event /*event*/)" BrcKarshTankExecute)
+add_executable(brc_karsh_path_test BrcKarshPath.cpp)
+target_include_directories(brc_karsh_path_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 # Patch 0112: Corla's kneeling zealots are no target: the strategy's list, playerbots' own pick with it, and the step
 # that takes a bot off one.
 extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::AppendTargetExclusions(" BrcTargetExclusions)
@@ -290,6 +314,25 @@ extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnKneelingZealot(Player* bot, U
 extract_method("${brc}/BRCTriggers.cpp" "bool BrcLeaveZealotTrigger::IsActive()" BrcLeaveZealotTrigger)
 extract_method("${brc}/BRCActions.cpp" "bool BrcLeaveZealotAction::Execute(Event /*event*/)" BrcLeaveZealotExecute)
 add_executable(brc_zealot_wiring_test BrcZealotWiring.cpp)
+# Patch 0127: Karsh before his two Conflagrations: the rule, the strategy's list, and the whole pick of a melee bot and a
+# caster with it, a person's marks and orders included.
+extract_method("${brc}/BRCTriggers.cpp" "Creature* BrcEngagedBoss(Player* bot, uint32 entry)" BrcKarshEngagedBoss)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcOnLivingTank(Unit* mob)" BrcOnLivingTank)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcKarshFirst(Player* bot)" BrcKarshFirst)
+extract_method("${brc}/BRCTriggers.cpp" "bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob)" BrcAskedFor)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/RtiTargetValue.cpp"
+    "int32 RtiTargetValue::GetRtiIndex(std::string const rti)" BrcRtiIndex)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TargetValue.cpp"
+    "bool FindTargetStrategy::IsHighPriority(Unit* attacker)" BrcHighPriority)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp" "Unit* DpsTargetValue::Calculate()" BrcDpsTarget)
+extract_method("${brc}/BRCStrategy.cpp" "void CataDungeonBrcStrategy::SpareConflagrations(GuidSet& exclusions)"
+    BrcSpareConflagrations)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp"
+    "class GeneralFindTargetSmartStrategy : public FindTargetStrategy" BrcMeleePick)
+extract_method("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/DpsTargetValue.cpp"
+    "class CasterFindTargetSmartStrategy : public FindTargetStrategy" BrcCasterPick)
+add_executable(brc_karsh_first_test BrcKarshFirst.cpp)
+target_include_directories(brc_karsh_first_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${brc}")
 target_include_directories(brc_zealot_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 # Patch 0114: Beauty's spread, the choice of a spot without game objects and then its wiring.
 add_executable(brc_beauty_spread_test BrcBeautySpread.cpp)
@@ -1051,6 +1094,14 @@ require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcS
 require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
     "BrcSpareKneelingZealots = SwitchOption(\"Playerbots.BrcSpareKneelingZealots\", true);")
 require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcSpareKneelingZealots = 1\n")
+# ... and patch 0127's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcKarshFirst = SwitchOption(\"Playerbots.BrcKarshFirst\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcKarshFirst = 1\n")
+# ... and patch 0128's.
+require_text("${PLAYERBOTS_SOURCE}/src/PlayerbotAIConfig.cpp"
+    "BrcKarshPath = SwitchOption(\"Playerbots.BrcKarshPath\", true);")
+require_text("${PLAYERBOTS_SOURCE}/conf/playerbots.conf.dist" "\nPlayerbots.BrcKarshPath = 1\n")
 # Its list only holds while stock's own picks pass the list on: a tank's, a damage dealer's, and an area pick.
 require_text("${PLAYERBOTS_SOURCE}/src/Ai/Base/Value/TankTargetValue.cpp"
     "exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::TankTarget);")
@@ -1083,6 +1134,8 @@ extract_method("${base}/Trigger/WorldPacketTrigger.cpp" "void AreaTriggerPacketT
 extract_method("${base}/Strategy/WorldPacketHandlerStrategy.cpp" "void WorldPacketHandlerStrategy::InitTriggers("
     PortalStrategy)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "void LogPortalEnd(" PortalLogEnd)
+# Patch 0129: one that only a script opens.
+extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ScriptTookMaster(" PortalScriptTookMaster)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "uint32 PortalAction::WalkTo(" PortalWalkTo)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool ReachAreaTriggerAction::Execute(Event event)" PortalReach)
 extract_method("${base}/Actions/AreaTriggerAction.cpp" "bool AreaTriggerAction::Execute(Event /*event*/)" PortalUse)
@@ -1112,8 +1165,10 @@ require_text("${base}/WorldPacketActionContext.h"
     "creators[\"area trigger\"] = &WorldPacketActionContext::area_trigger;")
 require_text("${base}/WorldPacketActionContext.h"
     "creators[\"reach area trigger\"] = &WorldPacketActionContext::reach_area_trigger;")
-add_executable(portal_wiring_test PortalWiring.cpp)
-target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util")
+# mod-leeroy's script says where its teleporters lead, so its own rule is compiled in and asked.
+set(leeroy_lib "${CMAKE_CURRENT_SOURCE_DIR}/../../../modules/mod-leeroy/src/Lib")
+add_executable(portal_wiring_test PortalWiring.cpp "${leeroy_lib}/LeeroyStonecorePolicy.cpp")
+target_include_directories(portal_wiring_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${base}/Util" "${leeroy_lib}")
 enable_testing()
 add_test(NAME config_switch_test COMMAND config_switch_test)
 add_test(NAME rocket_pack_test COMMAND rocket_pack_test)
@@ -1139,7 +1194,10 @@ add_test(NAME brc_defenses_test COMMAND brc_defenses_test)
 add_test(NAME brc_defense_wiring_test COMMAND brc_defense_wiring_test)
 add_test(NAME brc_beam_turns_test COMMAND brc_beam_turns_test)
 add_test(NAME brc_beam_wiring_test COMMAND brc_beam_wiring_test)
+add_test(NAME brc_karsh_wiring_test COMMAND brc_karsh_wiring_test)
+add_test(NAME brc_karsh_path_test COMMAND brc_karsh_path_test)
 add_test(NAME brc_zealot_wiring_test COMMAND brc_zealot_wiring_test)
+add_test(NAME brc_karsh_first_test COMMAND brc_karsh_first_test)
 add_test(NAME brc_beauty_spread_test COMMAND brc_beauty_spread_test)
 add_test(NAME brc_beauty_wiring_test COMMAND brc_beauty_wiring_test)
 add_test(NAME tott_rules_test COMMAND tott_rules_test)

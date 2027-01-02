@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: raold <868138+raold@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 15:08:02 -0500
+Subject: [PATCH] fix(Dungeon/BRC): Walk Karsh's tank round the corner into the
+ lava
+
+From the ramp east of Karsh's forge no straight line gets into the lava: all
+six the tank tries end at the ramp's foot. So it stood still, his armour never
+got hot, and a dojo run ended at 60 minutes with him at half health.
+
+A tank that no straight line takes there now asks the navmesh. It takes the way
+if it is whole, at most 70 yd long and 10 yd longer than straight, and if no
+idle enemy stands within 20 yd of it. Else it stays where it is, as before. An
+answer holds for half a second, for that tank in that instance. The move is
+ordered to the spot itself, as at Corla's ramp, and the log says once for a
+fight that the way was taken or why not.
+
+Playerbots.BrcKarshPath = 0 turns it off.
+---
+ conf/playerbots.conf.dist          |   5 +
+ src/Ai/Dungeon/BRC/BRCActions.cpp  |  20 +++-
+ src/Ai/Dungeon/BRC/BRCKarshWay.h   | 158 +++++++++++++++++++++++++++++
+ src/Ai/Dungeon/BRC/BRCTriggers.cpp | 104 ++++++++++++++++++-
+ src/Ai/Dungeon/BRC/BRCTriggers.h   |   9 ++
+ src/PlayerbotAIConfig.cpp          |   1 +
+ src/PlayerbotAIConfig.h            |   1 +
+ 7 files changed, 296 insertions(+), 2 deletions(-)
+ create mode 100644 src/Ai/Dungeon/BRC/BRCKarshWay.h
+
+diff --git a/conf/playerbots.conf.dist b/conf/playerbots.conf.dist
+index 874de831..71323756 100644
+--- a/conf/playerbots.conf.dist
++++ b/conf/playerbots.conf.dist
+@@ -555,6 +555,11 @@ Playerbots.BrcSpareKneelingZealots = 1
+ # lets them pick freely, which is mostly the two first. Default: 1.
+ Playerbots.BrcKarshFirst = 1
+ 
++# Blackrock Caverns, Karsh Steelbender: from a place that no straight line leaves, as the ramp east of his forge, his
++# tank walks him round the corner into the lava, if the way is short and no idle enemy stands beside it. 0 leaves it
++# where it is, and his armour never gets hot. Default: 1.
++Playerbots.BrcKarshPath = 1
++
+ # Blackrock Caverns, The Skullcracker: a bot that can no longer get out of the blast uses what its class has late in the
+ # cast (Blink, Ice Block, Divine Shield, Deterrence, ...), on the healer first if it can. Never an immunity on a tank.
+ # 0 turns this off. Default: 1.
+diff --git a/src/Ai/Dungeon/BRC/BRCActions.cpp b/src/Ai/Dungeon/BRC/BRCActions.cpp
+index 02590cc7..014b6c9a 100644
+--- a/src/Ai/Dungeon/BRC/BRCActions.cpp
++++ b/src/Ai/Dungeon/BRC/BRCActions.cpp
+@@ -245,7 +245,25 @@ bool BrcLeaveZealotAction::Execute(Event /*event*/)
+ bool BrcKarshTankAction::Execute(Event /*event*/)
+ {
+     Position to;
+-    return BrcKarshTankMove(bot, to) && MoveToSpot(to);
++    if (!BrcKarshTankMove(bot, to))
++        return false;
++    // Patch 0128: as at Corla's ramp, the move goes to the spot itself, so the core walks the navmesh there.
++    std::optional<float> const yards = BrcKarshWayYards(bot, to);
++    if (!yards)
++        return MoveToSpot(to);
++    if (!MoveTo(bot->GetMapId(), to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), false, false, false, true,
++                MovementPriority::MOVEMENT_COMBAT))
++    {
++        // The same order within 5 s is no refusal: the bot walks on it.
++        if (IsDuplicateMove(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ()))
++            return false;
++        bool const held = !IsMovingAllowed();
++        bool const earlier = !held && IsWaitingForLastMove(MovementPriority::MOVEMENT_COMBAT);
++        BrcKarshNoWay(bot, held ? "cannot_move" : earlier ? "earlier_move" : "refused", 0, earlier);
++        return false;
++    }
++    BrcKarshWayTaken(bot, *yards);
++    return true;
+ }
+ 
+ bool BrcKarshLavaAction::Execute(Event /*event*/)
+diff --git a/src/Ai/Dungeon/BRC/BRCKarshWay.h b/src/Ai/Dungeon/BRC/BRCKarshWay.h
+new file mode 100644
+index 00000000..18c8b7ff
+--- /dev/null
++++ b/src/Ai/Dungeon/BRC/BRCKarshWay.h
+@@ -0,0 +1,158 @@
++/*
++ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
++ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
++ * or (at your option) any later version.
++ */
++
++#ifndef PLAYERBOTS_BRCKARSHWAY_H
++#define PLAYERBOTS_BRCKARSHWAY_H
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <map>
++#include <mutex>
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include "BRCRules.h"
++
++// Patch 0128: how Karsh's tank gets him into the lava from a place that no straight line leaves, such as the ramp east
++// of the forge. No game objects here, so that the tests can run it.
++namespace BrcRules
++{
++constexpr float KARSH_WAY_MAX = 70.0f;    // the way's yards at most
++constexpr float KARSH_WAY_EXTRA = 10.0f;  // and at most this much longer than the straight line
++constexpr float KARSH_WAY_CLEAR = 20.0f;  // no idle enemy is this near to it
++constexpr std::uint32_t KARSH_WAY_ASK_MS = 500;
++constexpr std::uint32_t KARSH_FIGHT_OVER_MS = 5000;
++
++struct Place
++{
++    float x;
++    float y;
++    float z;
++};
++
++// From `who` to the nearest point of the line between two places.
++inline float YardsToLeg(Place from, Place to, Place who)
++{
++    float const x = to.x - from.x;
++    float const y = to.y - from.y;
++    float const z = to.z - from.z;
++    float const square = x * x + y * y + z * z;
++    float const along = (who.x - from.x) * x + (who.y - from.y) * y + (who.z - from.z) * z;
++    float const part = square > 0.0f ? std::clamp(along / square, 0.0f, 1.0f) : 0.0f;
++    return std::hypot(who.x - from.x - part * x, who.y - from.y - part * y, who.z - from.z - part * z);
++}
++
++// Whether `who` stands clear of a way. One whose points can't be read is clear of nobody.
++inline bool ClearOfWay(std::vector<Place> const& way, Place who)
++{
++    for (std::size_t i = 1; i < way.size(); ++i)
++        if (!(YardsToLeg(way[i - 1], way[i], who) > KARSH_WAY_CLEAR))
++            return false;
++    return way.size() > 1;
++}
++
++// Why the way to a spot isn't taken, or null. A length nobody can read is too long.
++inline char const* KarshWayRefused(EscapePath const& way, Point spot, float straight)
++{
++    if (char const* why = WayRefused(way, spot))
++        return why;
++    return !(way.length <= KARSH_WAY_MAX)                ? "long"
++           : !(way.length <= straight + KARSH_WAY_EXTRA) ? "detour"
++                                                         : nullptr;
++}
++
++// What the last search found: the spot and the yards of the way to it, or why there is none, and the entry of the enemy
++// that stands beside it.
++struct KarshWay
++{
++    Point spot;
++    float yards = 0.0f;
++    char const* why = "no_path";
++    std::uint32_t enemy = 0;
++};
++
++// What the log says of a fight: a way was taken, none was and why, or an earlier order still moves the tank.
++enum class KarshLine
++{
++    Way,
++    NoWay,
++    EarlierMove
++};
++
++// The last answer of each tank in each instance, which holds for KARSH_WAY_ASK_MS, and what the log has said of its
++// fight. Maps update on different threads, so it locks and hands out copies. A fight in which the tank hasn't had him
++// for KARSH_FIGHT_OVER_MS is over, and the next one starts from nothing.
++class KarshWays
++{
++public:
++    // The tank has him at this moment.
++    void Fights(std::uint32_t instance, std::uint64_t tank, std::uint32_t nowMs)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        auto const [it, added] = fights.try_emplace({ instance, tank });
++        if (!added && nowMs - it->second.seenMs > KARSH_FIGHT_OVER_MS)
++            it->second = Fight();
++        it->second.seenMs = nowMs;
++    }
++
++    std::optional<KarshWay> Known(std::uint32_t instance, std::uint64_t tank, std::uint32_t nowMs)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Fight const& fight = fights[{ instance, tank }];
++        return fight.way && nowMs - fight.askedMs < KARSH_WAY_ASK_MS ? fight.way : std::nullopt;
++    }
++
++    // The last answer, however old.
++    std::optional<KarshWay> Last(std::uint32_t instance, std::uint64_t tank)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        return fights[{ instance, tank }].way;
++    }
++
++    void Keep(std::uint32_t instance, std::uint64_t tank, std::uint32_t nowMs, KarshWay const& way)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Fight& fight = fights[{ instance, tank }];
++        fight.way = way;
++        fight.askedMs = nowMs;
++    }
++
++    // Whether the log may say so: each line once for a fight. An earlier order is most often this walk's own, since the
++    // spot shifts as Karsh follows his tank. So it is told only until a way was taken.
++    bool Tells(std::uint32_t instance, std::uint64_t tank, KarshLine line)
++    {
++        std::lock_guard<std::mutex> lock(mutex);
++        Fight& fight = fights[{ instance, tank }];
++        if (line == KarshLine::EarlierMove && fight.told[std::size_t(KarshLine::Way)])
++            return false;
++        return !std::exchange(fight.told[std::size_t(line)], true);
++    }
++
++private:
++    struct Fight
++    {
++        std::uint32_t seenMs = 0;
++        std::uint32_t askedMs = 0;
++        std::optional<KarshWay> way;
++        std::array<bool, 3> told = {};
++    };
++
++    std::mutex mutex;
++    std::map<std::pair<std::uint32_t, std::uint64_t>, Fight> fights;
++};
++
++inline KarshWays& KarshTankWays()
++{
++    static KarshWays ways;
++    return ways;
++}
++}  // namespace BrcRules
++
++#endif
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.cpp b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+index e4c9c84b..02552282 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.cpp
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.cpp
+@@ -17,6 +17,10 @@
+ #include "BRCRules.h"
+ #include "GameTime.h"
+ #include "Group.h"
++#include "BRCKarshWay.h"
++#include "CellImpl.h"
++#include "GridNotifiers.h"
++#include "GridNotifiersImpl.h"
+ #include "LastSpellCastValue.h"
+ #include "Map.h"
+ #include "PathGenerator.h"
+@@ -204,10 +208,80 @@ Creature* KarshTankedBy(Player* bot)
+     return karsh && karsh->GetVictim() == bot ? karsh : nullptr;
+ }
+ 
++// Written below, with the escape.
++BrcRules::EscapePath WayOnFloor(Player*, PathGenerator&, BrcRules::Point, float, float);
++
++// Patch 0128. A living enemy that fights nobody yet and stands too near a way, or none. Karsh's own two don't count.
++Unit* IdleEnemyBy(Player* bot, std::vector<BrcRules::Place> const& way)
++{
++    float const range = BrcRules::KARSH_WAY_MAX + BrcRules::KARSH_WAY_CLEAR;
++    std::list<Unit*> enemies;
++    Acore::AnyUnfriendlyUnitInObjectRangeCheck check(bot, bot, range);
++    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(bot, enemies, check);
++    Cell::VisitObjects(bot, searcher, range);
++    for (Unit* enemy : enemies)
++        if (!enemy->IsInCombat() && enemy->GetEntry() != NPC_CONFLAGRATION &&
++            enemy->isTargetableForAttack(false, bot) &&
++            !BrcRules::ClearOfWay(way, { enemy->GetPositionX(), enemy->GetPositionY(), enemy->GetPositionZ() }))
++            return enemy;
++    return nullptr;
++}
++
++// The navmesh's way into the lava. The first spot with a whole way decides, since the others lie within 4 yd of it.
++BrcRules::KarshWay SearchKarshWay(Player* bot, std::vector<BrcRules::Point> const& spots, float z)
++{
++    BrcRules::KarshWay found;
++    PathGenerator path(bot);
++    for (BrcRules::Point spot : spots)
++    {
++        BrcRules::EscapePath const way = WayOnFloor(bot, path, spot, z, z);
++        std::vector<BrcRules::Place> points;
++        for (G3D::Vector3 const& point : path.GetPath())
++            points.push_back({ point.x, point.y, point.z });
++        char const* const broken = points.size() > 1 ? BrcRules::WayRefused(way, spot) : "no_path";
++        float const straight = BrcRules::Distance(PointOf(bot->GetPosition()), spot);
++        found = { spot, way.length, broken ? broken : BrcRules::KarshWayRefused(way, spot, straight), 0 };
++        if (broken)
++            continue;
++        if (Unit* enemy = found.why ? nullptr : IdleEnemyBy(bot, points))
++        {
++            found.why = "enemy";
++            found.enemy = enemy->GetEntry();
++        }
++        break;
++    }
++    return found;
++}
++
++// With no straight line into the lava: the navmesh's way there, searched twice a second at most.
++bool KarshWayRound(Player* bot, std::vector<BrcRules::Point> const& spots, float z, Position& to)
++{
++    if (!sPlayerbotAIConfig.BrcKarshPath)
++        return false;
++    BrcRules::KarshWays& ways = BrcRules::KarshTankWays();
++    uint32 const instance = bot->GetInstanceId();
++    uint64 const guid = bot->GetGUID().GetRawValue();
++    uint32 const now = getMSTime();
++    std::optional<BrcRules::KarshWay> way = ways.Known(instance, guid, now);
++    if (!way)
++    {
++        way = SearchKarshWay(bot, spots, z);
++        ways.Keep(instance, guid, now, *way);
++    }
++    if (way->why)
++    {
++        BrcKarshNoWay(bot, way->why, way->enemy);
++        return false;
++    }
++    to = Position(way->spot.x, way->spot.y, z);
++    return true;
++}
++
+ // Where his tank takes him: into the lava until his armour holds, then out to 15 yd, from 9 stacks on until it has run
+ // out; Stuck when no spot is free.
+ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+ {
++    BrcRules::KarshTankWays().Fights(bot->GetInstanceId(), bot->GetGUID().GetRawValue(), getMSTime());
+     Aura* armor = karsh->GetAura(SPELL_SUPERHEATED_QUICKSILVER_ARMOR);
+     int const stacks = armor ? armor->GetStackAmount() : 0;
+     int const msLeft = armor ? armor->GetDuration() : 0;
+@@ -217,7 +291,8 @@ BrcRules::MovePlan KarshTankPlan(Player* bot, Creature* karsh, Position& to)
+     {
+         if (karsh->GetExactDist2d(KARSH_LAVA) <= KARSH_HEATS - 1.0f)
+             return BrcRules::MovePlan::Stay;
+-        if (!FirstFreeSpot(bot, BrcRules::KarshLavaSpots(lava, PointOf(karsh->GetPosition())), z, to))
++        std::vector<BrcRules::Point> const spots = BrcRules::KarshLavaSpots(lava, PointOf(karsh->GetPosition()));
++        if (!FirstFreeSpot(bot, spots, z, to) && !KarshWayRound(bot, spots, z, to))
+             return BrcRules::MovePlan::Stuck;
+         return bot->GetExactDist2d(to) <= KARSH_SPOT_REACHED ? BrcRules::MovePlan::Stay : BrcRules::MovePlan::Go;
+     }
+@@ -468,6 +543,33 @@ bool BrcTooCloseToLava(Player* bot)
+            bot->GetExactDist2d(KARSH_LAVA) < LAVA_KEEP_AWAY;
+ }
+ 
++std::optional<float> BrcKarshWayYards(Player* bot, Position const& to)
++{
++    BrcRules::Point const spot = PointOf(to);
++    std::optional<BrcRules::KarshWay> const way =
++        BrcRules::KarshTankWays().Last(bot->GetInstanceId(), bot->GetGUID().GetRawValue());
++    Position straight;
++    if (!way || way->why || BrcRules::Distance(way->spot, spot) > 0.1f ||
++        FreeSpot(bot, spot, to.GetPositionZ(), straight))
++        return std::nullopt;
++    return way->yards;
++}
++
++void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy, bool earlier)
++{
++    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(),
++                                        earlier ? BrcRules::KarshLine::EarlierMove : BrcRules::KarshLine::NoWay))
++        LOG_INFO("playerbots", "brc_karsh_no_way instance={} bot={} yd={:.1f} why={} enemy={}", bot->GetInstanceId(),
++                 bot->GetGUID().GetCounter(), bot->GetExactDist2d(KARSH_LAVA), why, enemy);
++}
++
++void BrcKarshWayTaken(Player* bot, float yards)
++{
++    if (BrcRules::KarshTankWays().Tells(bot->GetInstanceId(), bot->GetGUID().GetRawValue(), BrcRules::KarshLine::Way))
++        LOG_INFO("playerbots", "brc_karsh_way instance={} bot={} yd={:.1f} way_yd={:.1f}", bot->GetInstanceId(),
++                 bot->GetGUID().GetCounter(), bot->GetExactDist2d(KARSH_LAVA), yards);
++}
++
+ bool BrcBeautyCrowded(Player* bot)
+ {
+     if (PlayerbotAI::IsTank(bot) || !(PlayerbotAI::IsRanged(bot) || PlayerbotAI::IsHeal(bot)))
+diff --git a/src/Ai/Dungeon/BRC/BRCTriggers.h b/src/Ai/Dungeon/BRC/BRCTriggers.h
+index 43cc53a2..d0cb4199 100644
+--- a/src/Ai/Dungeon/BRC/BRCTriggers.h
++++ b/src/Ai/Dungeon/BRC/BRCTriggers.h
+@@ -7,6 +7,8 @@
+ #ifndef PLAYERBOTS_BRCTRIGGERS_H
+ #define PLAYERBOTS_BRCTRIGGERS_H
+ 
++#include <optional>
++
+ #include "BRCDefenses.h"
+ #include "BRCRules.h"
+ #include "BRCBeautySpread.h"
+@@ -165,6 +167,13 @@ bool BrcAskedFor(PlayerbotAI* botAI, Unit* mob);
+ bool BrcKarshFirst(Player* bot);
+ // Karsh: where his tank must take him, if anywhere: into the lava or out to 15 yd, the first free spot of each.
+ bool BrcKarshTankMove(Player* bot, Position& to);
++// Patch 0128. Karsh: the yards of the navmesh's way to the spot his tank was just given, if no straight line ends
++// there.
++std::optional<float> BrcKarshWayYards(Player* bot, Position const& to);
++// What the log says of it, each once for a fight: the way was taken, or why there was none. enemy: who stands
++// beside it. earlier: an order from before still moves the tank, which is no news once the way was taken.
++void BrcKarshWayTaken(Player* bot, float yards);
++void BrcKarshNoWay(Player* bot, char const* why, uint32 enemy, bool earlier = false);
+ // Karsh: the bot is the tank he fights, and has somewhere free to take him or is already where it should be.
+ bool BrcHoldsKarsh(Player* bot);
+ // Karsh: a bot other than his tank is too close to the lava.
+diff --git a/src/PlayerbotAIConfig.cpp b/src/PlayerbotAIConfig.cpp
+index b0834258..93a78d32 100644
+--- a/src/PlayerbotAIConfig.cpp
++++ b/src/PlayerbotAIConfig.cpp
+@@ -345,6 +345,7 @@ bool PlayerbotAIConfig::Initialize()
+     BrcSkullcrackerQuickestWay = SwitchOption("Playerbots.BrcSkullcrackerQuickestWay", true);
+     BrcSpareKneelingZealots = SwitchOption("Playerbots.BrcSpareKneelingZealots", true);
+     BrcKarshFirst = SwitchOption("Playerbots.BrcKarshFirst", true);
++    BrcKarshPath = SwitchOption("Playerbots.BrcKarshPath", true);
+     BrcSkullcrackerDefenses = SwitchOption("Playerbots.BrcSkullcrackerDefenses", true);
+     BrcBeamPath = SwitchOption("Playerbots.BrcBeamPath", true);
+     RaidVehicleSupport = SwitchOption("Playerbots.RaidVehicleSupport", false);
+diff --git a/src/PlayerbotAIConfig.h b/src/PlayerbotAIConfig.h
+index 7824022f..566adb90 100644
+--- a/src/PlayerbotAIConfig.h
++++ b/src/PlayerbotAIConfig.h
+@@ -119,6 +119,7 @@ public:
+     bool BrcSkullcrackerQuickestWay;
+     bool BrcSpareKneelingZealots;
+     bool BrcKarshFirst;
++    bool BrcKarshPath;
+     bool BrcSkullcrackerDefenses;
+     bool BrcBeamPath;
+     bool RaidVehicleSupport;
