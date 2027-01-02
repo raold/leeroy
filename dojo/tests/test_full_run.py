@@ -64,10 +64,22 @@ class FullRunTest(Fixture):
 
     def test_its_first_line_says_the_one_place_where_it_counts(self):
         """The owner's shorter rule (2027-01-01): three groups of bots have cleared the dungeon. Nothing else may read it."""
-        first = full_run.text(self.play()).splitlines()[0]
-        self.assertIn("one of the three clears of the owner's shorter rule, and nowhere else", first)
-        self.assertIn("no set and no gate of a set may read it", first)
-        self.assertNotIn("no gate may read it", first)
+        report = self.play()
+        for key in ("tjs", "sc", "tott"):
+            with self.subTest(key):
+                first = full_run.text({**report, "dungeon": key}).splitlines()[0]
+                self.assertIn("one of the three clears of the owner's shorter rule, and nowhere else", first)
+                self.assertIn("no set and no gate of a set may read it", first)
+                self.assertNotIn("no gate may read it", first)
+
+    def test_a_dungeon_outside_the_shorter_rule_keeps_the_plain_first_line(self):
+        """The release check only names Blackrock Caverns' full runs; none of them is a clear."""
+        report = self.play()
+        self.assertEqual(report["dungeon"], "brc")
+        for key in ("brc", "a later one"):
+            with self.subTest(key):
+                self.assertEqual(full_run.text({**report, "dungeon": key}).splitlines()[0],
+                                 "This is one full run for a person to read, not a gate: no gate may read it.")
 
     def test_no_story_is_forced_and_no_party_refused(self):
         """The Jade Serpent's sets choose the Lorewalker's story and refuse some healers; here the instance chooses, as
