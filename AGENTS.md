@@ -2,9 +2,9 @@
 
 This repo is the customization layer of a single-player AzerothCore (WotLK 3.3.5a) server built
 on the mod-playerbots fork: native modules (`modules/`), local patch series for upstream modules
-(`patches/`), the mind service (`mind/`, Python 3.14), the voice service and the selfie worker
-(`voice/`, `selfie/`, Python 3.12), the dojo (`dojo/`), configs (`config/`) and maintenance
-scripts (`scripts/`). The [README](README.md) describes each part; the package READMEs hold the
+(`patches/`), the mind service (`mind/`, Python 3.14), the voice service, the selfie worker and
+the reply picker's training code (`voice/`, `selfie/`, `picker/`, Python 3.12), the dojo (`dojo/`),
+configs (`config/`) and maintenance scripts (`scripts/`). The [README](README.md) describes each part; the package READMEs hold the
 detail.
 
 CI builds and tests on Linux with clang. The server runs on Windows with MSVC, so a few failures
@@ -79,7 +79,7 @@ install.
 ### Releases, migrations and patch series
 
 - `scripts/ac-release.sh` puts merged `main` commits on the live branch. A mind release may touch
-  only `mind/`, `selfie/`, `voice/` and a few top-level files; `--native` adds `modules/`,
+  only `mind/`, `selfie/`, `picker/`, `voice/` and a few top-level files; `--native` adds `modules/`,
   `config/` and `patches/`. `scripts/` is not part of either: the release refuses it without
   `--allow-scripts`. Flag a PR whose runtime change silently depends on a script change shipping
   with it, and say how the script change gets installed.
@@ -116,7 +116,8 @@ install.
 - A switch is off only by an explicit owner ruling, recorded as an explicit `false` (or `0`) in
   the live config with a comment, and in the PR that adds it. Current rulings: `[heat]
   public_cap`, `[talk] coherence_length`, `[talk] dm_own_time`, `[lab] promote`,
-  `[voice] autostart`.
+  `[voice] autostart`. And for a time (owner ruling 2027-01-01): `Playerbots.SotaTactics`, until the
+  new Strand of the Ancients tactics have passed their own test.
 - Known exceptions pending patch re-export: `Playerbots.LichKingMechanics`, `YoggBrainSupport`,
   `RaidVehicleSupport`, `RaidVehicleDiagnostics` and `DungeonClear.OfflineValithria` are on in the
   live config but default off in their patches

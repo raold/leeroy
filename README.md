@@ -385,9 +385,9 @@ What exists:
 - **Protocol**: an environment protocol written twice, in pure C++
   (`modules/mod-dojo/src/Lib`, no AzerothCore includes) and in Python
   (`leeroy_dojo`), with a loopback transport.
-- **Native side**: `mod-dojo`, a module built only into the dojo's core, and
-  one playerbots commit (`patches/dojo/`) that hands chosen actors to an outside
-  controller.
+- **Native side**: `mod-dojo`, a module built only into the dojo's core, and a
+  short playerbots series (`patches/dojo/`) whose first commit hands chosen
+  actors to an outside controller.
 - **Training realm**: a disposable arena with two fixture actors. The
   controller has exclusive control of them through a narrow executor that acts
   like a client, and each actor sees only what is visible to it, after a
@@ -461,7 +461,9 @@ output in `patches/`:
   Evolution turns them (since 0105),
   Karsh's tank walks him through the lava to heat his armour, ranged bots
   spread for Beauty and leave Runty alone, and nobody attacks Obsidius'
-  shadows ([details](patches/mod-playerbots/BRC.md)).
+  shadows ([details](patches/mod-playerbots/BRC.md)). Live since 2027-01-01,
+  by a shorter release rule than the full gate: the bots won 13 of the 17 full
+  runs that counted, and how often a group wins isn't known beyond that.
 - **More ported dungeons** (playerbots): Throne of the Tides (map 643, patch
   0094, [details](patches/mod-playerbots/TOTT.md)), Temple of the Jade Serpent
   (map 960, patch 0097, [details](patches/mod-playerbots/TJS.md)) and The
@@ -472,9 +474,47 @@ output in `patches/`:
   (patch 0101, [details](patches/mod-playerbots/VORTEXPINNACLE.md)); its boss
   scripts come with #754. The maps, creatures and spells themselves are local
   data and not in this repo, so without them these patches do nothing.
+- **Later rules for those dungeons** (playerbots; each page above has the detail):
+  - 0108, 0109: a bot free to leave The Skullcracker keeps running, by the way
+    with the least time in the blast.
+  - 0112: nobody attacks Corla's kneeling zealots.
+  - 0114: Beauty's spread stays near the tank.
+  - 0115: a bot uses a defensive spell on whoever can't get out of The
+    Skullcracker.
+  - 0116: a healer held by Rom'ogg's chain hits it while nobody needs a heal.
+  - 0118: bots walk to Corla's beam posts round the ramp.
+  - 0119: in Throne of the Tides a bot left a floor below goes up before it rests.
+  - 0122: the damage dealers kill Ozumat's sappers together, and the tank holds
+    the rest.
+  - 0124: two Corla fights at once can't take each other's posts.
+- **Portals** (playerbots patch 0107): a bot keeps walking to the portal its
+  master went through until it is through as well.
+- **No step without a floor** (playerbots patches 0120 and 0121): a bot refuses a
+  spot, or a move down, where the dungeon's floor has a gap.
+- **An unreadable switch is off** (playerbots patch 0117, mod-dungeon-clear 0041
+  to 0043, mod-individual-progression 0004): a switch these patches add counts as
+  off when its value can't be read, and the log names it. Upstream's own switches
+  in mod-dungeon-clear keep their default then, and so does a number.
 - **Routes through the ported dungeons** (mod-dungeon-clear patches 0012, 0015,
   0017, 0018, 0023 and 0024): `.dc on` runs Blackrock Caverns, Throne of the
   Tides, The Stonecore and Temple of the Jade Serpent.
+- **How the tank pulls there** (mod-dungeon-clear):
+  - 0021: a boss that reset is announced as back shortly.
+  - 0027: a door that has despawned counts as open.
+  - 0031, 0032, 0045: trash round a boss who walks a round is fought at a camp,
+    pulled while he is away, and if he joins early the tank fights where it stands.
+  - 0033, 0034: the floor before Corla is cleared first, her kneeling zealots never
+    pulled.
+  - 0036: bots eat again after playerbots renamed that action; 0040 tests that
+    every action asked for by name exists.
+  - 0038: a room-clear rule can count on some difficulties only.
+  - 0039, 0049: on normal, Beauty's puppies are pulled one at a time before her and
+    fought at the camp.
+  - 0044: no member is sent to a spot without a floor.
+- **Test runs for the dojo** (mod-dungeon-clear): a `.dc test` run can start at a
+  later boss (0025 Blackrock Caverns, 0030 Throne of the Tides) and records its
+  rest settings (0037). In The Stonecore and The Vortex Pinnacle it lasts five
+  seconds past its last kill (0020, 0029).
 - **Pinned random bots** (playerbots): an API other modules use to keep chosen
   random bots permanent and online, never re-rolled, teleported or pulled out
   of their group, and never logged out to meet the online bot count. A pinned
@@ -521,7 +561,8 @@ output in `patches/`:
   guard or run away keeps that command. No bot takes a demolisher or
   cannon he sits in or stands by. Random bots get
   no auto-join setting for it. `Playerbots.SotaTactics = 0` restores the stock
-  behaviour.
+  behaviour; the live server has it at 0 since 2027-01-01, until these tactics
+  have passed their own test.
 - **Hazard-aware follow spots** (playerbots): an inert hook another module can
   install so a bot's follow position, and its way out of a ground effect,
   avoid known hazards. mod-leeroy installs it for the player's group only.
@@ -702,18 +743,19 @@ Apply them to a checkout of each module with
 
 | Path | What |
 |---|---|
-| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json] [--codex-skip "<reason>"]` is the pre-merge gate: base main, not a draft, merge state CLEAN, the ruleset's required checks green (a suite may be skipped instead when main's `scripts/ci/suites.py` names it, `plan` in the newest `ci` run on the head succeeded, that run is complete and no attempt of it was cancelled; never when the pull request changes `.github/workflows/`, `.github/actions/` or `scripts/ci/`, or its list of files cannot be read in full; the output names what was skipped), every review thread resolved, and a review of the last non-merge commit, either Codex's or a PR comment from a maintainer that starts with `claude-local reviewed <sha>`, and Codex finished on that commit or a later merge of main, with no review of its still running (never skipped), requested, failed or unreadable (`--codex-skip` goes on without those) and every finding it stated on any commit settled there or later, by a resolved thread, a clean receipt or a clean finish, one of its security review only by a resolved thread or that review's own word (never skipped); it prints one line for each source it read (exit 0 ready, 1 not ready, 2 tool error; stub tests in `scripts/tests/pr-ready.sh`) |
+| `scripts/` | Update, backup, build, release, start/stop, health, voice, guild-backup and snapshot scripts (Git Bash on Windows), and `scripts/dojo/` (PowerShell, for the dojo's isolated build); `scripts/pr-ready.sh <pr> [--json] [--codex-skip "<reason>"]` is the pre-merge gate: base main, not a draft, mergeable, the required checks green, every review thread resolved, the last commit reviewed, and Codex finished with no open finding. Its header has the exact rules (exit 0 ready, 1 not ready, 2 tool error) |
 | `config/` | Snapshots of the live server and module configs, secrets masked |
 | `patches/mod-playerbots/` | Local playerbots commits, as `git format-patch` output |
 | `patches/mod-ollama-chat/` | Local mod-ollama-chat commits, same format |
 | `patches/mod-dungeon-clear/` | Local mod-dungeon-clear commits, same format |
 | `patches/mod-individual-progression/` | Local mod-individual-progression commits (level 80 and above enter WotLK Onyxia; `IndividualProgression.VanillaPvpRanks.Enable` turns its kill-count PvP rank titles off, so mod-leeroy's weekly standing owns them; levels 80 to 90 share one battleground and arena bracket), same format |
-| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commits (an external-controller hook, upstream's integration-test harness, the Blackrock Caverns plan hook) and their tests, applied on top of the local commits in the dojo's isolated checkout only |
+| `patches/dojo/mod-playerbots/` | The dojo's own playerbots commits (an external-controller hook, upstream's integration-test harness, hooks that tell the dojo what Blackrock Caverns' bots plan and do) and their tests, applied on top of the local commits in the dojo's isolated checkout only |
 | `modules/mod-leeroy/` | The guild module and its bridge, with unit tests and a smoke test in `tools/` |
 | `modules/mod-dojo/` | The dojo's native module, built only into the dojo's isolated core (the CI build compiles its disabled variant and checks the training variant for compile errors) |
 | `mind/` | The mind (`python -m leeroy_mind run`) and the guild console (`python -m leeroy_mind console`) |
 | `voice/` | The voice service (`python -m leeroy_voice`), Python 3.12; GPL-3.0-or-later, with its own [LICENSE](voice/LICENSE) and [README](voice/README.md) |
 | `selfie/` | The profile-photo worker (`python -m leeroy_selfie`), Python 3.12, started by the mind at night, for the photo booth and for requested photos; GPL-3.0-or-later, with its own [LICENSE](selfie/LICENSE) and [README](selfie/README.md) |
+| `picker/` | The reply picker's training code (`python -m leeroy_picker`), Python 3.12: it trains the small model that orders drafts of a reply by how human they sound; GPL-3.0-or-later, with its own [LICENSE](picker/LICENSE) and [README](picker/README.md) |
 | `dojo/` | The dojo (`python -m leeroy_dojo`); see [its README](dojo/README.md) |
 | `references.bib` | The research, software and models behind the project, each entry annotated with what it shaped |
 
@@ -803,9 +845,9 @@ The voice service and the photo worker are optional; their setup is in
 
 ```bash
 ./ac-update.sh [--dry-run]   # pull core + git modules, rebasing local patches
-./ac-backup.sh [label]       # mysqldump all four databases
+./ac-backup.sh [label]       # mysqldump all four databases; keeps the newest five sets of each label
 ./ac-build.sh                # preflight checks, configure, build
-./ac-release.sh [--native] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
+./ac-release.sh [--native [--build]] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
 ./ac-server.sh start|stop|status # the game servers and the mind; stops the worldserver cleanly over local SOAP
                              # (only this install's servers, by executable path: never a dojo's)
 ./ac-voice.sh start|stop|status  # the voice service; a stop holds it down until his next login
@@ -893,11 +935,14 @@ Reapplying a reverted change requires a new patch entry. The playerbot pin guard
 is checked before services stop and again before building. Dirty module repos,
 unfinished Git operations and failed rehearsal refuse the release. Even if all
 requested commits are already live, missing module patches still trigger the
-native release and build; a complete no-op leaves services alone.
+native release and build; a complete no-op leaves services alone. `--build`,
+only with `--native`, builds even then: what a judged release brings to
+`modules/` is on the live branch before this script runs.
 
 After preflight, the tool stops services, snapshots the mind database, applies
-the release, and builds native code with `AC_JOBS=4` when requested. A failed
-release restores the prior checkout, every affected module head, database and
+the release, and builds native code when requested, with `AC_JOBS` sized to the
+free memory (4 to 16); if the compilers still run out of memory, it builds once
+more with 4. A failed release restores the prior checkout, every affected module head, database and
 saved binaries. It refuses to discard commits or edits made by another process.
 Recovery helpers, journals and the original service-stop code remain beside the
 database snapshot in `mind-data/snapshots/pre-release-*-recovery/`; keep these
@@ -914,6 +959,21 @@ checks always apply; `--dry-run` never changes services or the real checkouts.
 Run `bash scripts/tests/ac-release.sh` and
 `python scripts/tests/test_ac_release_patches.py` for isolated verification using
 temporary repositories, synthetic databases and stub services.
+
+A dungeon that the dojo has judged goes live with `ac-release-judged.py`, started
+from a checkout of `main` and never from the live one. It rests on
+`ac-release-native.py`, which reads the evidence: the dojo's reports and the lines
+a person has signed.
+
+```bash
+python scripts/ac-release-judged.py check ...   # read, rehearse and say how the gate stands; changes nothing live
+python scripts/ac-release-judged.py go --go ... # the release; takes itself back if it fails before the new server runs
+python scripts/ac-release-judged.py back --go --settings <file> --out <folder>  # take a release back later
+python scripts/ac-release-judged.py after --settings <file> --out <folder>      # look at the running server once more
+```
+
+`--help` on each lists its arguments. Every end prints how each step stands and, if
+something is wrong, what runs now and the command that takes the release back.
 
 ### CI
 
@@ -947,8 +1007,8 @@ request, never retried, slept on or skipped.
 
 ## Research
 
-[references.bib](references.bib) lists the 288 papers, books, software and
-models behind the project. Each entry notes what it shaped, or, in the dojo's
+[references.bib](references.bib) lists the papers, books, software and models
+behind the project. Each entry notes what it shaped, or, in the dojo's
 section, what it is planned for. The main threads:
 
 - **Generative agents.** Park et al.'s *Generative Agents* (2023) is the
@@ -990,8 +1050,8 @@ section, what it is planned for. The main threads:
 GPL-2.0, matching AzerothCore and mod-playerbots, with two exceptions:
 - The mind (`mind/`) is GPL-2.0-or-later. It is a separate program that talks to the server over a socket, so it can
   take GPL-3.0 and Apache-2.0 code.
-- The separate `voice/` service and `selfie/` worker are GPL-3.0-or-later, under
-  [voice/LICENSE](voice/LICENSE) and [selfie/LICENSE](selfie/LICENSE).
+- The separate `voice/` service, `selfie/` worker and `picker/` are GPL-3.0-or-later, under
+  [voice/LICENSE](voice/LICENSE), [selfie/LICENSE](selfie/LICENSE) and [picker/LICENSE](picker/LICENSE).
 
 The patches in `patches/` are changes to other projects and stay under each project's own licence:
 mod-playerbots GPL-2.0, mod-dungeon-clear and mod-ollama-chat AGPL-3.0, mod-individual-progression MIT.
