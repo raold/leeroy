@@ -613,6 +613,26 @@ class BackTest(ReleaseCase):
         self.run_("back")
         self.untouched(restarted=False)
 
+    def test_an_installer_that_outlives_a_killed_release_holds_every_other_command(self):
+        """It may still write, whichever release started it, and only the file that it has open says so."""
+        self.assertTrue(hasattr(self.judged, "HELD"), "its installer gets no such file")
+        ran, seen, held = self.release.installers, set(), self.machine.data / self.judged.HELD
+
+        def sees(argv, **how):
+            seen.add(how["stdin"].name)
+            return ran(argv, **how)
+        self.release.installers = sees
+        self.run_()
+        self.assertEqual(seen, {str(held)})
+        self.patch(records.part("approvals").time, "sleep", lambda _: None)
+        with records.part("parts").holding(held):
+            for command in ("back", "check", "go"):
+                with self.subTest(command=command):
+                    self.run_(command, refuses="still open. An installer that an earlier run started may have it")
+                    self.stands()
+        self.run_("back")
+        self.untouched(restarted=True)
+
     def test_a_config_that_was_edited_since_is_named_before_the_stop(self):
         """Nothing overwrites it, and the same command goes on once it is one of the two again."""
         self.run_()
