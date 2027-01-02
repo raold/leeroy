@@ -30,7 +30,7 @@ import traceback
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from release_checks import boot, gate, live, machine as machines, running  # noqa: E402
+from release_checks import boot, gate, live, machine as machines, parts, running  # noqa: E402
 from release_checks.approvals import again, Refused  # noqa: E402
 from release_checks.rows import Rows  # noqa: E402
 from release_checks.steps import Dead, FAILURES, Notes, Step, back, go, in_place, state  # noqa: E402
@@ -57,6 +57,7 @@ FIELDS = frozenset((30, 489, 529, 559, 562, 566, 572, 607, 617, 618, 628))
 TRIES, APART_S = 3, 5  # a scanner or a crash reporter holds a server's file for a moment
 NOTHING = "none needed: it changes nothing"
 SQL = "modules/mod-leeroy/data/sql/"
+HELD = "ac-release-rows.installer"  # in the mind's data: what each installer of rows has open while it runs
 RECOVERY = re.compile(r"Plan: stop services; snapshot .*/(pre-release-\d{8}-\d{6}-\d+)\.db;")
 
 
@@ -87,11 +88,14 @@ def _ended(code: int, said: str) -> str:
 
 class Release:
     """The steps of one release. `machine` is this one, `out` the folder for everything that it notes and keeps."""
+    AT = "since"  # the note of when it changed what runs
+
     def __init__(self, machine, out: Path, args: argparse.Namespace, wait=time.sleep):
         self.machine, self.out, self.args, self.wait = machine, Path(out), args, wait
         self.root, self.notes, self.log = machine.root, Notes(self.out / "phases.json"), self.out / "release.log"
         self.map_id = machine.rows["map_id"]
         self.unnoted = ""  # why nobody noted the server that runs, for the end
+        self.installers = subprocess.run
 
     # what every step may need
 
@@ -109,8 +113,25 @@ class Release:
         except FAILURES as error:  # the script runs all the same, and a way back mustn't end over a note
             print(f"  the notes can't say which script runs ({type(error).__name__})")
 
+    def _installer(self, argv: list[str], **how) -> subprocess.CompletedProcess:
+        with parts.holding(self.machine.data / HELD) as file:
+            return self.installers(argv, **{**how, "stdin": file})
+
     def alone(self) -> None:
-        """No script of an earlier run still works on live. Only ac-release.sh has a lock that would say so."""
+        """Nothing that an earlier run started still works on live: no script of it, and no installer of any release."""
+        self._no_script()
+        try:
+            still = parts.is_open(held := self.machine.data / HELD)
+        except OSError as error:
+            raise Refused([f"whether an installer of an earlier run still runs can't be said ({type(error).__name__}), "
+                           "and nothing was changed"]) from error
+        if still:
+            raise Refused([f"{held} is still open. An installer that an earlier run started may have it, and may still "
+                           "write; or a program that looks through every file. Nothing was changed: the same command "
+                           "in a moment, and once that python.exe has ended if it says this again"])
+
+    def _no_script(self) -> None:
+        """Only ac-release.sh has a lock that would say so."""
         if not self.notes.holds("script") or not (script := self.notes.kept("script")):
             return
         what, pid, since = script
@@ -122,6 +143,23 @@ class Release:
             raise Refused([f"{what} (pid {pid}), which an earlier run began, still runs: take it back once it has "
                            "ended. Wait for it. Ending that program alone doesn't end the script."])
 
+    def newest(self) -> None:
+        """A later release of rows goes out first: it wrote the same line of a config and the same ledger, and its rows
+        name scripts that the server from before this release may not have."""
+        if not self.notes.holds(self.AT):
+            return
+        for path in sorted((self.machine.data / "snapshots").glob("*/phases.json")):
+            other = Notes(path)
+            if (other.holds("rows at") and other.steps().get("rows") in ("begun", "done")
+                    and other.kept("rows at") > self.notes.kept(self.AT)):
+                raise Refused([f"{path.parent.name} came later and stands",
+                               f"first take that release back: {other.kept('way back')}"])
+
+    def config_fits(self) -> None:
+        """Asked while the servers still run: a config that somebody edited since would hold up the way back later."""
+        if self.notes.steps().get("configs") in ("begun", "done"):
+            config.ready(self.root, self.out, back=True)
+
     def _script(self, name: str, *args, log: Path | None = None, **more) -> str:
         code, said = self._live(name, *args, log=log, **more)
         if code:
@@ -131,7 +169,7 @@ class Release:
     def _rows(self) -> Rows:
         named = self.machine.rows
         return Rows(Path(named["installer"]), named["map"], named["creatures"], self.notes.kept("judged")["sql"],
-                    self.out / "rows")
+                    self.out / "rows", self._installer)
 
     def _stopped(self) -> None:
         """Live's two servers and its mind are down."""
@@ -621,8 +659,10 @@ def _run(command: str, release: Release) -> None:
     steps, notes = release.steps(), release.notes
     if command == "after":
         return release.after()
+    release.alone()
     if command == "back":
-        release.alone()
+        release.newest()
+        release.config_fits()
         now = release.machine.servers()
         if any(now.values()) and (found := gate.look(release.machine, mind_down=not now["mind"])):
             raise Refused([*(f"gate: {why}" for why in found), *release.locked()])

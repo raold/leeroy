@@ -23,7 +23,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from . import beside, hangs, judge, restart, sets, worlds
+from . import approvals, beside, hangs, judge, restart, sets, worlds
 from .approvals import Files, Found, Need, Needs, Refused
 from .dungeons import DUNGEONS, FIRST
 
@@ -584,6 +584,9 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
         found.rests[:0] = first
         found.needs.update(needs)
     found.needs["guard",] = worlds.watch([*watched, *(world for its in counted for world in its.own)])
+    if blind := any(full.counts and full.blind for full in here):
+        found.needs["no_regroup", build] = Need("this build's party can't regroup in this dungeon", required=False,
+                                                reason="where its source says so")
     bars = ", ".join(str(gate["name"]) for gate in report.get("gates") or [])
     found.rests.extend([
         f"{dungeon}: build {build} by the SIMPLE rule, for the PM's reason: {word[1]}",
@@ -591,8 +594,8 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
         "live's rest settings and of a clash" if dungeon == FIRST else
         f"NOT asked: whether sets would pass ({', '.join(said['unasked'].get('said') or ['nobody knows which bars'])})",
         f"NOT known: how often a group wins. {clears} cleared and {many['lost']} lost says little about that",
-        *["NOT known: whether the party of a cleared run regrouped. This build doesn't record it"] * any(
-            full.counts and full.blind for full in here),
+        *["NOT known: whether the party of a cleared run regrouped. This build doesn't record it"] * (
+            blind and not approvals.said(files, signed, "no_regroup")),
         f"NOT measured by anybody on this build: "
         + "; ".join(_not_measured(files, mine, here, dungeon, said["levels"].get("said") or [])),
         *(line + (f": {bars}, by the judge {by}; they are the build's last ones"

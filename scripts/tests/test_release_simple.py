@@ -487,6 +487,30 @@ class FullRunTest(SimpleCase):
                     self.rewrite(folder, lambda state: [entry["record"].update(record) for entry in state["runs"]])
                 self.assertEqual(line in self.goes_on(), there)
 
+    def test_it_says_so_beside_a_lost_one_as_well(self):
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, good.run(**LOST)))
+        self.approvals = [f"lost_run {SETS} tp-19-3 the group pulled two packs at once"]
+        self.assertIn("NOT known: whether the party of a cleared run regrouped", self.goes_on())
+
+    def test_a_signed_place_in_the_source_answers_it(self):
+        """A build may be unable to regroup, which no record of its runs says (PM, 2027-01-02)."""
+        line, place = "NOT known: whether the party", "only the raids' code calls the revival"
+        self.approvals = [f"no_regroup {self.build} {place}"]
+        said = self.goes_on()
+        self.assertNotIn(line, said)
+        self.assertIn(f"  used: no_regroup {self.build} {place}\n    for: this build's party can't regroup in this "
+                      "dungeon\n", said)
+        for signed, why in ((f"no_regroup {self.build}", "a line lacks a reason of at least 3 words"),
+                            (f"no_regroup {'0' * 40} {place}", "a line lacks anything here that it fits")):
+            with self.subTest(signed=signed):
+                self.approvals = [signed]
+                self.refused(f"approvals: {why}: no_regroup")
+        for folder in (ROUNDS, SETS):  # a record that says it needs no line
+            self.rewrite(folder, lambda state: [entry["record"].update(schema=15, regroups=[])
+                                                for entry in state["runs"]])
+        self.approvals = [f"no_regroup {self.build} {place}"]
+        self.refused("approvals: a line lacks anything here that it fits: no_regroup")
+
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
         why = "run disabled: Onges died and no one left alive\ncan resurrect \u2014 killed by Rom'ogg \u2192 his chains"
