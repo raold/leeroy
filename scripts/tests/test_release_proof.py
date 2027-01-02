@@ -25,10 +25,11 @@ DATA = Path(r"{live}\\Data")
 '''
 
 
-def dump_of(world: dict, more=()) -> str:
-    """What mysqldump would say of this made-up world."""
-    rows = dict(creature=world["in"], spell_dbc=[world["scale"] or "0"], map_dbc=[int(world["exit"])], item=[5],
-                **dict(more))
+def dump_of(world: dict, more=(), only=()) -> str:
+    """What mysqldump would say of this made-up world, or of these tables of it."""
+    rows = {**dict(creature=world["in"], spell_dbc=[world["scale"] or "0"], map_dbc=[int(world["exit"])], item=[5]),
+            **dict(more)}
+    rows = {name: of for name, of in rows.items() if not only or name in only}
     return HEAD.format(host="h") + "".join(TABLE.format(name=name, counter="", column="", rows="".join(
         f"INSERT INTO `{name}` VALUES ('{row}');\n" for row in of)) for name, of in rows.items()) + END.format(
         at="2027-01-01 20:00:00", routines="")
@@ -220,6 +221,11 @@ class ProveTest(ProofCase):
         self.assertEqual([server.did for server in MadeUpServer.made], [[]])
         self.machine.rows["beside"].append("tools/rooms.py")
         self.prove()
+        (self.out / "proof.json").unlink()
+        script.write_text(script.read_text(encoding="utf-8") + 'WAYS = DATA.with_name("ways.json")\n', encoding="utf-8")
+        self.put("tools/ways.json", "{}")
+        self.before = self.files()
+        self.prove("exit.py names ways.json, and tools/ways.json isn't in `beside`")
 
     def test_a_server_that_a_killed_proof_left_is_named(self):
         self.put(pid := self.out / "proof/mysql/mysqld.pid", "4711")
@@ -230,6 +236,19 @@ class ProveTest(ProofCase):
         self.assertEqual(([server.did for server in MadeUpServer.made], pid.is_file()), ([], True))
         self.machine.began = {4711: since + 60}.get  # another program, which only got its number
         self.prove()
+
+    def test_a_number_that_can_t_be_read_is_told_and_is_no_hindrance(self):
+        """The folder can't be deleted while that server runs, so it would be noticed all the same."""
+        for text in ("", "47x"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.put(self.out / "proof/mysql/mysqld.pid", text)
+                self.before = self.files()
+                try:
+                    self.prove()
+                except ValueError as error:
+                    self.fail(f"it ends with {error!r}")
+                self.assertIn("mysqld.pid holds no number", self.said)
 
     def change(self, **more):
         (file := self.installers / "world.json").write_text(json.dumps({**self.world, **more}), encoding="utf-8")
@@ -319,7 +338,8 @@ class FitsTest(ProofCase):
         self.assertEqual(self.against(), "")
         file.write_text(json.dumps({**world, "rows": {"creature": {}}, "scale note": None}), encoding="utf-8")
         self.assertEqual(self.against(), "")  # as a release that was taken back leaves it
-        for change in ({"in": ["another"]}, {"rows": release_parts.noted("another")}, {"files": {}}):
+        for change in ({"in": ["another"]}, {"rows": release_parts.noted("another")}, {"files": {}}, {"more": []},
+                       {"more": 0}):
             with self.subTest(change=change):
                 file.write_text(json.dumps({**world, **change}), encoding="utf-8")
                 self.assertRegex(self.against(), "world.json: the installer's record isn't the one of the proof")
@@ -393,7 +413,8 @@ class MysqlTest(unittest.TestCase):
         made, runs, *asked = self.ran
         self.assertIn("--initialize-insecure", made)
         for word in ("--no-defaults", f"--datadir={self.folder / 'data'}", "--bind-address=127.0.0.1",
-                     f"--port={self.server.port}", "--mysqlx=0", "--skip-log-bin", "--sql-mode=STRICT_TRANS_TABLES"):
+                     f"--port={self.server.port}", "--mysqlx=0", "--skip-log-bin", "--sql-mode=STRICT_TRANS_TABLES",
+                     "--no-monitor"):  # else the number is that of a program that only watches the server
             self.assertIn(word, runs)
         self.assertEqual(made[1], "--no-defaults")  # MySQL takes it only as the first word
         self.assertEqual(runs[1], "--no-defaults")
@@ -454,7 +475,7 @@ class MysqlTest(unittest.TestCase):
             self.server.same(conf)
 
     def test_its_number_is_noted_for_whoever_finds_it_later(self):
-        self.start()
+        self.assertRegex(self.start(), "as process 1\n")
         self.assertTrue((pid := self.folder / "mysqld.pid").is_file())
         self.assertEqual(pid.read_text(encoding="utf-8"), "1")
 

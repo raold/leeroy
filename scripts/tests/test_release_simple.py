@@ -411,6 +411,20 @@ class FullRunTest(SimpleCase):
                 self.assertRegex(said, f"  lost {SETS} A 19 tp-19-3: {text}")
                 self.approvals = []
 
+    def test_one_whose_party_regrouped_is_none_of_the_three(self):
+        """PM, 2027-01-01. It is named, and needs a line like any other that wasn't won."""
+        again = good.run()
+        again.record.update(schema=15, regroups=[dict(t=60, entry=39665)])
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, again))
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 1800 s")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the party regrouped at Rom'ogg"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  lost {SETS} A 19 tp-19-3: 5 of 5 bosses dead in 1800 s", said)
+        self.full(SETS, ("A", 17, good.run()), ("A", 19, again))
+        self.approvals = [f"lost_run {SETS} tp-19-2 the party regrouped at Rom'ogg"]
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+
     def test_its_own_judge_asks_for_no_word_of_dungeon_clear(self):
         """The other dungeons need `success` too. Blackrock's rule is the one that its release was asked by."""
         last = good.run()
@@ -419,6 +433,59 @@ class FullRunTest(SimpleCase):
         said = self.goes_on()
         self.assertIn("4 cleared, 0 lost, 0 held, 0 broken off", said)
         self.assertNotIn("NO CLEAR", said)
+
+    def test_a_lost_one_says_when_its_party_regrouped(self):
+        """Every boss may be dead in such a run, and nothing after it counts."""
+        for at, said in (((), ""), ((600,), "; the party regrouped at 600 s, so it is no clear"),
+                         ((600, 1500), "; the party regrouped at 600 s, 1500 s, so it is no clear")):
+            with self.subTest(at=at):
+                lost = good.run(duration=2701)
+                lost.record["regroups"] = [dict(t=t, entry=39665, name="Rom'ogg Bonecrusher") for t in at]
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, lost))
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*5 of 5 bosses dead in 2701 s, 0 deaths, "
+                             f"level 82{said}[)]")
+
+    def regrouped(self, **record):
+        """A run that its judge calls a clear, and what dungeon-clear's record says of its party."""
+        its = good.run()
+        its.record.update(record)
+        return its
+
+    def test_one_whose_party_regrouped_is_no_clear_whatever_its_judge_says(self):
+        """This judge knows nothing of it yet (PM, 2027-01-01)."""
+        gone = self.regrouped(schema=15, regroups=[dict(t=600, entry=39665, name="Rom'ogg Bonecrusher")])
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, gone))
+        self.refused("full runs: 2 cleared on this build and these rows before the restart test, and it takes 3")
+        self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, gone))
+        text = "5 of 5 bosses dead in 1800 s, 0 deaths, level 82; the party regrouped at 600 s, so it is no clear"
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 [(]a full run on this build and these rows that was "
+                     f"lost: {text}[)]")
+        self.approvals = [f"lost_run {SETS} tp-19-3 the group pulled two packs at once"]
+        said = self.goes_on()
+        self.assertIn("3 cleared, 1 lost, 0 held, 0 broken off", said)
+        self.assertIn(f"  lost {SETS} A 19 tp-19-3: {text}\n", said)
+        self.approvals = []
+        self.hold_in(SETS, "tp-19-3")
+        self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*lost and held by the guard [(]game[)], {text}")
+
+    def test_one_of_which_nobody_can_read_whether_it_regrouped_is_none_either(self):
+        """From its record's form 15 on dungeon-clear always says it."""
+        for record in (dict(schema=15), dict(schema=16), dict(schema=15, regroups=None), dict(schema=15, regroups={}),
+                       dict(schema=15, regroups=["x"]), dict(schema=15, regroups=[dict(entry=39665)]),
+                       dict(schema=14, regroups=None)):
+            with self.subTest(record=record):
+                self.full(SETS, ("A", 17, good.run()), ("A", 18, good.run()), ("A", 19, self.regrouped(**record)))
+                self.refused(f"lost_run: no signed line for {SETS} tp-19-3 .*level 82; nobody can read whether its "
+                             "party regrouped, so it is no clear[)]")
+
+    def test_the_page_says_if_the_build_doesn_t_record_it(self):
+        line = "NOT known: whether the party of a cleared run regrouped. This build doesn't record it\n"
+        self.assertIn(line, self.goes_on())
+        for record, there in ((dict(schema=14), True), (dict(schema=15, regroups=[]), False)):
+            with self.subTest(record=record):
+                for folder in (ROUNDS, SETS):
+                    self.rewrite(folder, lambda state: [entry["record"].update(record) for entry in state["runs"]])
+                self.assertEqual(line in self.goes_on(), there)
 
     def test_a_lost_one_says_why_in_dungeon_clear_s_own_words(self):
         """In letters that every console can print."""
@@ -801,8 +868,8 @@ class EvidenceTest(SimpleCase):
         (self.runs / LATER).mkdir()
         self.realm.world("16:01", CRASHED)
         self.refused("crash: no signed line for worldserver-20261220_160100.out .*a cause that was found and that lies "
-                     "outside the code that goes live: the PC restarted or the world was killed on purpose; never for "
-                     "a crash of the server")
+                     "outside the code that goes live: the PC restarted or the world was killed on purpose, and not "
+                     "because it hung, of which no log has a word; never for a crash of the server")
 
     def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
         """The owner's rule begins with it: the server didn't crash on this build (PM, 2027-01-01)."""
@@ -822,6 +889,7 @@ class EvidenceTest(SimpleCase):
         a world that had played everything."""
         (self.runs / LATER).mkdir()
         self.realm.world("16:01")
+        (self.realm.server.parent / "Crashes").mkdir()  # the yes says whether it is there
         before = self.goes_on()
         for hour, folder in ((8.5, ROUNDS), (10.5, STIM), (12.5, SETS), (16.1, LATER),
                              (18.5, "20261220_180000-brc-restart")):
@@ -832,6 +900,19 @@ class EvidenceTest(SimpleCase):
         self.realm.dump(-1)  # before the first run of the build
         self.realm.dump(16.1, "020e207d73eb_worldserver.exe_[20-12_16-6-0].txt")
         self.assertEqual(self.goes_on(), before)
+
+    def test_a_yes_names_the_folder_in_which_it_found_none(self):
+        """The server makes it at its first crash, so a folder that isn't there says only that none came before."""
+        where = str(self.realm.server.parent / "Crashes")
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}, which isn't there: the server "
+                      "makes it at its first crash\n", self.goes_on())
+        self.realm.dump(-1)
+        self.assertIn(f"crash dumps from the time of this build's runs: none in {where}\n", self.goes_on())
+
+    def test_without_the_server_beside_it_nobody_knows_whether_that_is_the_place(self):
+        self.realm.server.unlink()
+        self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in "
+                     f"{re.escape(str(self.realm.server.parent))}, and it leaves its crash dumps beside itself")
 
     def test_one_in_a_session_that_went_on_after_another_build_s_run_is_its_own(self):
         self.sessions(CONTROL, ends=(ENDED, ENDED))  # the second one begins at 11:20

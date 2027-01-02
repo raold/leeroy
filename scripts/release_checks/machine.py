@@ -129,13 +129,22 @@ class Machine:
             out = self._ask("mysql", self.mysql, login, "-N", "-B", name, "-e", query)
         return [line.rstrip("\r").split("\t") for line in out.split("\n") if line.strip()]
 
-    def dump(self, database: str, path: Path) -> None:
-        """With ac-backup.sh's own words, so that the same rows are the same text as in its dumps."""
+    def dump(self, database: str, path: Path, tables: list[str] | tuple = ()) -> None:
+        """With ac-backup.sh's own words, so that the same rows are the same text as in its dumps. All tables, or
+        these."""
         with self._login(database) as (login, name), path.open("wb") as file:
-            done = self._run([re.sub(r"mysql(\.exe)?$", r"mysqldump\1", self.mysql), login, *DUMPS, name], stdout=file,
-                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            done = self._run([re.sub(r"mysql(\.exe)?$", r"mysqldump\1", self.mysql), login, *DUMPS, name,
+                              *tables], stdout=file, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         if done.returncode:
             raise OSError(f"mysqldump ended with {done.returncode}")
+
+    def load(self, database: str, path: Path) -> None:
+        """A dump back into its database. Each table that it has is dropped first."""
+        with self._login(database) as (login, name), path.open("rb") as file:
+            done = self._run([self.mysql, login, "--default-character-set=utf8mb4", name], stdin=file,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if done.returncode:
+            raise OSError(f"mysql ended with {done.returncode}")
 
     def _processes(self) -> list[tuple[int, str, str | None]]:
         lines = self._ask("the list of programs", "powershell", "-NoProfile", "-NonInteractive", "-Command",

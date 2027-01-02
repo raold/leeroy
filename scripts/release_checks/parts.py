@@ -49,6 +49,13 @@ class Part:
     def unclear(self, lines: list[str]) -> Refused:
         return Refused([f"{self.file}: its installer says something else than it used to: {' / '.join(lines)[:400]}"])
 
+    def listed(self, said: str, lines: list[str]) -> list[str]:
+        """What an answer has as a list of Python's own."""
+        try:
+            return [] if said == "none" else list(map(str, ast.literal_eval(said)))
+        except (ValueError, SyntaxError, TypeError) as error:
+            raise self.unclear(lines) from error
+
     def note(self) -> str | None:
         """Whose note isn't settled: the installer writes one before it asks MySQL, and until somebody has looked
         nobody knows whether its rows went in."""
@@ -64,6 +71,10 @@ class Part:
     def left(self) -> tuple[int, list[str]]:
         """How much the installer would still do, and what it says is in its way."""
         raise NotImplementedError
+
+    def changed(self) -> list[Path]:
+        """Its own files that aren't what it had put there: its way back would leave them."""
+        return []
 
     def stays(self) -> list[str]:
         """What a way back leaves, each of which has a right to stay."""
@@ -117,23 +128,23 @@ class Package(Part):
         new, shared, conflicts, problems, statements = said.groups()
         if conflicts != "CONFLICT 0":
             raise Refused([f"{self.file}: {conflicts}"])
-        return (int(new or 0) + int(shared or 0) + int(statements),
-                [] if problems == "none" else list(map(str, ast.literal_eval(problems))))
+        return int(new or 0) + int(shared or 0) + int(statements), self.listed(problems, lines)
 
-    def stays(self) -> list[str]:
+    def changed(self) -> list[Path]:
         """Its own count of the files that it keeps holds those that are missing, too, as after a copy that broke off.
         So each file is looked at here."""
+        return [Path(path) for path, (sha, owners) in self._ledger()[2].items()
+                if owners == [self.of] and Path(path).is_file() and _sha(Path(path)) != sha]
+
+    def stays(self) -> list[str]:
         said = re.search(r"(?m)^  kept: (none|\[.*\])\n  files: delete \d+, keep \d+ ",
                          "\n".join(lines := self.ask(self.of, "--rollback")))
         if said is None:
             raise self.unclear(lines)
-        kept, files = [] if said[1] == "none" else list(map(str, ast.literal_eval(said[1]))), self._ledger()[2]
-        bad = [row for row in kept if not STAYS.search(row)]
-        bad += [f"{path} was changed since and would stay" for path, (sha, owners) in files.items()
-                if owners == [self.of] and Path(path).is_file() and _sha(Path(path)) != sha]
-        if bad:
+        kept = self.listed(said[1], lines)
+        if bad := [row for row in kept if not STAYS.search(row)]:
             raise Refused([f"{self.file}: {row}" for row in bad])
-        shared = sum(len(owners) > 1 for _, owners in files.values())
+        shared = sum(len(owners) > 1 for _, owners in self._ledger()[2].values())
         return [*kept, *[f"{shared} files that another dungeon has too"] * bool(shared)]
 
 
@@ -264,7 +275,8 @@ class Parts:
                                           for why in said if why not in known.get(file, [])]):
             raise Refused(bad)
 
-    def put(self) -> None:
+    def put(self, after: Callable[[], None] = lambda: None) -> None:
+        """`after`: what follows each part that went in."""
         self.look()
         for part in self.parts:
             self._same(part)
@@ -273,13 +285,23 @@ class Parts:
             if count or bad:
                 raise Refused([f"{part.file}: it said nothing, but there is {count} left to do"
                                + "".join(f"; {why}" for why in bad)])
+            after()
             print(f"{part.file}: in")
 
     def left(self) -> int:
         """How much the installers would still do. What is in the way of one counts as well."""
         return sum(count + len(bad) for count, bad in (part.left() for part in self.parts))
 
-    def take_out(self, mysql_runs: Callable[[], bool]) -> None:
+    def still_in(self) -> list[str]:
+        """By the installers' records."""
+        return [part.file for part in self.parts if part.is_in()]
+
+    def take_out(self, mysql_runs: Callable[[], bool], torn: Callable[[Path], bool] = lambda path: False,
+                 after: Callable[[], None] = lambda: None) -> None:
+        """`torn`: whether nobody can need such a file, which isn't what was put there. `after`: what follows each part
+        that came out."""
+        for part in self.parts:  # before a note is settled: that may copy the files again, and would meet a CONFLICT
+            self._clear(part, torn)
         for part in self.parts:
             self._settle(part, mysql_runs)
         for part in reversed(self.parts):
@@ -291,7 +313,17 @@ class Parts:
                     raise Refused([*error.reasons, *[ONLINE] * ("owner is online" in str(error))]) from error
                 if part.is_in():
                     raise Refused([f"{part.file}: the way back said nothing, but it is still in"])
+                after()
             print(f"{part.file}: out")
+
+    def _clear(self, part: Part, torn: Callable[[Path], bool]) -> None:
+        changed = part.changed()
+        if bad := [path for path in changed if not torn(path)]:
+            raise Refused([f"{part.file}: {path} was changed since and would stay: if nobody needs it as it is, delete "
+                           "it, then the same command" for path in bad])
+        for path in changed:
+            path.unlink()
+            print(f"{part.file}: {path} goes: it isn't what was put there, and no server has read it")
 
     def _settle(self, part: Part, mysql_runs: Callable[[], bool]) -> None:
         if not (note := part.note()):
@@ -303,6 +335,10 @@ class Parts:
         if mysql_runs():
             raise Refused([f"the installer's note on {part.file} isn't settled, and a mysql.exe still runs that may be "
                            "putting its rows in: the same command goes on once it has ended"])
-        went = part.settle()
-        print(f"the installer's note on {part.file} is settled: "
-              + ("its rows had gone in" if went else "no new row of it is live"))
+        try:
+            went = part.settle()
+        except Refused as error:  # a package copies its files again after the note, and a full disk ends that
+            raise Refused([*error.reasons, "the note may be settled by now: once what it says is out of the way, the "
+                           "same command goes on"]) from error
+        print(f"the installer's note on {part.file} is settled: what it had asked MySQL for "
+              + ("was done" if went else "was not done"))

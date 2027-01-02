@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 from pathlib import Path
@@ -35,7 +36,7 @@ class PartsTest(unittest.TestCase):
         self.named = release_parts.named(self.folder, self.EVERY)
         self.played = {part["file"]: hashlib.sha256(self.world["sql"][Path(part["file"]).stem].encode()).hexdigest()
                        for part in self.named}
-        self.known, self.run_ = None, release_parts.run
+        self.known, self.run_, self.more = None, release_parts.run, {}
 
     @staticmethod
     def write(path, text):
@@ -51,7 +52,7 @@ class PartsTest(unittest.TestCase):
         out, why = io.StringIO(), []
         try:
             with contextlib.redirect_stdout(out):
-                self.answer = getattr(parts, what)(*args)
+                self.answer = getattr(parts, what)(*args, **self.more)
         except self.refused as refused:
             why = refused.reasons
         self.world, self.said = json.loads(file.read_text(encoding="utf-8")), out.getvalue()
@@ -143,6 +144,23 @@ class CheckTest(PartsTest):
                 script.write_text(text.replace(old, new), encoding="utf-8")
                 self.assertTrue(self.ask("look"))
 
+    def test_a_list_that_is_damaged_refuses_like_any_other_answer(self):
+        """Python's own error for it is none that a release takes anything back for."""
+        self.ask("put")
+        for what, old in (("left", "problems: none"), ("take_out", "  kept: none")):
+            for new in ("[creature 7]", "['a', (]", "[creature]"):
+                with self.subTest(what=what, new=new):
+                    self.run_ = lambda argv, old=old, new=new, **how: self.says(
+                        release_parts.run(argv, **how), old, old.replace("none", new))
+                    try:
+                        why = self.ask(what)
+                    except SyntaxError as error:
+                        self.fail(f"it gets through as {error!r}")
+                    self.assertRegex(why, "its installer says something else than it used to")
+
+    def says(self, said, old, new):
+        return subprocess.CompletedProcess(said.args, said.returncode, said.stdout.replace(old, new), said.stderr)
+
 
 class PutTest(PartsTest):
     def test_each_installer_is_a_program_of_its_own(self):
@@ -215,7 +233,21 @@ class TakeOutTest(PartsTest):
                     self.ask("put")
                     self.assertEqual(self.ask("take_out"), "")
                     self.nothing_in()
-                    self.assertRegex(self.said, "the installer's note on .* is settled")
+                    was = "was done" if how == "applied" or name in (MAP, CREATURES) else "was not done"
+                    self.assertRegex(self.said, f"the installer's note on .* is settled: what it had .* {was}\n")
+
+    def test_one_that_was_cut_off_in_its_way_back_goes_on_from_there(self):
+        """The same installers settle that note, and by then the rows may be out or still in."""
+        for name in ("scale", "exit", CREATURES):
+            for how in ("waiting", "applied"):
+                with self.subTest(name=name, how=how):
+                    self.setUp()
+                    self.ask("put")
+                    self.world.update({"cut": name, "cut as": how} if name != CREATURES else {"cut back": name})
+                    self.assertTrue(self.ask("take_out"))
+                    self.assertEqual(self.ask("take_out"), "")
+                    self.nothing_in()
+                    self.assertNotIn("its rows had gone in", self.said)  # they had gone out, if anything
 
     def test_no_note_is_settled_while_mysql_may_still_put_its_rows_in(self):
         for name in ("scale", "exit", CREATURES):
@@ -317,9 +349,39 @@ class MapFilesTest(PartsTest):
         self.write(self.live / "maps/7250101.map", "another ground")
         (self.live / "maps/7250102.map").unlink()  # nobody has to keep that one
         why = self.ask("take_out")
-        self.assertRegex(why, f"{MAP}.sql: .*7250101.map was changed since and would stay")
+        self.assertRegex(why, f"{MAP}.sql: .*7250101.map was changed since and would stay: if nobody needs it as it "
+                              "is, delete it, then the same command")
         self.assertNotIn("7250102", why)
-        self.assertEqual(self.world["in"], [MAP])  # the creatures are out already, and the same command goes on
+        self.assertEqual((self.world["in"], self.went()), ([MAP, CREATURES], []))  # before anything goes out
+        (self.live / "maps/7250101.map").unlink()
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in()
+
+    def test_one_that_nobody_has_read_yet_goes_by_itself(self):
+        """Before a note is settled, too: that may be done by another install, which would meet it as a CONFLICT."""
+        self.assertIn("torn", inspect.signature(self.made.Parts.take_out).parameters, "nobody tells it which those are")
+        for name, goes in (("maps/7250101.map", True), ("maps/7250102.map", False)):
+            with self.subTest(name=name):
+                self.setUp()
+                self.ask("put")
+                self.write(self.live / name, "half a ground")
+                self.world.update(pending=dict(slug=MAP, ts="then"), live=True)
+                self.more = dict(torn=lambda path: path == self.live / "maps/7250101.map")
+                why = self.ask("take_out")
+                self.assertEqual(why == "", goes, why)
+                self.assertEqual(f"{name} goes: " in self.said.replace("\\", "/"), goes)
+                if goes:
+                    self.nothing_in()
+
+    def test_a_note_whose_files_can_t_be_copied_is_settled_all_the_same(self):
+        """The installer copies them again, and only then deletes them: on a full disk that fails after the note."""
+        self.world["cut"] = MAP
+        self.ask("put")
+        self.world["halfway"] = "7250102.map"
+        self.assertRegex(self.ask("take_out"), "(?s)No space left.*the note may be settled by now.*the same command")
+        self.assertEqual((self.world["pending"], self.world["in"]), (None, [MAP]))
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in("maps/7250102.map.cata-tmp")
 
     def test_one_that_another_dungeon_has_too_stays(self):
         path = self.another_s()

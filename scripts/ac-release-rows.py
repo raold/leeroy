@@ -5,6 +5,7 @@
 command works without what it writes. `check` does what changes nothing and tells how the gate is. `go` does the whole
 release and takes itself back if a step fails before the new server runs, or if that server dies. `back` takes a
 release back from the notes in its folder, the newest release first, and `after` looks at the running server once more.
+`tables` is for a `back` that asks for it, after a power cut.
 
 The steps are those of ac-release-judged.py without its build, so the owner's edits, the checkout and worldserver.exe
 stay as they are. It is started from a checkout of main, never from the live one. The client's patches are in place
@@ -15,6 +16,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,7 +41,14 @@ config, native = judged.config, judged.native
 
 BUSY = (*gate.COMPILERS, "msbuild.exe", "link.exe", "worldserver.exe", "wow.exe")
 WORLD = f"{proof.WORLD}.sql"
+TABLES, RECORDS = "tables-before.sql", "records-now"  # both in the release's folder
 DOWN = ("client", "machine", "locks")  # the gate's signs that count while no server runs: nobody plays then
+
+
+def flushed(path: Path) -> None:
+    """On the disk, and not only on its way there: a power cut must not lose what is read after it."""
+    with path.open("rb+") as file:
+        os.fsync(file.fileno())
 
 
 class Release(judged.Release):
@@ -56,7 +65,8 @@ class Release(judged.Release):
         return Parts(self.machine.rows["parts"], sql, self.out / "rows", self.installers)
 
     def command(self, name: str, out: Path) -> str:
-        return judged._line(sys.executable, SCRIPTS / "ac-release-rows.py", name, *["--go"] * (name in ("go", "back")),
+        return judged._line(sys.executable, SCRIPTS / "ac-release-rows.py", name,
+                            *["--go"] * ("go" in COMMANDS[name][1]),
                             "--settings", Path(self.args.settings).absolute(), "--out", Path(out).absolute())
 
     # before anything changes
@@ -141,25 +151,68 @@ class Release(judged.Release):
         if down := [name for name, pid in self.machine.servers().items() if not pid]:
             raise Refused([f"{', '.join(down)} didn't start"])
 
-    def _keep_records(self) -> None:
-        """The installers' records from before. They alone say what may come out again, and each part writes them."""
-        for name in proof.read(self._proven())["records"]:
-            (to := self.out / "records" / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.root / name, to)
-        print(f"  the installers' records from before are in {self.out / 'records'}")
+    def _keep_records(self, folder: str = RECORDS) -> None:
+        """The installers' records. They alone say what may come out again, each part writes them, and no installer
+        flushes them. So the newest copy is the one to go back to."""
+        its = {path for part in self.machine.rows["parts"] for path in Path(part["installer"]).parent.glob("*.json")}
+        for path in sorted(its | {self.root / name for name in proof.read(self._proven())["records"]}):
+            (to := self.out / folder / path.relative_to(self.root)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, pending := to.with_name(f"{to.name}.tmp"))
+            flushed(pending)
+            os.replace(pending, to)
+
+    def _keep_tables(self) -> None:
+        """The tables that this release changes, right before its first part. The servers are down, so nothing but the
+        parts changes them from here on. The release's dump is older: a server still ran then, and may have written."""
+        self.machine.dump("WorldDatabaseInfo", path := self.out / TABLES, mine := sorted(
+            proof.read(self._proven())["touched"]))
+        flushed(path)
+        found = tables.read(path)
+        self.notes.keep("tables before", {name: found[name] for name in mine})
 
     def rows(self) -> None:
+        self._keep_records("records")
         self._keep_records()
+        print(f"  the installers' records from before are in {self.out / 'records'}")
         self.notes.keep("way back", self.command("back", self.out))
+        self._keep_tables()
         self.notes.keep("rows at", self.machine.now())  # by this a later release is known
-        super().rows()
+        self._rows().put(self._keep_records)
+
+    def _torn(self, path: Path) -> bool:
+        """After a power cut a map file may hold anything. Nobody needs it if it is new and no server has read it."""
+        return (not self.notes.holds("since") and path.is_relative_to(self.live)
+                and path.relative_to(self.live).as_posix() not in self.notes.kept("maps before"))
+
+    def _records_read(self) -> None:
+        """One that is missing says that nothing is in. Whether that is so, the tables show."""
+        bad = []
+        for copy in sorted((now := self.out / RECORDS).rglob("*.json")):
+            its = self.root / copy.relative_to(now)
+            try:
+                json.loads(its.read_text(encoding="utf-8")) if its.is_file() else None
+            except ValueError:
+                bad.append(f"{its} can't be read whole, and {copy} is its copy from after the last part that went in "
+                           "or out: put that one in its place, then the same command")
+        if bad:
+            raise Refused(bad)
+
+    def _other_tables(self) -> list[str]:
+        """Those of this release's tables that aren't as they were right before its first part."""
+        before = self.notes.kept("tables before")
+        self.machine.dump("WorldDatabaseInfo", now := self.out / "tables-now.sql", sorted(before))
+        found = tables.read(now)
+        now.unlink()
+        return [name for name, sha in before.items() if found.get(name) != sha]
 
     def rows_back(self) -> None:
-        """A difference in the world is told: whoever played, and the server itself, may have written there. One in
-        the map files of before isn't: the server would run on it."""
+        """A difference in the world is told: whoever played, and the server itself, may have written there. Where no
+        server has run on this release, one in its tables isn't. Nor is one in the map files of before: the server
+        would run on it."""
         if any(self.machine.servers().values()):  # somebody started them between two ways back
             self._stopped()
-        super().rows_back()
+        self._records_read()
+        self._rows().take_out(self.machine.mysql_runs, self._torn, self._keep_records)
         for path in maps.broken_off(self.live, self.staged):
             try:
                 path.unlink()
@@ -168,13 +221,49 @@ class Release(judged.Release):
                 print(f"  {path} stays ({type(error).__name__}): a copy that broke off left it, and nothing uses it")
         was, now = self.notes.kept("maps before"), maps.there(self.live, self.staged, self.map_id)
         if bad := [name for name, sha in was.items() if now.get(name) != sha]:
-            raise Refused([f"{name} isn't there as it was before" for name in bad])
+            raise Refused([f"{name} isn't there as it was before" + self._where(name, was[name]) for name in bad])
         if more := sorted(now.keys() - was.keys()):
             print(f"  map files that stay, and nothing uses them: {', '.join(more)}")
+        if self.notes.holds("tables before") and not self.notes.holds("since") and (other := self._other_tables()):
+            raise Refused([f"{', '.join(other)}: not as before the first part, and no server has run since then. So an "
+                           "installer's record is older than its rows, and it takes them out no more. This puts these "
+                           f"tables back as they were: {self.command('tables', self.out)}"])
         try:
             self._tell_the_world()
         except FAILURES as error:
             print(f"  whether live's world is as in the dump can't be said ({type(error).__name__})")
+
+    def _where(self, name: str, sha: str) -> str:
+        """Where that map file still is: the realm that played has each one that live had."""
+        played = Path(self.machine.rows["played"]) / name
+        if not played.is_file() or hashlib.sha256(played.read_bytes()).hexdigest() != sha:
+            return ""
+        return f": {played} is that file. Copy it there, then the same command"
+
+    def tables_back(self) -> None:
+        """For rows that no installer knows any more. Where one still does, its own way back comes first: the exit's
+        refuses once the rows aren't those of its record."""
+        if self.notes.holds("since"):
+            raise Refused(["a server has run on this release, so these tables may hold what it wrote"])
+        before, path = self.notes.kept("tables before"), self.out / TABLES
+        if left := self._rows().still_in():
+            raise Refused([f"{', '.join(left)}: still in by the installers' records, so `back` takes them out"])
+        if self.machine.mysql_runs():
+            raise Refused(["a mysql.exe still runs that may be writing into them: the same command, once it has ended"])
+        try:
+            whole = (found := tables.read(path)) and all(found.get(name) == sha for name, sha in before.items())
+        except FAILURES:
+            whole = False
+        if not whole:
+            raise Refused([f"{path} isn't what it was, and nothing was changed: "
+                           f"{Path(self.notes.kept('dumps')) / WORLD} has these tables as well, from before the stop"])
+        if any(self.machine.servers().values()):
+            self._stopped()
+        self.machine.load("WorldDatabaseInfo", path)
+        if other := self._other_tables():
+            raise Refused([f"{', '.join(other)}: still not as before the first part"])
+        print(f"{', '.join(before)}: as before the first part. Now the way back goes on: "
+              + self.command("back", self.out))
 
     def _tell_the_world(self) -> None:
         self.machine.dump("WorldDatabaseInfo", now := self.out / "world-after.sql")
@@ -261,18 +350,21 @@ class Release(judged.Release):
 
 def _run(command: str, release: Release) -> None:
     steps = release.steps()
-    if command in ("after", "back"):
+    if command in ("after", "back", "tables"):
         release.its_own()
     if command == "after":
         return release.look()
-    if command == "back":
+    if command in ("back", "tables"):
         release.alone()
         release.newest()
-        release.config_fits()
+        if command == "back":
+            release.config_fits()
         now = release.machine.servers()
         if found := (gate.look(release.machine, mind_down=not now["mind"]) if any(now.values()) else
                      gate.look(release.machine, mind_down=True, only=DOWN)):
             raise Refused([f"gate: {why}" for why in found])
+        if command == "tables":
+            return release.tables_back()
         back(steps, release.notes)
         return release.what_stays()
     if command == "check":
@@ -306,11 +398,14 @@ ABOUT = dict(
                 "so give it a name that ends in -keep, which that script never deletes"))
 COMMANDS = dict(
     prove=("try everything and its way back on a copy of live's world; the client's patches have to be in place",
-           ("dump",)),
+           ("go", "dump")),
     check=("read, rehearse, tell how the gate is; changes nothing on live",
            ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
-    go=("the release", ("run", "sha", "approvals", "build", "dungeon", "live", "proof")),
-    back=("take a release back", ()), after=("look at the running server once more", ()))
+    go=("the release", ("go", "run", "sha", "approvals", "build", "dungeon", "live", "proof")),
+    back=("take a release back", ("go",)),
+    tables=("put the tables that the release changed back as they were right before its first part. Only for a `back` "
+            "that asks for it: then no installer's record knows their rows any more", ("go",)),
+    after=("look at the running server once more", ()))
 
 
 def main(argv: list[str], wait=time.sleep) -> int:
@@ -319,10 +414,11 @@ def main(argv: list[str], wait=time.sleep) -> int:
     for name, (about, asks) in COMMANDS.items():
         command = commands.add_parser(name, help=about, description=about)
         for argument in ("settings", "out", *asks):
+            if argument == "go":
+                command.add_argument("--go", action="store_true", required=True, help="nothing starts without it")
+                continue
             kind, what = ABOUT[argument]
             command.add_argument(f"--{argument}", required=True, type=kind, help=what)
-        if name in ("prove", "go", "back"):
-            command.add_argument("--go", action="store_true", required=True, help="nothing starts without it")
     args, bad = parser.parse_args(argv), []
     try:
         machine = machines.read(args.settings, parts=True)

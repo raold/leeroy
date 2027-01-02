@@ -1,6 +1,7 @@
 """Made-up installers that say what the three real ones say, word for word where the release reads it, and keep their
 world in world.json beside them. As the real ones they write a note before they ask MySQL, note a map file as theirs
-before they copy it, and leave a table that they have emptied, and a key that holds nothing, in their records."""
+before they copy it, and leave a table that they have emptied, and a key that holds nothing, in their records. They
+flush nothing either, so after a power cut a test may set their record and their files as it likes."""
 from __future__ import annotations
 
 import contextlib
@@ -52,7 +53,8 @@ write(slug)
 if back:
     if note:
         leave(1, f"refusing: unsettled pending note: {way_on}")
-    users = [user for user, needs in world["needs"].items() if slug in needs and user in world["in"]]
+    known = world["rows"].get("creature", {})
+    users = [user for user, needs in world["needs"].items() if slug in needs and user in known]
     mine = {path: of for path, of in world["files"].items() if slug in of["owners"]}
     goes = [path for path, of in mine.items()
             if of["owners"] == [slug] and Path(path).exists() and sha(path) == of["sha256"]]
@@ -69,6 +71,9 @@ if back:
         if not world["stuck"]:
             if slug in world["in"]:
                 world["in"].remove(slug)
+            if world["cut back"] == slug and not goes:
+                world["cut back"] = ""
+                leave(1, "KeyboardInterrupt")
             for n, path in enumerate(goes):
                 if world["cut back"] == slug and n == len(goes) // 2:  # its record still names all that it had
                     world["cut back"] = ""
@@ -149,7 +154,7 @@ if "--clear-pending" in args:
     print("revise note: " + ("a cut-short revise to 0.22 is unsettled" if note == "waiting" else
                              "a cut-short revise read back applied" if note else "none"))
     if go and note:
-        world["scale"], world["scale note"] = None if note == "waiting" else "0.22", None
+        world["scale"], world["scale note"] = world["scale" if note == "waiting" else "scale asked"], None
     print("nothing to clear" if note != "waiting" else "dropped the cut-short revise's record; none of it was live")
     leave()
 write("spells")
@@ -177,7 +182,7 @@ free()
 if world["fails"] == "scale":
     leave(1, "mysql.exe failed: a deadlock")
 if world["cut"] == "scale":
-    world["scale note"], world["cut"] = world["cut as"], ""
+    world["scale note"], world["cut"], world["scale asked"] = world["cut as"], "", None if back else scale
     leave(1)
 world["scale"], world["scale note"] = None if back else scale, None
 leave()
@@ -187,7 +192,7 @@ if "--clear-pending" in args:
     print("nothing to clear" if not note else "a cut-short --revise-exit is unsettled" if note == "waiting" else
           "a cut-short --revise-exit read back: applied")
     if go and note:
-        world["exit"], world["exit note"] = note != "waiting", None
+        world["exit"], world["exit note"] = world["exit" if note == "waiting" else "exit asked"], None
     leave()
 write("exit")
 if "--revise-exit" not in args:
@@ -220,7 +225,7 @@ free()
 if world["fails"] == "exit":
     leave(1, "mysql.exe failed: a deadlock")
 if world["cut"] == "exit":
-    world["exit note"], world["cut"] = world["cut as"], ""
+    world["exit note"], world["cut"], world["exit asked"] = world["cut as"], "", not back
     leave(1)
 world["exit"] = not back
 leave()
@@ -256,7 +261,8 @@ def install(folder, staged="data", live=None) -> dict:
     world = dict(history=[], sql=dict(SQL), pending=None, conflicts=0, problems={}, kept=[], online=False, fails="",
                  cut="", live=False, lazy=False, mute=False, rows={}, files={}, stuck=False, halfway="",
                  needs={CREATURES: [MAP]}, map=MAP, scale=None, exit=False, drift="",
-                 **{"in": [], "exit note": None, "cut as": "waiting", "cut back": ""})
+                 **{"in": [], "exit note": None, "cut as": "waiting", "cut back": "", "scale asked": None,
+                    "exit asked": None})
     (folder / "world.json").write_text(json.dumps(world), encoding="utf-8")
     return world
 

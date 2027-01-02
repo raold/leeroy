@@ -230,7 +230,8 @@ def _looked(root: Path, out: Path) -> list[tuple[Path, bytes, list[bytes]]]:
     places = [root / CONFIGS / file["name"] for file in files]
     now = [place.read_bytes() if place.is_file() else None for place in places]
     bad += [f"{file['name']} was edited since: it has to be as planned or as before, {file['copies'][1]} or "
-            f"{file['copies'][0]} in {out / 'config'}"
+            f"{file['copies'][0]} in {out / 'config'}. Keep your own version first: a later release may have "
+            "changed it"
             for file, raw, both in zip(files, now, states) if raw not in both]
     if bad:
         raise Refused(bad)
@@ -238,6 +239,7 @@ def _looked(root: Path, out: Path) -> list[tuple[Path, bytes, list[bytes]]]:
 
 
 def _state(out: Path) -> str:
+    """Nothing in the folder of an older release, which may have been written all the same."""
     return path.read_text(encoding="utf-8") if (path := out / "config" / STATE).is_file() else ""
 
 

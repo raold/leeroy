@@ -204,6 +204,15 @@ class ConfigTest(Judged):
         self.put(self.clear, "newer\n")
         self.refused("edited since", "undo")  # now it was written
 
+    def test_a_folder_that_says_nothing_of_it_may_have_been_written(self):
+        """Those of older releases are so, Blackrock's among them."""
+        before = self.bytes()
+        self.run_config("plan")
+        self.run_config("write")
+        (self.out / "config" / "state").unlink()
+        self.run_config("undo")
+        self.assertEqual(self.bytes(), before)
+
     def test_whether_one_was_edited_is_asked_without_writing(self):
         self.assertTrue(hasattr(self.config, "ready"), "nobody asks it before the servers stop")
         self.run_config("plan")
