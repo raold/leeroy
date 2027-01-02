@@ -3,8 +3,10 @@
 both ran in and what the PM signed (`report`), and patch numbers below an installed one (`numbers`). The checks are in
 release_checks/.
 
-Blackrock Caverns can also go live by a simpler rule, if the PM signs it: then `report` gets the stimuli's report, and
-release_checks/simple.py asks for three cleared full runs in the place of the sets' verdict and the readings.
+A dungeon can also go live by a simpler rule, if the PM signs it: then `report` gets the stimuli's report, and
+release_checks/simple.py asks for three cleared full runs in the place of the sets' verdict and the readings. For any
+dungeon but Blackrock Caverns it then also asks for the installers' files of today (`--sql-out`) and which release put
+the build onto live (`--live`), if this one doesn't build it.
 
 It only reads, and names every reason. A yes prints everything it rests on."""
 from __future__ import annotations
@@ -16,7 +18,8 @@ from typing import NamedTuple
 
 sys.dont_write_bytecode = True  # it is started in the live checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_checks import approvals, beside, judge, numbers, restart, sets, simple, strand, worlds  # noqa: E402
+from release_checks import (approvals, beside, dungeons, judge, live as lives, numbers, restart, sets,  # noqa: E402
+                            simple, strand, worlds)
 from release_checks.approvals import Refused  # noqa: E402
 
 
@@ -43,24 +46,29 @@ def _strand(files: approvals.Files, repo: Path, runs: list[Path], report: dict, 
         repo, commit, strand.FINISHED, *asked) if commit else dict(error="nobody knows the judge"), without)
 
 
-def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str) -> Yes:
+def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str, sql_out=None, live=None) -> Yes:
     """What the release of `dungeon` as `build` rests on. Refused, with every reason, if the sets' report in `run`, the
     one with this hash, is no whole pass, if Strand's runs in `runs` are none, or if a line lacks in `signed`. Where
     that is the stimuli's report, the simpler rule is asked in the place of the sets and the readings, and it takes a
-    line of its own (`simple`)."""
+    line of its own (`simple`). `sql_out` and `live`: as in `lives`, for that rule alone. Where live runs the build
+    already no native code goes in with the rows, so nobody asks for Strand's test."""
     files, run, signed = approvals.Files(), Path(run).resolve(), Path(signed)
     if (found := files.sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
     report = files.record(run / "report.json")
-    without = bool(approvals.said(files, signed, "without", "strand"))
+    without, runs_it = bool(approvals.said(files, signed, "without", "strand")), False
     if str(report.get("kind")).endswith("-stim"):
         words = approvals.said(files, signed, "simple")
         mine, sql = simple.check(files, Path(repo), run, report, build, dungeon, signed, words)
         parts, report = [mine], simple.named(report)
+        if dungeon != dungeons.FIRST or sql_out or live:
+            parts += [lives.rows(files, sql_out and Path(sql_out), sql), lives.runs(files, Path(repo), live, build)]
+            runs_it = dungeon != dungeons.FIRST and live not in (None, lives.BUILDS)
     else:
         parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
             files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
-    parts.insert(1, _strand(files, Path(repo), [run.parent, Path(runs)], report, build, without))
+    if not runs_it:
+        parts.insert(1, _strand(files, Path(repo), [run.parent, Path(runs)], report, build, without))
     needs = approvals.findings()
     for part in parts:
         needs |= part.needs
@@ -75,7 +83,8 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str)
 
 
 def _report(args: argparse.Namespace) -> None:
-    yes = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon)
+    yes = check_report(args.repo, args.run, args.sha, args.strand, args.approvals, args.build, args.dungeon,
+                       args.sql_out, args.live)
     print("\n".join(yes.rests))
     for line, why in yes.used.items():
         print(f"  used: {line}\n    for: {why}")
@@ -92,20 +101,25 @@ COMMANDS = {
         repo="the repository that holds main", run="the sets' folder, or the stimuli's by the simpler rule",
         sha="its report's sha256",
         strand="the folder of Strand's runs", build="the judged build's commit",
-        dungeon="its key, brc for Blackrock Caverns", approvals="the PM's signed lines")),
+        dungeon="its key, brc for Blackrock Caverns", approvals="the PM's signed lines"), dict(
+        sql_out="by the simpler rule: the folder with what the rows' installers write with their own --sql-out today",
+        live="by the simpler rule: the folder of the release that put this build onto live, or "
+             f"{lives.BUILDS} if this release builds it")),
     "numbers": (_numbers, "the planned patches", dict(
         repo="the repository that holds main", journal="the plan of ac-release-patches.py",
-        build="the judged build's commit", live="live's commit before the import"))}
+        build="the judged build's commit", live="live's commit before the import"), {})}
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, (does, about, wanted) in COMMANDS.items():
+    for name, (does, about, wanted, more) in COMMANDS.items():
         command = commands.add_parser(name, help=about)
         command.set_defaults(does=does)
         for argument, what in wanted.items():
             command.add_argument(f"--{argument}", required=True, help=what)
+        for argument, what in more.items():
+            command.add_argument(f"--{argument.replace('_', '-')}", help=what)
     args = parser.parse_args(argv)
     try:
         args.does(args)

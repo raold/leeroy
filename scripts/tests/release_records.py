@@ -134,6 +134,13 @@ class Realm:
         path.write_text("\n".join([*[UP] * up, "a line of the world's own", end, ""]), encoding="utf-8")
         return dated(path, at + timedelta(minutes=minutes))
 
+    def dump(self, at, name="020e207d73eb_worldserver.exe_[20-12_18-50-0].dmp"):
+        """What the core leaves of a crash at this hour, in the folder that it makes at the first one."""
+        folder = self.logs.parent / "bin" / "Crashes"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(b"MDMP")
+        return dated(folder / name, DAY + timedelta(hours=at))
+
     def strand(self, hour, run, *, source=None, spoil=None, played=None, worlds=None, kept=None, seen=None,
                killed=False, **more):
         """A run of Strand's test that began at this hour. `spoil`: what a case failed on, by its name, "behavior" or

@@ -10,7 +10,7 @@ export python="${AC_RELEASE_TEST_PYTHON:-python3}" tests="$scripts/tests"
 jobs=${AC_RELEASE_TEST_JOBS:-${CI:+$(nproc)}}
 files=(
   test_release_sets.py test_ac_release.py test_release_approvals.py test_release_shown.py
-  test_release_simple.py
+  test_release_simple.py test_release_dungeons.py
   test_release_strand.py test_release_strand_traces.py test_release_courses.py test_release_beside.py
   test_release_gate.py test_release_machine.py test_release_steps.py test_release_rows.py
   test_release_running.py test_release_boot.py test_ac_release_native.py test_ac_release_import.py
