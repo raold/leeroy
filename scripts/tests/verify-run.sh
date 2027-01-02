@@ -504,12 +504,13 @@ entry 2 "Listen no more"
 run --only patches listeners; expect 0
 has "ok   listeners: 0 scripts listen to sent packets"
 printf 'two\n' >> "$dc/src/Notes.txt"
+mkdir -p "$live/azerothcore-wotlk/modules/mod-zip/src"
+listener PlayerbotsServerScript > "$live/azerothcore-wotlk/modules/mod-zip/src/Zip.cpp"
 run --only patches listeners; expect 1
 has 'FAIL patches: release rehearsal refused: mod-dungeon-clear: dirty_repository'
-has 'not every module could be read'
-lacks 'ok   listeners'
+has 'skip listeners: not every module could be read; of the others, 1 scripts'
 leftovers
-rm -rf -- "$dc"
+rm -rf -- "$dc" "$live/azerothcore-wotlk/modules/mod-zip"
 unset VERIFY_UPSTREAM_OLLAMA_CHAT
 leftovers
 g "$leeroy" checkout --quiet main
