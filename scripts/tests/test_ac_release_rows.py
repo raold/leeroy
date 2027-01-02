@@ -289,6 +289,13 @@ class BackTest(RowsCase):
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
         self.assertTrue(all(self.machine.servers().values()))
 
+    def test_a_mind_that_isn_t_up_is_left_to_the_pm(self):
+        servers = self.machine.servers
+        self.machine.servers = lambda: {**servers(), **(
+            {"mind": None} if self.release.notes.steps().get("start") == "done" else {})}
+        self.run_(refuses="(?s)server: mind didn't start.*nothing was taken back by itself")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+
     def test_back_takes_everything_out_and_says_what_stays(self):
         self.run_()
         self.machine.left_inside = [["17"], ["23"]]
@@ -372,6 +379,8 @@ class LaterTest(RowsCase):
         self.run_("back", refuses="(?s)release-later.*stands.*first take that release back: .*ac-release-rows.py back "
                                   "--go --settings its-own.json .*release-later")
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        notes.put("rows", "begun")  # some of its parts may be in
+        self.run_("back", refuses="release-later came later and stands")
         notes.put("rows", "undone")
         self.run_("back")
         self.untouched(restarted=True)
