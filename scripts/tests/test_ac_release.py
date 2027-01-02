@@ -306,7 +306,12 @@ class ReleaseTests(Installation):
 
     def test_only_the_release_that_the_edits_were_merged_onto(self):
         folder = self.root / "mind-data/edits"
-        both = self.git("rev-parse", f"{self.single}^{{tree}}")
+        clone = self.root.parent / "rehearsal"
+        self.git("clone", "-q", str(self.root), str(clone))
+        self.git_at(clone, "checkout", "-q", "--detach", self.base)
+        for commit in (["-m", "1", self.merge], [self.single]):
+            self.git_at(clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "cherry-pick", *commit)
+        both = self.git_at(clone, "rev-parse", "HEAD^{tree}")
         for record, commits, words in (
                 (dict(head=self.base, onto=dict(tree=both)), [self.merge, self.single], None),
                 (dict(head=self.base), [self.merge], None),
