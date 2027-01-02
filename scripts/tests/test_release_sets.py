@@ -1908,7 +1908,9 @@ class DamagedTest(JudgedCase):
         kept = code.read_text(encoding="utf-8")
         try:
             more = "\n\nof = judge\n\n\ndef judge(layout, table, out, *rest):\n" \
-                   "    (out / 'readings.json').read_text()\n    return of(layout, table, out, *rest)\n"
+                   "    for name in ('readings.json', 'live-report.json'):\n" \
+                   "        [path.read_text() for path in out.glob(name)]\n" \
+                   "    return of(layout, table, out, *rest)\n"
             other = self.commit(kept + more, "dojo/leeroy_dojo/realm/sets.py", title="a judge that reads more")
             git(self.repo, "update-ref", "refs/remotes/origin/main", other)
             self.source["judge"] = self.report["judged_by"] = other
@@ -1918,8 +1920,10 @@ class DamagedTest(JudgedCase):
                 path = self.runs / folder / "report.json"
                 said = json.loads(path.read_text(encoding="utf-8"))
                 path.write_text(json.dumps(dict(said, source=self.source)), encoding="utf-8")
-            (self.runs / SETS / "readings.json").write_text("{}", encoding="utf-8")
-            self.refused(f"judge: its own code also read {SETS}/readings.json, and nothing here looked at it")
+            for name in ("readings.json", "live-report.json"):  # the look at every run opens the second one, later
+                (path := self.runs / SETS / name).write_text("{}", encoding="utf-8")
+                self.refused(f"judge: its own code also read {SETS}/{name}, and nothing here looked at it")
+                path.unlink()
         finally:
             git(self.repo, "update-ref", "refs/remotes/origin/main", self.merged)
             code.write_text(kept, encoding="utf-8")

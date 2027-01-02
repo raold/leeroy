@@ -1058,15 +1058,13 @@ class EvidenceTest(SimpleCase):
         (self.runs / "runs by hand" / "state.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
         self.goes_on()
 
-    def test_another_build_s_restart_test_is_known_by_its_server(self):
-        """As by the rule for passed sets, which has the cases."""
+    def test_a_restart_test_counts_as_this_build_s_whatever_server_it_names(self):
+        """This rule has always asked for it. Only the look that is new to the rule for passed sets lets one go."""
         crashed = f"{records.TESTED}: the server crashed, and no signed line lifts that"
         self.server_named(records.TESTED, ">> ABORTED")
-        self.refused(f"{crashed}: .*; its report names the server 99999999 and no build, so it counts as this one's")
+        self.assertNotIn("its report names", self.refused(crashed))
         self.another(records.BEFORE, worldserver_sha256="9" * 64)
-        self.goes_on()
-        self.server_named(records.TESTED, ">> ABORTED", build="8" * 64)
-        self.refused(crashed)
+        self.assertNotIn("let go", self.refused(crashed))
 
     def test_what_lies_between_two_builds_is_named(self):
         lost = "20261219_120000-brc-something"
@@ -1216,6 +1214,16 @@ class StimulusTest(SimpleCase):
         del report["instances"]
         path.write_text(json.dumps(report), encoding="utf-8")
         self.assertIn(f"passed: G8, G9, C8, by the judge {judge}", self.goes_on())
+
+    def test_a_report_that_only_the_judge_s_own_code_reads_refuses(self):
+        """Whoever looks for the build's runs must not open it before: then it reads as one that was looked at here."""
+        start = "    for run in reversed(_stim_runs(layout, table, source)):\n"
+        more = ("        for path in Path(layout.data).glob(f\"runs/{run['folder']}/live-report.json\"):\n"
+                "            path.read_bytes()\n")
+        self.other_judge(("sets.py", start, f"{start}{more}"))
+        self.goes_on()
+        (self.runs / STIM / "live-report.json").write_text("{}", encoding="utf-8")
+        self.refused(f"judge: its own code also read {STIM}/live-report.json, and nothing here looked at it")
 
     def test_what_the_judge_s_own_code_can_t_say_refuses(self):
         """Nobody else asks for a failing line in the build's other stimuli, so no answer must not read as none."""
