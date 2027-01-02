@@ -491,14 +491,16 @@ listener OldDungeonScript > "$dc/src/Old.cpp"
 printf 'one\n' > "$dc/src/Notes.txt"
 commit "$dc" upstream
 g "$leeroy" checkout --quiet -b listeners-gone listeners
+mkdir -p "$leeroy/patches/mod-dungeon-clear"
+dcw="$scratch/dungeon-clear-work"
+git clone --quiet "$dc" "$dcw"
+entry() { commit "$dcw" "$2"; g "$dcw" format-patch --quiet -1 --start-number "$1" -o "$leeroy/patches/mod-dungeon-clear" HEAD; commit "$leeroy" "$2"; }
+printf 'zero\none\n' > "$dcw/src/Notes.txt"
+entry 1 "An entry that leaves the listener"
 run --only patches listeners; expect 1
 has "mod-dungeon-clear/src/Old.cpp:1: OldDungeonScript listens to sent packets"
-git clone --quiet "$dc" "$scratch/dungeon-clear-work"
-g "$scratch/dungeon-clear-work" rm --quiet src/Old.cpp
-commit "$scratch/dungeon-clear-work" "Listen no more"
-mkdir -p "$leeroy/patches/mod-dungeon-clear"
-g "$scratch/dungeon-clear-work" format-patch --quiet -1 -o "$leeroy/patches/mod-dungeon-clear" HEAD
-commit "$leeroy" "a series entry without the listener"
+rm -- "$dcw/src/Old.cpp"
+entry 2 "Listen no more"
 run --only patches listeners; expect 0
 has "ok   listeners: 0 scripts listen to sent packets"
 printf 'two\n' >> "$dc/src/Notes.txt"

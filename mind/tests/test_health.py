@@ -146,7 +146,7 @@ class Rig:
                                str(self.bin / "authserver.exe")),
                         Server("worldserver.exe", 301, WORLD_START,
                                str(self.bin / "worldserver.exe"))]
-        built(self, NOW - 30 * 86400)
+        built(self.root, NOW - 30 * 86400)
         self.conns = [Conn("127.0.0.1", CONTROL_PORT, "0.0.0.0", 0, LISTEN, MIND_PID),
                       Conn("127.0.0.1", 7879, "0.0.0.0", 0, LISTEN, VOICE_PID),
                       Conn("127.0.0.1", 7880, "0.0.0.0", 0, LISTEN, VOICE_PID),
@@ -1127,6 +1127,7 @@ def test_new_checks_on_an_empty_old_schema(tmp_path):
     path = tmp_path / "old.db"
     with closing(sqlite3.connect(path)):
         pass
+    built(tmp_path, NOW)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
         for fn, args in [(health._offline_raid, (NOW,)), (health._guild_raids, (NOW,)),
                          (health._realm_scripts, (tmp_path,)),
@@ -1141,8 +1142,9 @@ def test_new_checks_on_an_empty_old_schema(tmp_path):
 UNSUPPORTED = "calendar_scripts_unsupported"
 
 
-def built(rig, at):
-    server = rig.bin / "worldserver.exe"
+def built(root, at):
+    server = health.bin_dir(root) / "worldserver.exe"
+    server.parent.mkdir(parents=True, exist_ok=True)
     server.write_bytes(b"")
     os.utime(server, (at, at))
 
@@ -1191,7 +1193,7 @@ def test_realm_commands_accepted_again_are_ok(rig):
 def test_realm_commands_an_older_worldserver_refused_say_nothing_of_this_one(rig):
     # A repaired server has nothing to post for up to a week: its build clears the old refusals.
     direct(rig, "calendar_post", NOW - 2 * 86400, UNSUPPORTED)
-    built(rig, NOW - 86400)
+    built(rig.root, NOW - 86400)
     assert readonly_check(rig, health._realm_scripts, rig.root).status == OK
     direct(rig, "calendar_post", NOW - 3600, UNSUPPORTED)
     result = readonly_check(rig, health._realm_scripts, rig.root)
@@ -1206,7 +1208,7 @@ def test_an_accepted_mail_clears_only_what_every_mail_is_checked_for(rig):
     result = readonly_check(rig, health._realm_scripts, rig.root)
     assert result.status == FAIL and "mail_scripts" not in result.text
     assert all(f"as {reason}_scripts_unsupported" in result.text for reason in ("inventory", "money", "item"))
-    built(rig, NOW - 1800)
+    built(rig.root, NOW - 1800)
     assert readonly_check(rig, health._realm_scripts, rig.root).status == OK
 
 

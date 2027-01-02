@@ -899,21 +899,24 @@ def _table_check(name, operation):
 
 def _realm_scripts(conn, root: Path) -> Check:
     """The game server refuses a realm command because an installed module has a script mod-leeroy's list does not
-    know (`..._scripts_unsupported`, as after a module update), and none of that kind was accepted since. Only what
-    the worldserver.exe of today refused counts: after a repair nothing may be due for a week."""
+    know (`..._scripts_unsupported`, as after a module update). Only what the worldserver.exe of today refused
+    counts: after a repair nothing may be due for a week. A command of that kind accepted since clears the two reasons
+    that each such command is checked for; a mail is checked for bags, money and items only when it carries them."""
     name = "realm-scripts"
     try:
         built = (bin_dir(root) / "worldserver.exe").stat().st_mtime
     except OSError:
-        built = 0.0
+        return Check(name, NOTE, "realm commands: cannot tell whether a module's script stops them, the date of "
+                     "worldserver.exe cannot be read")
 
     def check():
         refused: dict[str, list[str]] = {}
         for kind, reason, count, first in conn.execute(
                 "SELECT kind, reason, count(*), min(settled_ms) FROM realm_direct AS r "
                 "WHERE state = 'refused' AND reason LIKE '%\\_scripts\\_unsupported' ESCAPE '\\' AND settled_ms >= ? "
-                "AND NOT EXISTS (SELECT 1 FROM realm_direct AS a WHERE a.kind = r.kind AND a.state = 'acked' "
-                "AND a.dispatched_ms >= r.settled_ms) GROUP BY kind, reason ORDER BY kind, reason", (built * 1000,)):
+                "AND NOT (reason IN ('calendar_scripts_unsupported', 'mail_scripts_unsupported') AND EXISTS ("
+                "SELECT 1 FROM realm_direct AS a WHERE a.kind = r.kind AND a.state = 'acked' "
+                "AND a.dispatched_ms >= r.settled_ms)) GROUP BY kind, reason ORDER BY kind, reason", (built * 1000,)):
             refused.setdefault(_code(reason), []).append(f"{_code(kind)} ({count} since {_when(first / 1000)})")
         if not refused:
             return Check(name, OK, "realm commands: none refused over a module's script")

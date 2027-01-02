@@ -209,8 +209,12 @@ clone_at() {  # clone_at SOURCE DEST [COMMIT]: a throwaway --shared clone with a
         git -C "$2" checkout --quiet --detach "${3:-HEAD}"
 }
 
+# The modules' trees as a release would leave them: [module]=clone, for those whose live checkout lacks entries.
+declare -A patched=()
+rehearsed=0
 check_patches_live() {
-    local modules="$live/azerothcore-wotlk/modules" journal="$scratch/patches/journal.json" out names head guard
+    local modules="$live/azerothcore-wotlk/modules" journal="$scratch/patches/journal.json" out guard module clone name
+    local -a row
     if [[ ! -d $modules/mod-playerbots/.git && ! -f $modules/mod-playerbots/.git ]]; then
         report skip patches "no live module checkouts under $modules"
         return
@@ -221,24 +225,21 @@ check_patches_live() {
         report FAIL patches "release rehearsal refused: ${out#FAIL: release patches: }"
         return
     fi
-    # The pin guard on the patched result: re-apply the entries the live checkout lacks.
-    names="$(pyrun -c 'import json, sys
+    # The pin guard and check_listeners read the patched result: re-apply the entries a live checkout lacks.
+    while IFS=$'\t' read -r -a row; do
+        module="${row[0]}" clone="$scratch/patches/${row[0]}"
+        clone_at "$modules/$module" "$clone" "${row[1]}" || { report FAIL patches "could not clone $module"; return; }
+        for name in "${row[@]:2}"; do
+            git -C "$clone" am --quiet --no-3way "$repo/patches/$module/$name" >/dev/null 2>&1 ||
+                { report FAIL patches "$module: $name does not apply"; return; }
+        done
+        patched[$module]="$clone"
+    done < <(pyrun -c 'import json, sys
 for m in json.load(open(sys.argv[1], encoding="utf-8"))["modules"]:
-    if m["name"] == "mod-playerbots":
-        print(m["head"]); print("\n".join(p["name"] for p in m["patches"]))' "$(native_path "$journal")")"
-    head="$(head -n 1 <<<"$names")"
-    local dir="$modules/mod-playerbots"
-    if [[ -n $head && $(wc -l <<<"$names") -gt 1 ]]; then
-        local clone="$scratch/patches/mod-playerbots" name
-        clone_at "$modules/mod-playerbots" "$clone" "$head" || { report FAIL patches "could not clone mod-playerbots"; return; }
-        while IFS= read -r name; do
-            [[ -z $name ]] && continue
-            git -C "$clone" am --quiet --no-3way "$repo/patches/mod-playerbots/$name" >/dev/null 2>&1 ||
-                { report FAIL patches "mod-playerbots: $name does not apply"; return; }
-        done < <(tail -n +2 <<<"$names")
-        dir="$clone"
-    fi
-    guard="$(pin_guard "$dir")"
+    if m["patches"]:
+        print("\t".join([m["name"], m["head"], *(p["name"] for p in m["patches"])]))' "$(native_path "$journal")")
+    rehearsed=1
+    guard="$(pin_guard "${patched[mod-playerbots]:-$modules/mod-playerbots}")"
     local missing
     missing="$(grep -oE '"missing": [0-9]+' <<<"$out" | grep -oE '[0-9]+$')"
     if [[ $guard == "pin guard OK" ]]; then
@@ -271,14 +272,18 @@ unlisted_tests() {
     done < <(test_files "$1")
 }
 
-# check_listeners: after the patches, on the modules they left in `modules_read` (--ci), or on the live install's.
+# check_listeners: after the patches, on the modules they left in `modules_read` (--ci), or on the live install's as a
+# release would leave them. Without that rehearsal, a module with a patch series counts as unread.
 modules_read=() module_unread=0
 check_listeners() {
-    local leeroy="$repo/modules/mod-leeroy" module out
+    local leeroy="$repo/modules/mod-leeroy" module name out
     grep -rqs calendar_scripts_unsupported "$leeroy/src" || return 0  # no such guard, nothing to keep in step
     if ! ((ci)); then
         for module in "$live"/azerothcore-wotlk/modules/*/; do
-            [[ -d $module/src && $(basename "$module") != mod-leeroy ]] && modules_read+=("${module%/}")
+            name="$(basename "$module")"
+            [[ -d $module/src && $name != mod-leeroy ]] || continue
+            if ((!rehearsed)) && compgen -G "$repo/patches/$name/*.patch" >/dev/null; then module_unread=1; continue; fi
+            modules_read+=("${patched[$name]:-${module%/}}")
         done
         ((${#modules_read[@]})) || module_unread=1
     fi
