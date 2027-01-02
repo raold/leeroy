@@ -10,20 +10,36 @@ stimuli, and each dungeon's own bars stand in its own file.
 | `sets --dungeon brc\|sc\|tjs\|tott` | plays the sets and judges them |
 | `sets ... --resume <run dir>` | goes on with what is left; after a world that ended by itself with `--reason "<why it ended>"` |
 | `sets ... --judge <run dir>` | judges a finished run again, without a world |
-| `full-run --dungeon <key> --seed <n>` | [one full run](#one-full-run), for a person to read |
+| `full-run --dungeon <key> --seed <n>` | [one full run](#one-full-run), for a person to read; for three dungeons it counts for the release |
 
 **The order on a new build:** provision, stimuli, then the sets without a break in what they run on. Whatever changes
-after the stimuli (rows, a configuration, the judge's commit) makes them run again.
-
-**The shorter rule.** Since 2027-01-01 a shorter rule for the release is in force for Blackrock Caverns, the Throne of
-the Tides, the Temple of the Jade Serpent and the Stonecore. It asks for four things: the build's last stimuli passed;
-no world of the build crashed without a signed line that says why; at least three full runs on its rows killed every
-boss; and the restart test passed after them. They are played in this order: one full run, the stimuli, the other full
-runs, the restart test. The sets' bars then don't decide.
+after the stimuli (rows, a configuration, the judge's commit) makes them run again. Four dungeons are released by
+[a shorter rule](#the-shorter-rule).
 
 **How to read the result.** `report.json` has each gate as `pass`, `fail` or `no data`. `no data` means that a reading
 is missing, and it releases nothing. The report is `ok` only if every gate passes, the world was seen down and no error
 is left. Never edit, move or rename a run's folder: the release check reads them all.
+
+## The shorter rule
+
+Since 2027-01-01 a build may go live with Blackrock Caverns, the Throne of the Tides, the Temple of the Jade Serpent or
+the Stonecore by a shorter rule. Every other dungeon keeps the full rules. The build has to meet four conditions:
+
+- **No crash.** The server never crashed on that build, the restart test included, and no signed line lifts that. A
+  `crash` line may be signed only for a world whose end was no crash: the PC restarted under it, or a test killed it on
+  purpose. A hang counts as a crash, unless it is shown that only a setting of the dojo causes it and live has that
+  setting off.
+- **The stimuli:** the build's last ones passed.
+- **Three full runs** or more on the build's rows killed every boss. For the Throne, the Temple and the Stonecore those
+  of [`realm full-run`](#one-full-run) count beside the sets'; for Blackrock Caverns only those of its rounds and sets
+  do.
+- **The restart test** passed after them.
+
+The sets' bars then don't decide. Every failed bar and every lost run is still named and signed by the PM with a reason,
+and each installation needs the owner's own go.
+
+For the Throne, the Temple and the Stonecore the order is: one full run, the stimuli, the other full runs, the restart
+test. Blackrock Caverns' stimuli came before its full runs.
 
 ## How a judge reads the runs
 
@@ -431,7 +447,9 @@ attempt settled (no `shutdown_error`, `settle_error` or `judge_error`).
 `realm --layout <layout> full-run --dungeon <key> --seed <n>` plays one run of a dungeon of `realm sets`, from its
 entrance to its end, and writes down what happened (PM, 2026-12-31). It is for a person to read and never a gate: the
 report says so on its first line, and no gate takes its folder, `<data>/runs/<stamp>-<key>-full-<id>`, for a run of its
-own. **Never delete or rename that folder:** the release check takes its time as the border between two runs' worlds.
+own. For the release it counts all the same where [the shorter rule](#the-shorter-rule) says so: for the Throne, the
+Temple and the Stonecore. **Never delete or rename that folder:** the release check takes its time as the border between
+two runs' worlds.
 - It runs behind the sets' own checks, so on a stopped realm under `dungeon-gate` with the dungeon's rows loaded, at the
   level and gear of its set A. It asks for no stimuli, refuses no party and forces no story.
 - `LEEROY_DOJO_FG_GAME` has to name the check for a game in the foreground, as for every start of the world; without it
