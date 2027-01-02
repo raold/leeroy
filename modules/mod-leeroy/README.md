@@ -1529,8 +1529,9 @@ proves no refusal, and a successful job never carries it.
 `RealmModule::Tick` combines the executor's own `RealmStep.unchanged` with the proof of every member completed before.
 Retention, declared scopes, a continuation, any guild-join attempt, a shared cleanup mutation, an exception or an
 unproved identity after the step all rule it out. Before an executor has run, the step is unchanged only if it has no
-pending work. Only the ordinary leave, before its `changed` or `cleanup_mutated` flag is set, and the rearm, before any swap,
-give such proof; other executors keep the default (unproved) unless rejected before execution.
+pending work. Three executors give such proof: the move, before its step is recorded, the ordinary leave, before its
+`changed` or `cleanup_mutated` flag is set, and the rearm, before any swap. The others keep the default (unproved) unless
+rejected before execution.
 
 The mind takes it only with a positive ack, a correlated failed receipt with zero value, a member in the reserved
 manifest, no PvP owner token, and an ordinary root without children. It then settles the root as `step_refused`,
