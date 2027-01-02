@@ -2,6 +2,7 @@
 """scripts/ci/suites.py: the decision, the record of what a suite read, the table against this repository, and the
 workflow that uses them. scripts/ci/main_red.py: what it says about main. Temporary repositories only; no network."""
 import ast
+from collections import Counter
 import contextlib
 from datetime import datetime, timedelta, timezone
 import functools
@@ -22,6 +23,7 @@ import main_red  # noqa: E402
 import suites  # noqa: E402
 
 ALL = set(suites.SUITES)
+RELEASE = {"release-tests", "release-sets"}  # the tests of the release scripts, in two jobs
 ON_A_RUNNER = {"GITHUB_ACTIONS": "true"}
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 TRACKED = suites.tracked(ROOT)
@@ -50,7 +52,7 @@ class Needed(unittest.TestCase):
                 (["mind/leeroy_mind/talk/pipeline.py"], {"mind", "console-e2e", "voice-rehearsal"}),
                 (["voice/leeroy_voice/config.py"], {"voice", "voice-rehearsal"}),
                 (["dojo/leeroy_dojo/scenario.py", "modules/mod-dojo/src/Lib/DojoTott.h"],
-                 {"dojo-tests", "dojo", "dojo-microsim"}),
+                 {"dojo-tests", "dojo", "dojo-microsim", *RELEASE}),  # the release asks the dojo's own judge
                 (["dojo/scenarios/frost_mirror_small_v1.json"], {"dojo-tests", "dojo", "dojo-microsim"}),
                 # The fake bridge accepts only the command types mod-leeroy's source registers.
                 (["modules/mod-leeroy/src/Lib/LeeroyProtocol.cpp"], native),
@@ -63,7 +65,8 @@ class Needed(unittest.TestCase):
                 (["patches/mod-playerbots/tests/TottRules.cpp"], set()),
                 # The C++ tests write these lines and the dojo's own tests read them.
                 (["modules/mod-dojo/tests/fixtures/tjs_lines.jsonl"], {"dojo-tests", "dojo", "dojo-microsim"}),
-                (["README.md", "references.bib", "scripts/ac-backup.sh"], set())):
+                (["scripts/ac-backup.sh"], RELEASE), (["scripts/release_checks/gate.py"], {"mind", *RELEASE}),
+                (["README.md", "references.bib"], set())):
             with self.subTest(paths=paths):
                 self.assertEqual(needed(*paths), want)
 
@@ -537,7 +540,8 @@ class Workflow(unittest.TestCase):
     def test_each_suite_marks_then_tests_then_checks_last(self):
         """Both steps stand alone, without an `if`, `continue-on-error` or `||`. No test runs before the first or after
         the second."""
-        tests = re.compile(r"pytest|unittest|py_compile|cmake|_tests\b|lua5\.1 modules|run_rehearsal|leeroy_dojo")
+        tests = re.compile(r"pytest|unittest|py_compile|cmake|_tests\b|lua5\.1 modules|run_rehearsal|leeroy_dojo|"
+                           r"scripts/tests/")
         for suite in suites.SUITES:
             with self.subTest(suite=suite):
                 text = re.sub(r"(?m)^ *#.*\n", "", jobs()[suite]).split("    steps:\n", 1)[1]
@@ -617,24 +621,40 @@ class ScriptTests(unittest.TestCase):
                "release_simple_pages.txt": "the pages that test_release_simple.py compares"}
     # A line that starts one, in a workflow or in a script of that folder. A filter or a comment only names it.
     STARTS = re.compile(r'(?m)^(?! *#).*?(?:(?:\bbash|\bpython3|\bpwsh -NoProfile -File) (?:leeroy/)?scripts/tests/'
-                        r'|-s scripts/tests -p |" "\$scripts/tests/)([\w.-]+)')
-    LISTED = re.compile(r"(?ms)^files=\((.*?)^\)")  # what ac-release.sh runs
+                        r'|-s scripts/tests -p |" "\$scripts/tests/)([\w.-]+)(?: (only|but) ([\w.-]+))?')
+    LISTED = re.compile(r"(?ms)^files=\((.*?)^\)")  # what ac-release.sh runs: all, `only` one of them, or all `but` one
 
-    def started(self, *texts):
-        """By a workflow, or by a script that one of them starts."""
-        found, todo = set(), list(texts)
-        while todo:
-            text = todo.pop()
-            names = set(self.STARTS.findall(text)) | set(" ".join(self.LISTED.findall(text)).split())
-            todo += [(ROOT / "scripts/tests" / name).read_text(encoding="utf-8") for name in names - found
-                     if name.endswith(".sh")]
-            found |= names
+    def started(self, text, how="", which=""):
+        """Each as often as this text starts it, by itself or by a script that it starts."""
+        found = Counter(name for name in " ".join(self.LISTED.findall(text)).split()
+                        if not how or (name == which) == (how == "only"))
+        for name, *part in self.STARTS.findall(text):
+            found[name] += 1
+            if name.endswith(".sh"):
+                found += self.started((ROOT / "scripts/tests" / name).read_text(encoding="utf-8"), *part)
         return found
+
+    def test_one_of_the_two_release_jobs_runs_each_release_test_once(self):
+        by_job = {job: self.started(text) for job, text in jobs().items()}
+        release = {Path(path).name for path in TRACKED if re.match(r"scripts/tests/test_\w*release\w*\.py", path)}
+        self.assertLess({"test_release_sets.py", "test_ac_release_patches.py"}, release)
+        for name in sorted(release):
+            with self.subTest(name=name):
+                ran = {job: names[name] for job, names in by_job.items() if names[name]}
+                self.assertEqual((list(ran.values()), set(ran) <= RELEASE), ([1], True), ran)
+
+    def test_no_job_waits_for_the_shellcheck_job_or_for_a_release_job(self):
+        """GitHub counts a skipped job as passed, so one that waited for a job that failed would hide it."""
+        self.assertLess(RELEASE, set(jobs()))
+        for job in jobs().keys() - {"main-red", "main-stale"}:
+            with self.subTest(job=job):
+                waits = re.search(r"(?m)^    needs: (.*)$", jobs()[job])
+                self.assertEqual(set(re.findall(r"[\w-]+", waits[1] if waits else "")) - {"plan"}, set())
 
     def test_every_one_is_run_or_named_as_no_test(self):
         there = {path.removeprefix("scripts/tests/") for path in TRACKED if path.startswith("scripts/tests/")}
-        started = self.started(*(path.read_text(encoding="utf-8")
-                                 for path in sorted((ROOT / ".github/workflows").glob("*.yml"))))
+        started = set().union(*(self.started(path.read_text(encoding="utf-8"))
+                                for path in (ROOT / ".github/workflows").glob("*.yml")))
         self.assertEqual(there - started - set(self.HELPERS), set(), "no workflow runs it")
         self.assertEqual(set(self.HELPERS) - there, set(), "it is gone")
         self.assertEqual(set(self.HELPERS) & started, set(), "it is run, so it is a test")
@@ -649,7 +669,7 @@ class ScriptTests(unittest.TestCase):
                            ("        # run: python3 scripts/tests/a.py", set()),
                            ("        run: shellcheck scripts/tests/*.sh", set())):
             with self.subTest(line=line):
-                self.assertEqual(self.started(line), runs)
+                self.assertEqual(set(self.started(line)), runs)
 
 
 class PrReady(unittest.TestCase):

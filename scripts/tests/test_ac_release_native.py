@@ -141,23 +141,23 @@ class JournalTest(unittest.TestCase):
 
 
 class SelfTest(unittest.TestCase):
-    """CI calls tests/ac-release.sh, which runs these files, and the patches' tests by themselves."""
+    """CI calls tests/ac-release.sh, which runs these files, in two jobs, and the patches' tests by themselves."""
     TESTS = ROOT / "scripts" / "tests"
 
     def setUp(self):
         self.files = {path.name for pattern in ("test_ac_release*.py", "test_release_*.py")
                       for path in self.TESTS.glob(pattern)} - {"test_ac_release_patches.py"}
 
-    def ran(self, jobs, fails=""):
+    def ran(self, jobs, *part, fails=""):
         """How the script ended, the files that it ran and all it said, with a stub that only names each file."""
         with tempfile.TemporaryDirectory() as folder:
             stub = Path(folder) / "python"
             stub.write_text('#!/bin/sh\necho "ran ${1##*/}"\ncase "$1" in */' + (fails or "none")
                             + ') echo "why it failed"; exit 1;; esac\n', encoding="utf-8", newline="\n")
             stub.chmod(0o755)
-            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix()], capture_output=True, text=True,
-                                  env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
-                                       "AC_RELEASE_TEST_JOBS": str(jobs)})
+            done = subprocess.run([BASH, (self.TESTS / "ac-release.sh").as_posix(), *part], capture_output=True,
+                                  text=True, env={**os.environ, "AC_RELEASE_TEST_PYTHON": stub.as_posix(),
+                                                  "AC_RELEASE_TEST_JOBS": str(jobs)})
         return done.returncode, sorted(re.findall(r"(?m)^ran (\S+)$", done.stdout)), done.stdout
 
     def test_it_runs_every_file_once(self):
@@ -167,6 +167,20 @@ class SelfTest(unittest.TestCase):
                 self.assertEqual(self.ran(jobs)[:2], (0, sorted(self.files)))
         self.assertIn("run: python3 scripts/tests/test_ac_release_patches.py\n",
                       (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+
+    def test_it_runs_only_one_or_all_but_one(self):
+        for name in ("test_release_sets.py", "test_ac_release_stopped.py"):
+            with self.subTest(name=name):
+                self.assertEqual(self.ran(4, "only", name)[:2], (0, [name]))
+                self.assertEqual(self.ran(4, "but", name)[:2], (0, sorted(self.files - {name})))
+
+    def test_a_part_that_it_does_not_know_runs_nothing_and_fails(self):
+        """A file that got another name must not leave a job that tests nothing and passes."""
+        for part in (("only", "test_release_set.py"), ("but", "test_release_set.py"), ("only",), ("but", ""),
+                     ("without", "test_release_sets.py"), ("only", "test_release_sets.py test_ac_release.py"),
+                     ("only", "test_release_sets.py", "test_ac_release.py")):
+            with self.subTest(part=part):
+                self.assertEqual(self.ran(4, *part)[:2], (2, []))
 
     def test_a_file_that_fails_fails_it_and_stops_no_other(self):
         for jobs in (1, 4):
