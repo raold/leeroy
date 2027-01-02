@@ -7,6 +7,7 @@ import io
 import unittest
 
 import release_records as records
+import test_release_dungeons as others
 
 AT = "2026-12-31 07:00:00 "
 READY = f"{AT}WORLD: World Initialized In 1 Minutes 12 Seconds"
@@ -17,7 +18,7 @@ class BootTest(records.JudgedCase):
         super().setUp()
         self.entry = min(records.good.IDS.entries)
 
-    def against(self, errors=(), before=(), server=(READY,), commit=None):
+    def against(self, errors=(), before=(), server=(READY,), commit=None, dungeon=("brc", 645)):
         paths = []
         for name, lines in (("Server", server), ("Errors", errors), ("before", before)):
             paths.append(path := self.data / f"{name}.log")
@@ -26,7 +27,7 @@ class BootTest(records.JudgedCase):
             else:
                 path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            found = records.part("boot").against(self.repo, commit or self.judge, self.data / "data", "brc", 645,
+            found = records.part("boot").against(self.repo, commit or self.judge, self.data / "data", *dungeon,
                                                  *paths)
         self.said = out.getvalue()
         return "\n".join(found)
@@ -67,6 +68,17 @@ class BootTest(records.JudgedCase):
                 self.assertRegex(self.against(**{name: None}), "^the judge can't read it: FileNotFoundError")
         (self.sql / "blackrock-caverns.sql").unlink()
         self.assertRegex(self.against(), "^the judge can't read it")
+
+    def test_the_start_of_every_other_dungeon_can_be_asked_too(self):
+        """Not every judge takes the same: the Stonecore's asks for its S5 runs and the ids of its loot as well."""
+        for case, on_map in ((others.JadeSerpentTest, 960), (others.StonecoreTest, 725), (others.ThroneTest, 643)):
+            with self.subTest(dungeon=case.key):
+                for name, text in case.files.items():
+                    (self.sql / name).write_text(text, encoding="utf-8")
+                self.assertEqual(self.against(dungeon=(case.key, on_map)), "")
+                self.assertIn("the judge's G1 on live: pass", self.said)
+                self.assertRegex(self.against([f"{AT}map {on_map} has no script"], dungeon=(case.key, on_map)),
+                                 "^G1 fail")
 
     def test_the_judge_s_own_commit_is_asked(self):
         with self.assertRaises(records.part("approvals").Refused):

@@ -28,7 +28,9 @@ def loaded():
     # Live's settings write no warnings into that log, so what the start itself says of the dungeon counts as well.
     kept += [line for line in server if on_map.search(line) or any(script in line for script in rows.scripts)]
     boot = gates.Boot(lines=tuple(server), errors=tuple(kept))
-    [gate] = [gate for gate in table.judge([], [], {}, (boot,), rows) if gate.name == "G1"]
+    s5 = getattr(table, "s5_runs", False)  # then its judge takes those runs too, and the ids of its loot
+    [gate] = [gate for gate in table.judge([], [], *[[]] * s5, {}, (boot,), rows, *[frozenset()] * s5)
+              if gate.name == "G1"]
     return [gate.verdict, f"{gate.detail} ({sum(line in old for line in errors)} older lines left out)"]
 print(json.dumps(ask(loaded)))
 '''

@@ -548,6 +548,12 @@ class BackTest(ReleaseCase):
         self.assertEqual((self.bin / "worldserver.exe").read_text(), "new binary")
         self.run_("after", refuses="client: patch W: ")
 
+    def test_a_config_that_was_edited_after_the_plan_is_named_before_the_stop(self):
+        self.patch(self.judged.gate, "twice", lambda *_: self.put(self.bots, "newer\n"))
+        self.run_(refuses="stop: .*playerbots.conf was edited since(.|\n)*everything before it was taken back")
+        self.assertNotIn("server stop", self.machine.actions())
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
     def test_a_finished_release_can_be_taken_back_later(self):
         self.run_()
         self.machine.last_login = str(self.machine.clock + 1)

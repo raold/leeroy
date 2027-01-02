@@ -13,8 +13,8 @@ EXE = "build/bin/RelWithDebInfo/worldserver.exe"  # below live's own checkout
 PUT = "release"  # the step that builds it and starts it
 
 
-def rows(files: Files, folder: Path | None, played: dict[str, str]) -> Found:
-    """The installers' files of today, in `folder`, against those that the full runs were `played` on."""
+def rows(files: Files, folder: Path | None, played: dict[str, str], by: str = "full run") -> Found:
+    """The installers' files of today, in `folder`, against those that the full runs, or the sets, were `played` on."""
     found = Found([], {}, [])
     if folder is None:
         found.bad.append("rows: name the folder with the installers' files of today (--sql-out)")
@@ -24,12 +24,12 @@ def rows(files: Files, folder: Path | None, played: dict[str, str]) -> Found:
         if name not in there:
             found.bad.append(f"rows: the installers gave no {name}")
         elif (now := files.sha(folder / name)) != digest:
-            found.bad.append(f"rows: {name} of the installers has the sha256 {now}, and the full runs were played on "
+            found.bad.append(f"rows: {name} of the installers has the sha256 {now}, and the {by}s were played on "
                              f"{digest}")
-    if played:  # else no full run counts, which is said already
-        found.bad.extend(f"rows: {name} lies with the installers' files, and no full run was played on it"
+    if played:  # else no full run counts, or the sets name none, which is said already
+        found.bad.extend(f"rows: {name} lies with the installers' files, and no {by} was played on it"
                          for name in sorted(there - played.keys()))
-        found.rests.append(f"rows: the installers give the {len(played)} files that the full runs were played on: "
+        found.rests.append(f"rows: the installers give the {len(played)} files that the {by}s were played on: "
                            + ", ".join(f"{name} {digest}" for name, digest in played.items()))
     return found
 

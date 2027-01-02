@@ -4,8 +4,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import unittest
+from unittest import mock
 
 from test_ac_release_import import Judged, load
 
@@ -116,6 +118,52 @@ class ConfigTest(Judged):
         self.assertEqual(self.clear.read_text(), "[worldserver]\nDungeonClear.SmartRest = 0\nDungeonClear.RestManaPct "
                                                  '= 65\nDungeonClear.Way = "a b"\nDungeonClear.RestHealthPct = 55\n')
 
+    def opened(self, refuses=""):
+        """The plan of a release without a build, which needs no rehearsal of the import."""
+        self.assertTrue(hasattr(self.config, "plan_open"), "nothing plans a release without a build")
+        self.out.mkdir(exist_ok=True)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            if refuses:
+                with self.assertRaisesRegex(self.config.Refused, refuses):
+                    self.config.plan_open(self.root, self.out, self.settings)
+            else:
+                self.config.plan_open(self.root, self.out, self.settings)
+        return out.getvalue()
+
+    def test_without_a_build_only_the_tools_keys_are_planned(self):
+        said = self.opened()
+        self.assertEqual([line for line in said.splitlines() if " -> " in line],
+                         ["modules/playerbots.conf: Playerbots.UnobtainableItems: 1,2,3 -> 3"])
+        self.assertEqual(self.bytes(), self.before)
+        self.assertEqual(json.loads((self.out / "config.json").read_text())["keys"], ["Playerbots.UnobtainableItems"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.config.write(self.root, self.out)
+            self.assertEqual(self.bytes(), {**self.before, "playerbots.conf":
+                                            self.before["playerbots.conf"].replace(b"1,2,3", b"3")})
+            self.config.undo(self.root, self.out)
+        self.assertEqual(self.bytes(), self.before)
+        self.opened(refuses="is there already")
+
+    def test_without_a_build_a_tool_that_changes_nothing_refuses_too(self):
+        self.write(self.root.parent / "tool.py", "")
+        self.opened(refuses="changed nothing")
+
+    def test_live_s_rest_settings_are_compared_with_the_judged_ones(self):
+        """A release without a build writes none, so they have to be there already."""
+        self.assertTrue(hasattr(self.config, "other_rest"), "nothing compares them")
+        for name, repo in self.repos.items():
+            self.install(repo, name, 2)  # live runs the build
+        self.assertEqual(self.config.other_rest(self.root, self.build),
+                         ["DungeonClear.SmartRest is 1, not 0", "DungeonClear.RestManaPct is 0, not 65"])
+        self.put(self.clear, "DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = \"65\"\n")
+        self.assertEqual(self.config.other_rest(self.root, self.build), [])  # an absent one is the default
+        self.put(self.clear, "DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = 65\n"
+                             "DungeonClear.RestHealthPct = 7\n")
+        self.assertEqual(self.config.other_rest(self.root, self.build), ["DungeonClear.RestHealthPct is 7, not 55"])
+        self.put(self.clear, "DungeonClear.SmartRest = 1\nDungeonClear.SmartRest = 0\n"
+                             "DungeonClear.RestManaPct = 65\n")  # the core takes the first one
+        self.assertEqual(self.config.other_rest(self.root, self.build), ["DungeonClear.SmartRest stands there 2 times"])
+
     def test_a_tool_that_changes_another_line_refuses(self):
         self.tool("Playerbots.Old = 7", "Playerbots.Old = 8")
         self.refused("more than Playerbots.UnobtainableItems", "plan")
@@ -144,6 +192,71 @@ class ConfigTest(Judged):
         before = self.bytes()
         self.refused("mod_dungeon_clear.conf was edited since", "undo")
         self.assertEqual(self.bytes(), before)
+
+    def test_what_was_never_written_needs_no_way_back(self):
+        """Else an edit between the plan and the writing would keep the servers down for good."""
+        self.run_config("plan")
+        self.put(self.clear, "newer\n")
+        self.refused(r"edited since: it has to be as planned or as before, \d.new or \d.old in .*config", "write")
+        before = self.bytes()
+        self.assertIn("nothing to take back", self.run_config("undo"))
+        self.assertEqual(self.bytes(), before)
+        self.put(self.clear, self.before["mod_dungeon_clear.conf"].decode())
+        self.run_config("write")
+        self.put(self.clear, "newer\n")
+        self.refused("edited since", "undo")  # now it was written
+        self.refused("edited since", "write")
+        self.refused("edited since", "undo")  # and it still was, whatever the second one met
+
+    def test_one_that_broke_off_while_it_wrote_has_been_written(self):
+        """The next try may refuse for an edit, and that one wrote nothing."""
+        self.run_config("plan")
+        replace, done = os.replace, []
+
+        def breaks(*args):
+            if done:
+                raise OSError("the disk is full")
+            done.append(replace(*args))
+        with mock.patch.object(self.config.os, "replace", breaks):
+            self.refused("the disk is full", "write")
+        new = self.bytes()
+        self.assertEqual(sum(new[name] != of for name, of in self.before.items()), 1)
+        self.put(self.leeroy, "newer\n")
+        self.refused("mod_leeroy.conf was edited since", "write")
+        self.put(self.leeroy, new["mod_leeroy.conf"].decode())
+        self.run_config("undo")
+        self.assertEqual(self.bytes(), self.before)
+
+    def test_a_folder_that_says_nothing_of_it_may_have_been_written(self):
+        """Those of older releases are so, Blackrock's among them."""
+        before = self.bytes()
+        self.run_config("plan")
+        self.run_config("write")
+        (self.out / "config" / "state").unlink()
+        self.run_config("undo")
+        self.assertEqual(self.bytes(), before)
+
+    def test_whether_one_was_edited_is_asked_without_writing(self):
+        self.assertTrue(hasattr(self.config, "ready"), "nobody asks it before the servers stop")
+        self.run_config("plan")
+        for does in ("nothing", "write"):
+            if does != "nothing":
+                self.run_config(does)
+            before = self.bytes()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.config.ready(self.root, self.out)
+            self.assertEqual(self.bytes(), before)
+        self.put(self.clear, "newer\n")
+        with self.assertRaisesRegex(self.config.Refused, "mod_dungeon_clear.conf was edited since"):
+            self.config.ready(self.root, self.out)
+
+    def test_a_way_back_asks_nothing_of_configs_that_were_never_written(self):
+        self.run_config("plan")
+        self.put(self.clear, "newer\n")
+        self.refused("edited since", "write")
+        self.config.ready(self.root, self.out, back=True)
+        with self.assertRaisesRegex(self.config.Refused, "mod_dungeon_clear.conf was edited since"):
+            self.config.ready(self.root, self.out)
 
     def test_a_missing_config_or_a_damaged_copy_refuses(self):
         self.run_config("plan")

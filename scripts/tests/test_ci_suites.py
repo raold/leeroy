@@ -673,6 +673,7 @@ class ScriptTests(unittest.TestCase):
     """The files of scripts/tests. One that nobody runs passes in silence."""
     # What is no test, each by its name: a pattern would let the next forgotten test through.
     HELPERS = {"made_up_release.py": "the release that test_ac_release_stopped.py starts and stops",
+               "release_parts.py": "the made-up installers that the tests of a rows release ask",
                "release_records.py": "the made-up runs that the test_release_*.py read",
                "release_simple_pages.txt": "the pages that test_release_simple.py compares"}
     # A line that starts one, in a workflow or in a script of that folder. A filter or a comment only names it.
