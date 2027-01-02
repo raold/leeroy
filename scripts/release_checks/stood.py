@@ -31,10 +31,10 @@ class Runs(NamedTuple):
     rests: list[str]  # for a yes to say
 
 
-def _records(files: Files, folder: Path) -> dict[str, dict]:
+def _records(files: Files, folder: Path, names: tuple[str, ...]) -> dict[str, dict]:
     """Those that may name a run's build, as far as they can be read. Who rests on them reads them again."""
     found = {}
-    for name in (*sets.OF_A_BUILD, *READINGS):
+    for name in names:
         try:
             found[name] = files.record(folder / name) or {}
         except Refused:
@@ -42,14 +42,17 @@ def _records(files: Files, folder: Path) -> dict[str, dict]:
     return found
 
 
-def since(files: Files, runs: Path, build: str) -> Runs:
+def since(files: Files, runs: Path, build: str, by_server: bool = False) -> Runs:
     """Every run's folder that may be the build's, whatever was played in it: from its first one on. One before that
     which names no build is another's only if a run of another build came after it. One without a date in its name has
     no place among them, so it is always looked at.
 
-    A restart test's report names its server and no commit. It is another build's only if a run's record names that
-    server beside another commit, and none beside this one: a commit that was built twice has two (PM, 2027-01-02)."""
-    records = {path: _records(files, path) for path in sorted(runs.iterdir()) if path.is_dir()}
+    A restart test's report names its server and no commit. `by_server`: it is another build's if a run's record names
+    that server beside another commit, and none beside this one: a commit that was built twice has two (PM, 2027-01-02).
+    The shorter rule has always taken each for this build's, and it goes on to. It doesn't open the readings' reports
+    here either: one that only the judge's own code read has to stand out there."""
+    names = (*sets.OF_A_BUILD, *READINGS * by_server)
+    records = {path: _records(files, path, names) for path in sorted(runs.iterdir()) if path.is_dir()}
     whose, servers, sessions, unknown, others = {}, {}, {}, {}, {}
     for folder, of in records.items():
         whose[folder] = {judge.commit_of(of.get(name)) for name in sets.OF_A_BUILD} - {None}
@@ -58,7 +61,7 @@ def since(files: Files, runs: Path, build: str) -> Runs:
                 servers.setdefault(str(record["source"].get("worldserver_sha256")), set()).add(commit)
         with suppress(*sets.UNREAD):  # if it is this build's, `of` says so
             sessions[folder] = sets._sessions(of["state.json"])
-    for folder, of in records.items():
+    for folder, of in records.items() if by_server else ():
         server = of.get("report.json", {}).get("build")
         if whose[folder] or not judge.HASH.fullmatch(str(server)):
             continue
@@ -219,7 +222,7 @@ def check(files: Files, run: Path, report: dict, dungeon: str, build: str, signe
     """Whether it did in every run of the build, beside the sets in `run`."""
     found, seen, every = Found([], {}, []), [], {}
     try:
-        realm, runs = worlds.logs(report), since(files, run.parent, build)
+        realm, runs = worlds.logs(report), since(files, run.parent, build, by_server=True)
         kept, damaged, rests = sets._kept(files, run, dungeon, build, runs.folders, READINGS)
         shown = {run, *(run.parent / name for name in sets._named(report))}
     except Refused as error:

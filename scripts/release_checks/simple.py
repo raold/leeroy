@@ -186,7 +186,7 @@ def _no_result(report: dict | None) -> str:
     return why or ("" if report.get("ok") is True else "it says no")
 
 
-def _worlds(files: Files, kept: list[sets.Kept], runs: stood.Runs, realm: Path, source: dict, dungeon: str,
+def _worlds(files: Files, kept: list[sets.Kept], realm: Path, source: dict, dungeon: str,
             found: Found) -> tuple[list[Played], dict[str, str], list[str], hangs.Seen]:
     """How every world of the build ended, whatever was played in it: the folders that full runs may be in, each world
     with what a yes says of its end, the folders of rounds or sets that are still being played, and every world for
@@ -204,7 +204,7 @@ def _worlds(files: Files, kept: list[sets.Kept], runs: stood.Runs, realm: Path, 
             found.bad.append(f"{folder.name}: no state.json, so nobody knows which full runs it had")
         try:
             home, sessions, its, crashed = stood.of(files, folder, records, realm)
-            found.bad.extend(why + runs.unknown.get(folder, "") for why in crashed)
+            found.bad.extend(crashed)
             seen.append((home, its))
             tests = folder.name == newest
             every.update(stood.ends(its, tests))
@@ -519,7 +519,7 @@ def _look(files: Files, repo: Path, run: Path, report: dict, mine: list[sets.Kep
     found.bad.extend(free.bad)
     found.needs.update(free.needs)
     found.rests.extend(free.rests)
-    played, every, going, seen = _worlds(files, mine, around, realm, source, dungeon, found)
+    played, every, going, seen = _worlds(files, mine, realm, source, dungeon, found)
     judged = [its for its in played if not its.other and not its.beside]
     said = judge.ask(repo, by, ASK, dungeon, repo, run, json.dumps([its.folder.name for its in played]), json.dumps(
         [its.folder.name for its in judged]))
