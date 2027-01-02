@@ -7,6 +7,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import functools
 import io
+import itertools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -521,6 +522,49 @@ def jobs():
     return dict(zip(found[1::2], found[2::2]))
 
 
+class Passed(unittest.TestCase):
+    """The release jobs are no required checks. One that is fails for them, by this command."""
+    BOTH = "[release-tests][release-sets]"
+
+    def passes(self, needs):
+        with mock.patch.dict(os.environ, NEEDS=json.dumps(needs)), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = suites.main(["passed", "release-tests", "release-sets"])
+        self.assertIn(code, (0, 1), "it gave no answer")
+        self.assertEqual("::error::" in out.getvalue(), code == 1)
+        return code == 0
+
+    def test_each_of_them_passed_or_a_plan_that_ended_well_left_it_out(self):
+        """Every combination of what GitHub may say, and of what it never should."""
+        results = ("success", "failure", "cancelled", "skipped", "", "another", None)
+        skips = ("", "[release-tests]", "[release-sets]", self.BOTH, "[mind]", None)
+        fine = {said for said in itertools.product(results, skips, results, results) if self.passes({
+            "plan": {"result": said[0], "outputs": {"skip": said[1]}},
+            "release-tests": {"result": said[2], "outputs": {}}, "release-sets": {"result": said[3], "outputs": {}}})}
+        self.assertEqual(fine, {*(("success", skip, "success", "success") for skip in skips),
+                                ("success", "[release-tests]", "skipped", "success"),
+                                ("success", "[release-sets]", "success", "skipped"),
+                                ("success", self.BOTH, "skipped", "success"),
+                                ("success", self.BOTH, "success", "skipped"),
+                                ("success", self.BOTH, "skipped", "skipped")})
+
+    def test_a_job_that_is_missing_has_not_passed(self):
+        whole = {"plan": {"result": "success", "outputs": {"skip": self.BOTH}},
+                 "release-tests": {"result": "success"}, "release-sets": {"result": "success"}}
+        self.assertTrue(self.passes(whole))
+        for job in whole:
+            with self.subTest(job=job):
+                self.assertFalse(self.passes({name: said for name, said in whole.items() if name != job}))
+        whole["plan"] = {"result": "success", "outputs": {}}  # it wrote no list
+        self.assertTrue(self.passes(whole))
+        whole["release-sets"] = {"result": "skipped"}
+        self.assertFalse(self.passes(whole))
+
+    def test_it_answers_only_for_suites(self):
+        with mock.patch.dict(os.environ, NEEDS="{}"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(suites.main(["passed"]), 2)
+            self.assertEqual(suites.main(["passed", "release-test"]), 2)
+
+
 class Workflow(unittest.TestCase):
     def test_each_suite_runs_unless_the_plan_names_it(self):
         """`needs` alone would skip a suite when the plan fails, and GitHub counts a skipped required check as
@@ -556,8 +600,20 @@ class Workflow(unittest.TestCase):
     def test_the_other_jobs_always_run(self):
         others = set(jobs()) - ALL
         self.assertEqual(others, {"plan", "shellcheck", "secrets", "main-red", "main-stale"})
-        for job in ("plan", "shellcheck", "secrets"):
+        for job in ("plan", "secrets"):
             self.assertNotRegex(jobs()[job], r"(?m)^    (if|needs):")
+        self.assertIn("\n    if: ${{ always() }}\n", jobs()["shellcheck"])
+
+    def test_the_required_job_ends_with_what_the_release_jobs_said(self):
+        """Whatever its own steps said before, so that neither hides the other. On main both reports wait for the
+        release jobs themselves, and this step would make a failure out of a run that a person cancelled."""
+        *_, last = jobs()["shellcheck"].split("      - ")
+        self.assertEqual(re.sub(r"(?m)^ *#.*\n", "", last).rstrip(), """\
+name: the release jobs passed, or the plan left them out
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/suites.py passed release-tests release-sets""")
 
     def test_a_push_to_main_runs_and_no_run_is_cancelled(self):
         self.assertIn("  push:\n    branches: [main]\n", WORKFLOW)
@@ -643,13 +699,15 @@ class ScriptTests(unittest.TestCase):
                 ran = {job: names[name] for job, names in by_job.items() if names[name]}
                 self.assertEqual((list(ran.values()), set(ran) <= RELEASE), ([1], True), ran)
 
-    def test_no_job_waits_for_the_shellcheck_job_or_for_a_release_job(self):
-        """GitHub counts a skipped job as passed, so one that waited for a job that failed would hide it."""
+    def test_only_the_shellcheck_job_waits_for_the_release_jobs(self):
+        """GitHub counts a skipped job as passed, so one that waited for a job that failed would hide it. This one is
+        never skipped, and fails for them."""
         self.assertLess(RELEASE, set(jobs()))
         for job in jobs().keys() - {"main-red", "main-stale"}:
             with self.subTest(job=job):
                 waits = re.search(r"(?m)^    needs: (.*)$", jobs()[job])
-                self.assertEqual(set(re.findall(r"[\w-]+", waits[1] if waits else "")) - {"plan"}, set())
+                self.assertEqual(set(re.findall(r"[\w-]+", waits[1] if waits else "")) - {"plan"},
+                                 RELEASE if job == "shellcheck" else set())
 
     def test_every_one_is_run_or_named_as_no_test(self):
         there = {path.removeprefix("scripts/tests/") for path in TRACKED if path.startswith("scripts/tests/")}
