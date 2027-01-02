@@ -741,6 +741,23 @@ def snapshot_name(label: str, now: float) -> str:
     return f"mind-{label}-{datetime.fromtimestamp(now):%Y%m%d-%H%M%S}.db"
 
 
+def test_an_old_snapshot_that_cannot_go_costs_neither_the_new_one_nor_the_rest_of_the_prune(
+        tmp_path, store, monkeypatch, caplog):
+    """It may be open in another program. A raise here would have the night make one whole copy after another."""
+    d, real = tmp_path / "snaps", Path.unlink
+    first, second, third = (snapshot(store.conn, d, "night", now=1_788_000_000 + 100 * n) for n in range(3))
+
+    def unlink(self, *a, **kw):
+        if self == first:
+            raise PermissionError(13, "in use")
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    new = snapshot(store.conn, d, "night", keep=2, now=1_788_000_300)
+    assert sorted(d.iterdir()) == [first, third, new]
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("snapshot_not_pruned")]
+    assert line.levelno == logging.WARNING and line.getMessage() == "snapshot_not_pruned: code=PermissionError"
+
+
 def test_each_label_keeps_its_own_snapshots(tmp_path, store):
     """Liveops M2: a night of restarts must not rotate out the pre-go-live snapshot."""
     d = tmp_path / "snaps"

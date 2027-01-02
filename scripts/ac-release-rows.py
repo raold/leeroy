@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from release_checks import boot, gate, machine as machines, maps, proof, running, tables  # noqa: E402
-from release_checks.approvals import Refused  # noqa: E402
+from release_checks.approvals import again, Refused  # noqa: E402
 from release_checks.parts import Parts  # noqa: E402
 from release_checks.steps import Dead, FAILURES, Step, back, go  # noqa: E402
 
@@ -154,12 +155,15 @@ class Release(judged.Release):
     def _keep_records(self, folder: str = RECORDS) -> None:
         """The installers' records. They alone say what may come out again, each part writes them, and no installer
         flushes them. So the newest copy is the one to go back to."""
-        its = {path for part in self.machine.rows["parts"] for path in Path(part["installer"]).parent.glob("*.json")}
-        for path in sorted(its | {self.root / name for name in proof.read(self._proven())["records"]}):
+        named = self.notes.kept("records") if self.notes.holds("records") else []
+        for path in sorted(self._beside() | {self.root / name for name in named}):
             (to := self.out / folder / path.relative_to(self.root)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, pending := to.with_name(f"{to.name}.tmp"))
             flushed(pending)
-            os.replace(pending, to)
+            again(lambda: os.replace(pending, to))
+
+    def _beside(self) -> set[Path]:
+        return {path for part in self.machine.rows["parts"] for path in Path(part["installer"]).parent.glob("*.json")}
 
     def _keep_tables(self) -> None:
         """The tables that this release changes, right before its first part. The servers are down, so nothing but the
@@ -171,13 +175,31 @@ class Release(judged.Release):
         self.notes.keep("tables before", {name: found[name] for name in mine})
 
     def rows(self) -> None:
+        self.notes.keep("records", sorted(proof.read(self._proven())["records"]))  # weeks later the proof may be gone
         self._keep_records("records")
         self._keep_records()
         print(f"  the installers' records from before are in {self.out / 'records'}")
         self.notes.keep("way back", self.command("back", self.out))
+        self.notes.keep("rows at", self.machine.now())  # by this a later release is known, and a later server
         self._keep_tables()
-        self.notes.keep("rows at", self.machine.now())  # by this a later release is known
         self._rows().put(self._keep_records)
+
+    def _server_ran(self) -> bool:
+        """Whether a worldserver has started since the first part, by whoever's hand. From here on it counts as this
+        release's own. It notes its start in the middle of it, so one that runs counts without that, too."""
+        if self.notes.holds("since") or not self.notes.holds("rows at"):
+            return self.notes.holds("since")
+        try:
+            (first,), = self.machine.sql("LoginDatabaseInfo", "SELECT MIN(starttime) FROM uptime WHERE starttime >= "
+                                         f"{int(self.notes.kept('rows at'))}")
+            at = int(first) if first != "NULL" else self.machine.now() if self.machine.servers()["world"] else None
+        except FAILURES as error:
+            raise Refused([f"whether a server has run since the first part can't be asked ({type(error).__name__}), "
+                           "and nothing was changed: the same command, once the database answers"]) from error
+        if at is not None:
+            self.notes.keep("since", at)
+            print("  a server has run since the first part, though this release started none")
+        return at is not None
 
     def _torn(self, path: Path) -> bool:
         """After a power cut a map file may hold anything. Nobody needs it if it is new and no server has read it."""
@@ -185,15 +207,20 @@ class Release(judged.Release):
                 and path.relative_to(self.live).as_posix() not in self.notes.kept("maps before"))
 
     def _records_read(self) -> None:
-        """One that is missing says that nothing is in. Whether that is so, the tables show."""
-        bad = []
-        for copy in sorted((now := self.out / RECORDS).rglob("*.json")):
-            its = self.root / copy.relative_to(now)
+        """One that is missing says that nothing is in. Whether that is so, the tables show. One without a copy came
+        with the part that was cut."""
+        bad, now = [], self.out / RECORDS
+        its = {self.root / copy.relative_to(now) for copy in now.rglob("*.json")}
+        for path in sorted(its | (self._beside() if self.notes.holds("rows at") else set())):
             try:
-                json.loads(its.read_text(encoding="utf-8")) if its.is_file() else None
+                json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
             except ValueError:
-                bad.append(f"{its} can't be read whole, and {copy} is its copy from after the last part that went in "
-                           "or out: put that one in its place, then the same command")
+                copy = now / path.relative_to(self.root)
+                bad.append(f"{path} can't be read whole, and " + (
+                    f"{copy} is its copy from after the last part that went in or out: put that one in its place, then "
+                    "the same command" if copy.is_file() else
+                    "it is new: before the first part there was none. Rename it, to a name that doesn't end in .json, "
+                    "then the same command. The steps page has this case: `back` stops at the map's exit"))
         if bad:
             raise Refused(bad)
 
@@ -202,20 +229,23 @@ class Release(judged.Release):
         before = self.notes.kept("tables before")
         self.machine.dump("WorldDatabaseInfo", now := self.out / "tables-now.sql", sorted(before))
         found = tables.read(now)
-        now.unlink()
+        again(now.unlink)
         return [name for name, sha in before.items() if found.get(name) != sha]
 
     def rows_back(self) -> None:
         """A difference in the world is told: whoever played, and the server itself, may have written there. Where no
         server has run on this release, one in its tables isn't. Nor is one in the map files of before: the server
         would run on it."""
+        ran = self._server_ran()
         if any(self.machine.servers().values()):  # somebody started them between two ways back
             self._stopped()
+        if self._half() and not ran:
+            raise Refused([f"the tables are put back only by half: {self.command('tables', self.out)}"])
         self._records_read()
         self._rows().take_out(self.machine.mysql_runs, self._torn, self._keep_records)
         for path in maps.broken_off(self.live, self.staged):
             try:
-                path.unlink()
+                again(path.unlink)
                 print(f"  {path.name} goes as well: a copy that broke off left it")
             except OSError as error:
                 print(f"  {path} stays ({type(error).__name__}): a copy that broke off left it, and nothing uses it")
@@ -224,7 +254,7 @@ class Release(judged.Release):
             raise Refused([f"{name} isn't there as it was before" + self._where(name, was[name]) for name in bad])
         if more := sorted(now.keys() - was.keys()):
             print(f"  map files that stay, and nothing uses them: {', '.join(more)}")
-        if self.notes.holds("tables before") and not self.notes.holds("since") and (other := self._other_tables()):
+        if self.notes.holds("tables before") and not ran and (other := self._other_tables()):
             raise Refused([f"{', '.join(other)}: not as before the first part, and no server has run since then. So an "
                            "installer's record is older than its rows, and it takes them out no more. This puts these "
                            f"tables back as they were: {self.command('tables', self.out)}"])
@@ -240,14 +270,33 @@ class Release(judged.Release):
             return ""
         return f": {played} is that file. Copy it there, then the same command"
 
+    def _half(self) -> str:
+        """The file with what the tables held, while only some of them may be back."""
+        return self.notes.kept("tables begun") if self.notes.holds("tables begun") else ""
+
+    def _replaced(self, names: list[str]) -> str:
+        """What they hold now, should somebody miss it."""
+        path = next(path for n in itertools.count(1) if not (
+            path := self.out / f"tables-replaced{f'-{n}' * (n > 1)}.sql").exists())
+        self.machine.dump("WorldDatabaseInfo", path, names)
+        flushed(path)
+        tables.read(path)  # refuses one that isn't whole
+        return path.name
+
     def tables_back(self) -> None:
         """For rows that no installer knows any more. Where one still does, its own way back comes first: the exit's
         refuses once the rows aren't those of its record."""
-        if self.notes.holds("since"):
-            raise Refused(["a server has run on this release, so these tables may hold what it wrote"])
-        before, path = self.notes.kept("tables before"), self.out / TABLES
-        if left := self._rows().still_in():
-            raise Refused([f"{', '.join(left)}: still in by the installers' records, so `back` takes them out"])
+        if (how := self.notes.steps().get("rows", "not begun")) not in ("begun", "done"):
+            raise Refused([f"rows: {how}, so nothing of this release is in these tables, and what is may be a later "
+                           "one's"])
+        if self._server_ran():
+            raise Refused(["a server has run since the first part, so these tables may hold what it wrote: this goes "
+                           "to the PM"])
+        before, path, half = self.notes.kept("tables before"), self.out / TABLES, self._half()
+        if not half:  # else they were asked before, and by now one may not find its table
+            self._records_read()
+            if left := self._rows().still_in():
+                raise Refused([f"{', '.join(left)}: still in by the installers' records, so `back` takes them out"])
         if self.machine.mysql_runs():
             raise Refused(["a mysql.exe still runs that may be writing into them: the same command, once it has ended"])
         try:
@@ -259,17 +308,19 @@ class Release(judged.Release):
                            f"{Path(self.notes.kept('dumps')) / WORLD} has these tables as well, from before the stop"])
         if any(self.machine.servers().values()):
             self._stopped()
+        self.notes.keep("tables begun", half := half or self._replaced(sorted(before)))
         self.machine.load("WorldDatabaseInfo", path)
         if other := self._other_tables():
             raise Refused([f"{', '.join(other)}: still not as before the first part"])
-        print(f"{', '.join(before)}: as before the first part. Now the way back goes on: "
-              + self.command("back", self.out))
+        self.notes.keep("tables begun", "")
+        print(f"{', '.join(before)}: as before the first part, and {self.out / half} has what they held until now. Now "
+              f"the way back goes on: {self.command('back', self.out)}")
 
     def _tell_the_world(self) -> None:
         self.machine.dump("WorldDatabaseInfo", now := self.out / "world-after.sql")
         other = tables.differ(tables.read(Path(self.notes.kept("dumps")) / WORLD), tables.read(now))
         now.unlink()  # as big as the one from before
-        mine = proof.read(self._proven())["touched"]
+        mine = self.notes.kept("tables before") if self.notes.holds("tables before") else {}
         print("  live's world is not as in the dump from before: " + ", ".join(
             f"{name} ({how}{', and this release changes that table' * (name in mine)})" for name, how in other.items())
             if other else "  live's world is as in the dump from before")

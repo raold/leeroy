@@ -33,8 +33,19 @@ class RowsMachine(MadeUpMachine):
         self.rows = dict(map_id=725, parts=case.parts, played=str(case.played), beside=[], stays=[STAYS])
         self.mysql, self.left_inside, self.runs = "X:/bin/mysql.exe", [], [("explorer.exe", None)]
         self.instances = 0
+        self.starts = [self.clock - 86_400]  # of every worldserver, as acore_auth's uptime has them
+
+    def script(self, name, *args, **how):
+        if (name, *args) == ("ac-server.sh", "start"):
+            self.starts.append(self.clock)
+        return super().script(name, *args, **how)
 
     def sql(self, database, query):
+        if since := re.fullmatch(r"SELECT MIN\(starttime\) FROM uptime WHERE starttime >= (\d+)", query):
+            if isinstance(self.starts, Exception):
+                raise self.starts
+            return [[str(int(min(after)))] if (after := [at for at in self.starts if at >= int(since[1])]) else
+                    ["NULL"]] if self.starts else []
         if "sql_mode" in query:
             return [["STRICT"]]
         if "SELECT guid FROM characters WHERE map" in query:
@@ -130,6 +141,9 @@ class RowsCase(ReleaseCase):
 
     def change(self, **more):
         (self.installers / "world.json").write_text(json.dumps({**self.now_in(), **more}), encoding="utf-8")
+
+    def no_wait(self):
+        self.patch(records.part("approvals").time, "sleep", lambda _: None)
 
     def done(self):
         return [line for line in self.machine.actions() if not line.startswith("started binary")]
@@ -348,6 +362,7 @@ class BackTest(RowsCase):
                 raise PermissionError("somebody reads it")
             return unlink(path, *args, **how)
         self.patch(Path, "unlink", held)
+        self.no_wait()
         said = self.run_(refuses="(?s)rows: .*No space left.*everything before it was taken back")
         self.assertRegex(said, "7250101.map.cata-tmp stays [(]PermissionError[)]: a copy that broke off left it")
         self.assertTrue(all(self.machine.servers().values()))
@@ -443,6 +458,50 @@ class BackTest(RowsCase):
                       "without what this release had put there", said)
         self.assertNotIn("their inn", said)
         self.assertNotIn("saved instances", said)
+
+    def test_it_needs_nothing_of_the_proof_s_folder(self):
+        """It holds dumps of the whole world, so weeks later somebody deletes it, or the script has another form."""
+        self.write(extra := self.root / "client-patches/extra.json", "1")
+        read = self.rows.proof.read
+        self.patch(self.rows.proof, "read", lambda folder: {
+            **(said := read(folder)), "records": {**said["records"], "client-patches/extra.json": 1}})
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        self.run_()
+        self.write(extra, "2")
+        for path in sorted(self.proof.rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        self.proof.rmdir()
+        self.more = [("creature", ["somebody's"])]
+        self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
+        self.untouched(restarted=True)
+        self.assertEqual((self.out / "records-now/client-patches/extra.json").read_text(encoding="utf-8"), "2")
+
+    def test_a_scanner_that_holds_a_file_for_a_moment_ends_nothing(self):
+        self.no_wait()
+        replace, unlink, held = self.rows.os.replace, Path.unlink, []
+
+        def once(what):
+            if what not in held:
+                held.append(what)
+                raise PermissionError(5, "Access is denied")
+
+        def replaces(of, to):
+            if "records-now" in str(to) and Path(to).exists():
+                once("a record")
+            return replace(of, to)
+
+        def unlinks(path, *args, **how):
+            if path.name.endswith((".cata-tmp", "tables-now.sql")) and path.is_file():
+                once(path.suffix)
+            return unlink(path, *args, **how)
+        self.patch(self.rows.os, "replace", replaces)
+        self.patch(Path, "unlink", unlinks)
+        self.change(halfway="7250101.map")
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        said = self.run_(refuses="(?s)rows: .*No space left.*everything before it was taken back")
+        self.assertEqual(sorted(held), [".cata-tmp", ".sql", "a record"])
+        self.assertIn("7250101.map.cata-tmp goes as well", said)
+        self.untouched(restarted=True)
 
     def test_it_waits_until_the_machine_is_free(self):
         self.run_()
@@ -595,16 +654,172 @@ class CutTest(RowsCase):
         self.run_("back")
         self.untouched(restarted=True)
 
-    def test_the_tables_wait_for_a_mysql_and_for_the_servers(self):
+    def test_the_tables_wait_for_a_mysql_and_stop_what_else_runs(self):
         self.cut(rows=noted(MAP))
         self.run_("back", refuses="creature: not as before the first part")
         self.patch(self.machine, "mysql_runs", lambda: True)
         self.run_("tables", refuses="a mysql.exe still runs that may be writing into them")
         self.assertEqual(self.now_in()["in"], [CREATURES])
         self.patch(self.machine, "mysql_runs", lambda: False)
-        self.machine.script("ac-server.sh", "start")  # somebody started them on these rows
+        stops = self.done().count("server stop")
+        self.patch(self.machine, "servers", lambda: dict(
+            auth=7 if self.done().count("server stop") == stops else None, world=None, mind=None))
         self.run_("tables")
-        self.assertEqual((self.now_in()["in"], any(self.machine.servers().values())), ([], False))
+        self.assertEqual((self.now_in()["in"], self.done().count("server stop")), ([], stops + 1))
+
+    def started(self, row: bool, runs: bool):
+        """Somebody starts the servers by hand on these rows. `row`: it has come so far that it noted its start.
+        `runs`: it still does."""
+        self.machine.wait(60)
+        starts = list(self.machine.starts)
+        self.machine.script("ac-server.sh", "start")
+        if not row:
+            self.machine.starts = starts
+        self.machine.wait(600)
+        if not runs:
+            self.machine.script("ac-server.sh", "stop")
+
+    def test_tables_that_a_server_started_by_hand_has_seen_are_the_pm_s(self):
+        """Nothing in this release's notes says that it ran."""
+        for row, runs in ((True, True), (True, False), (False, True)):
+            with self.subTest(row=row, runs=runs):
+                self.setUp()
+                self.cut(rows=noted(MAP))
+                self.run_("back", refuses="creature: not as before the first part")
+                self.started(row, runs)
+                before = self.done()
+                self.run_("tables", refuses="a server has run since the first part.*this goes to the PM")
+                self.assertEqual((self.now_in()["in"], self.done()), ([CREATURES], before))
+                self.assertEqual(any(self.machine.servers().values()), runs)
+                self.doCleanups()
+
+    def test_the_way_back_only_tells_them_then(self):
+        for row, runs in ((True, True), (True, False), (False, True)):
+            with self.subTest(row=row, runs=runs):
+                self.setUp()
+                self.cut(rows=noted(MAP))
+                self.started(row, runs)
+                said = self.run_("back")
+                self.assertIn("creature (changed, and this release changes that table)", said)
+                self.assertRegex(said, "a server has run since the first part")
+                self.assertNotIn("no server has run", said)
+                self.assertEqual(self.sets(), [f"{SET}-keep"])
+                self.assertTrue(all(self.machine.servers().values()))
+                self.doCleanups()
+
+    def test_a_map_file_that_such_a_server_may_have_read_is_somebody_s(self):
+        self.cut()
+        self.started(row=True, runs=False)
+        (path := self.data / "maps/7250101.map").write_bytes(b"\0" * 7)
+        self.run_("back", refuses="7250101.map was changed since and would stay")
+        self.assertTrue(path.is_file())
+
+    def test_whether_a_server_has_run_needs_an_answer(self):
+        for starts in (OSError("mysql ended with 1"), []):
+            with self.subTest(starts=starts):
+                self.setUp()
+                self.cut(rows=noted(MAP))
+                known, self.machine.starts = self.machine.starts, starts
+                before = self.now_in()
+                for command in ("tables", "back"):
+                    self.run_(command, refuses="whether a server has run since the first part can't be asked")
+                    self.assertEqual(self.now_in(), before)
+                self.machine.starts = known
+                self.run_("back", refuses="creature: not as before the first part, and no server has run since then")
+                self.doCleanups()
+
+    def test_after_a_way_back_that_is_through_the_tables_are_a_later_one_s(self):
+        """Another release puts a dungeon's creatures in, weeks later."""
+        self.change(fails=CREATURES)
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        self.run_(refuses="everything before it was taken back")
+        self.change(**{"in": ["another"]}, rows=noted("another"))
+        before = self.done()
+        self.run_("tables", refuses="rows: undone, so nothing of this release is in these tables")
+        self.assertEqual((self.now_in()["in"], self.done()), (["another"], before))
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_what_the_tables_held_until_then_is_kept(self):
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="creature: not as before the first part")
+        self.write(older := self.out / "tables-replaced.sql", "of an earlier try")
+        dump = self.machine.dump
+        self.patch(self.machine, "dump", lambda database, path, *names: path.write_text("-- cut", encoding="utf-8")
+                   if "replaced" in path.name else dump(database, path, *names))
+        self.run_("tables", refuses="tables-replaced-2.sql is no whole dump")
+        self.assertEqual(self.now_in()["in"], [CREATURES])
+        self.patch(self.machine, "dump", dump)
+        load, flushed, written = self.machine.load, self.rows.flushed, []
+        self.patch(self.rows, "flushed", lambda path: (written.append(path.name), flushed(path)))
+        self.patch(self.machine, "load", lambda *args: (written.append("load"), load(*args)))
+        self.assertIn("tables-replaced-3.sql has what they held until now", self.run_("tables"))
+        self.assertEqual(written, ["tables-replaced-3.sql", "load"])
+        self.assertEqual(older.read_text(encoding="utf-8"), "of an earlier try")
+        self.assertIn(CREATURES, (self.out / "tables-replaced-3.sql").read_text(encoding="utf-8"))
+        self.assertEqual(self.now_in()["in"], [])
+
+    def test_tables_that_came_back_only_by_half_go_on_with_the_same_command(self):
+        """One of them may be gone just then: no installer can read it, and mysqldump ends over it."""
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="creature: not as before the first part")
+        load, dump, installers, half = self.machine.load, self.machine.dump, self.release.installers, []
+
+        def ends(database, path):
+            half.append(1)
+            self.change(**{"in": []})
+            raise OSError("mysql ended with 1")
+
+        def gone(database, path, *names):
+            if half:
+                raise OSError("mysqldump ended with 6")
+            dump(database, path, *names)
+        self.release.installers = lambda argv, **how: types.SimpleNamespace(
+            returncode=1, stdout="", stderr="no such table") if half else installers(argv, **how)
+        self.patch(self.machine, "load", ends)
+        self.patch(self.machine, "dump", gone)
+        with self.assertRaisesRegex(OSError, "mysql ended with 1"):
+            self.run_("tables")
+        self.run_("back", refuses="taking rows back: the tables are put back only by half.* tables --go")
+        self.patch(self.machine, "load", lambda *args: (half.clear(), load(*args)))
+        said = self.run_("tables")
+        self.assertIn("tables-replaced.sql has what they held until now", said)
+        self.assertIn(CREATURES, (self.out / "tables-replaced.sql").read_text(encoding="utf-8"))
+        self.assertFalse((self.out / "tables-replaced-2.sql").exists())
+        self.change(rows=noted(MAP, CREATURES))  # once they are through, the installers are asked again
+        self.run_("tables", refuses=f"{MAP}.sql, {CREATURES}.sql: still in by the installers' records")
+        self.change(rows={}, files={})
+        self.run_("back")
+        self.assertEqual(self.now_in()["in"], [])
+
+    def test_a_cut_right_after_the_tables_were_kept_leaves_a_way_back(self):
+        notes = self.release.notes
+        keep = notes.keep
+        self.patch(notes, "keep", lambda name, what: (keep(name, what), name == "tables before" and self.raises()))
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.started(row=True, runs=False)
+        self.more = [("creature", ["the server's own"])]
+        self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_tables_that_are_back_by_half_are_told_as_well_once_a_server_has_run(self):
+        """`tables` refuses then, so it would be a dead end."""
+        self.cut(rows=noted(MAP))
+        self.release.notes.keep("tables begun", "tables-replaced.sql")
+        self.started(row=True, runs=False)
+        self.assertIn("creature (changed, and this release changes that table)", self.run_("back"))
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_a_record_that_was_torn_before_the_first_part_is_not_called_new(self):
+        """To rename it would say that nothing of it is in."""
+        self.release._keep_records = lambda *_: self.raises()
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        (self.installers / "older.json").write_bytes(b"\0" * 30)
+        self.assertIn("live's world is as in the dump from before", self.run_("back"))
+        self.untouched(restarted=True)
 
     def test_tables_that_aren_t_as_before_even_then_are_no_way_back(self):
         self.cut(rows=noted(MAP))
@@ -662,7 +877,7 @@ class CutTest(RowsCase):
 
     def test_the_tables_come_back_only_where_nothing_else_can_help(self):
         self.there("tables")
-        self.run_("tables", refuses="the notes hold no tables before")  # no part has begun
+        self.run_("tables", refuses="rows: not begun, so nothing of this release is in these tables")
         self.cut()
         self.run_("tables", refuses=f"{MAP}.sql, {CREATURES}.sql: still in by the installers' records, so `back` takes "
                                     "them out")
@@ -674,7 +889,7 @@ class CutTest(RowsCase):
         self.there("tables")
         self.run_()
         self.change(rows={}, files={})
-        self.run_("tables", refuses="a server has run on this release, so these tables may hold what it wrote")
+        self.run_("tables", refuses="a server has run since the first part, so these tables may hold what it wrote")
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
 
     def test_tables_that_were_kept_badly_are_not_put_back(self):
@@ -701,6 +916,23 @@ class CutTest(RowsCase):
         self.assertEqual(self.now_in()["in"], [MAP])  # here the record is the world, too, and the copy is from then
         self.run_("back")
         self.untouched(restarted=True)
+
+    def test_a_new_record_that_the_cut_tore_has_no_copy_and_is_renamed(self):
+        """The exit's first one comes with its part, and the copies are made after a part that is through."""
+        for command in ("back", "tables"):
+            with self.subTest(command=command):
+                self.setUp()
+                self.cut(**dict(rows=noted(MAP)) if command == "tables" else {})
+                if command == "tables":
+                    self.run_("back", refuses="creature: not as before the first part")
+                before = self.now_in()["in"]
+                (its := self.installers / "revise-state.json").write_bytes(b"\0" * 30)
+                self.run_(command, refuses="revise-state.json can't be read whole, and it is new: before the first "
+                                           "part there was none. Rename it, .*doesn't end in .json, then the same com")
+                self.assertEqual(self.now_in()["in"], before)
+                its.rename(its.with_suffix(".after-the-cut"))
+                self.run_(command)
+                self.doCleanups()
 
     def test_one_that_was_torn_by_the_first_part_has_its_copy_from_before(self):
         ran = self.release.installers
