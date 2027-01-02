@@ -27,8 +27,8 @@ DATA = Path(r"{live}\\Data")
 
 def dump_of(world: dict, more=(), only=()) -> str:
     """What mysqldump would say of this made-up world, or of these tables of it."""
-    rows = dict(creature=world["in"], spell_dbc=[world["scale"] or "0"], map_dbc=[int(world["exit"])], item=[5],
-                **dict(more))
+    rows = {**dict(creature=world["in"], spell_dbc=[world["scale"] or "0"], map_dbc=[int(world["exit"])], item=[5]),
+            **dict(more)}
     rows = {name: of for name, of in rows.items() if not only or name in only}
     return HEAD.format(host="h") + "".join(TABLE.format(name=name, counter="", column="", rows="".join(
         f"INSERT INTO `{name}` VALUES ('{row}');\n" for row in of)) for name, of in rows.items()) + END.format(
