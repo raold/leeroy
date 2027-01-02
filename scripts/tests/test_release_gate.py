@@ -3,6 +3,7 @@ sign that can't be read is none (PM, 2026-12-30)."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 from pathlib import Path
@@ -86,6 +87,16 @@ class GateCase(unittest.TestCase):
 
     def shut(self, words, **kw):
         self.assertRegex(self.look(**kw), words)
+
+    def test_only_some_signs_may_be_asked(self):
+        """A way back with the servers down asks who else works on them, and nothing about those who would play."""
+        self.assertIn("only", inspect.signature(self.gate.look).parameters)
+        self.says("human", 1)
+        self.machine.running.append(("cl.exe", None))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            found = self.gate.look(self.machine, True, only=("client", "machine", "locks"))
+        self.assertEqual(found, ["machine: cl.exe runs"])
+        self.assertNotIn("discord", out.getvalue())
 
     def test_a_quiet_evening_is_open(self):
         self.assertEqual(self.look(), "")

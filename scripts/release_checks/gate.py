@@ -96,13 +96,13 @@ SIGNS = dict(owner=_owner, players=_players, client=_client, leases=_leases, rai
              machine=_machine, locks=_locks)
 
 
-def look(machine, mind_down: bool = False) -> list[str]:
+def look(machine, mind_down: bool = False, only: tuple[str, ...] = tuple(SIGNS)) -> list[str]:
     """Every reason why the gate is shut. `mind_down`: this release stopped the mind, so it holds nothing and answers
-    nobody."""
+    nobody. `only`: the signs to look at, if not all."""
     found = []
-    for name, sign in SIGNS.items():
+    for name in only:
         try:
-            bad = sign(machine, mind_down)
+            bad = SIGNS[name](machine, mind_down)
         except (OSError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as error:
             bad = [f"can't be read ({type(error).__name__})"]
         print(f"  {name}: {'; '.join(bad) or 'free'}")

@@ -384,6 +384,7 @@ class Release:
         print("The gate, right before the stop:")
         if found := gate.look(self.machine):
             raise Refused([f"gate: {why}" for why in found])
+        config.ready(self.root, self.out)  # the plan is some minutes old
         shutil.copyfile(self.machine.binaries / "Errors.log", self.out / "errors-before.log")
         self._stopped()
 

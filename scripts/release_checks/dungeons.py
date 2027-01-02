@@ -10,6 +10,7 @@ from .worlds import FOLDER
 
 FIRST = "brc"  # Blackrock Caverns, for which the rule was made: it has rounds and readings, and the others have none
 OTHERS = ("sc", "tjs", "tott")
+LISTED = {"sc": "stonecore"}  # dungeon-clear's name for one in `dc test list`, where it isn't the dojo's
 # A restart test that broke off or was only tried out gets another name from its runner. It is always named, and never
 # the test that a release needs. Such a test kills its worlds, so none of its runs counts.
 TRIED = f"(?:{'|'.join((FIRST, *OTHERS))})-(?:broken-off|trial)"

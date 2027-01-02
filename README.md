@@ -847,7 +847,7 @@ The voice service and the photo worker are optional; their setup is in
 ./ac-update.sh [--dry-run]   # pull core + git modules, rebasing local patches
 ./ac-backup.sh [label]       # mysqldump all four databases; keeps the newest five sets of each label
 ./ac-build.sh                # preflight checks, configure, build
-./ac-release.sh [--native [--build]] [--allow-scripts] [--dry-run] <commit>...  # deploy merged main commits
+./ac-release.sh [--native [--build]] [--allow-scripts] [--edits <folder>] [--dry-run] <commit>...  # deploy merged main commits
 ./ac-server.sh start|stop|status # the game servers and the mind; stops the worldserver cleanly over local SOAP
                              # (only this install's servers, by executable path: never a dojo's)
 ./ac-voice.sh start|stop|status  # the voice service; a stop holds it down until his next login
@@ -913,6 +913,14 @@ The dojo's paths (`patches/dojo/`, `modules/mod-dojo/`, `scripts/dojo/`) are
 refused whatever the flags, since the live branch carries no dojo.
 Both flags acquire the native-build lock, so scripts cannot be replaced during
 a separate native build.
+Uncommitted edits in the live checkout are set aside with `ac-release-edits.py aside`
+and come home with `back`. If the release changes one of the same files, `check`
+merges both in a scratch clone first and runs the tests that name the file;
+`aside --merge` then takes the result along. `ac-release.sh --edits <folder>`
+refuses a release that the edits couldn't come home to: another than the checked
+one, or one that changes a file whose edit was never merged. If the release has to
+go back once they are home, set them aside again first (`aside --undo <folder>`),
+then run the printed rollback, then `back`.
 Commits already in the live branch and confirmed empty cherry-picks are skipped,
 including merge commits whose constituent changes were already released.
 
@@ -979,6 +987,19 @@ something is wrong, what runs now and the command that takes the release back.
 `go` ends with the hash of the server that it left running, in `worldserver.sha256`
 in its folder: a later release that needs the same build asks for it. `after` adds it
 if it is missing.
+
+If the live server already runs the judged build and only the dungeon's rows, map
+files and settings are missing, `ac-release-rows.py` takes its place. It compiles
+nothing and leaves the checkout alone. Its first command puts everything into a
+copy of the live world database, takes it out again and compares every table; no
+release starts without that proof. `check`, `go`, `back` and `after` are as above,
+and releases of rows are taken back newest first. After a power cut `back` may ask
+for `tables`: that puts the changed tables back as they were before the first part,
+unless a server has run on them since.
+
+```bash
+python scripts/ac-release-rows.py prove --go --settings <file> --out <folder> --dump <backup set>  # starts a MySQL of its own
+```
 
 ### CI
 

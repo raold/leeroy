@@ -50,26 +50,29 @@ def check_report(repo, run, digest: str, runs, signed, build: str, dungeon: str,
     """What the release of `dungeon` as `build` rests on. Refused, with every reason, if the sets' report in `run`, the
     one with this hash, is no whole pass, if Strand's runs in `runs` are none, or if a line lacks in `signed`. Where
     that is the stimuli's report, the simpler rule is asked in the place of the sets and the readings, and it takes a
-    line of its own (`simple`). `sql_out` and `live`: as in `lives`, for that rule alone. Where live runs the build
-    already no native code goes in with the rows, so nobody asks for Strand's test."""
+    line of its own (`simple`). `sql_out` and `live`: as in `lives`. That rule needs both for every dungeon but
+    Blackrock Caverns, and whoever gives one of them is asked for both, whatever the report is. Where live runs the
+    build already no native code goes in with the rows, so that rule doesn't ask for Strand's test."""
     files, run, signed = approvals.Files(), Path(run).resolve(), Path(signed)
     if (found := files.sha(run / "report.json")) != digest:
         raise Refused([f"report.json has the sha256 {found}, not {digest}"])
     report = files.record(run / "report.json")
-    without, runs_it = bool(approvals.said(files, signed, "without", "strand")), False
+    without = bool(approvals.said(files, signed, "without", "strand"))
+    other = str(report.get("kind")).endswith("-stim") and dungeon != dungeons.FIRST
     if str(report.get("kind")).endswith("-stim"):
         words = approvals.said(files, signed, "simple")
         mine, sql = simple.check(files, Path(repo), run, report, build, dungeon, signed, words)
-        parts, report = [mine], simple.named(report)
-        if dungeon != dungeons.FIRST or sql_out or live:
-            parts += [lives.rows(files, sql_out and Path(sql_out), sql), lives.runs(files, Path(repo), live, build)]
-            runs_it = dungeon != dungeons.FIRST and live not in (None, lives.BUILDS)
+        parts, report, played = [mine], simple.named(report), "full run"
     else:
         parts, sql = [sets.check(files, Path(repo), run, report, build, dungeon), restart.check(
             files, run, report, dungeon), beside.check(files, run, report, dungeon, signed)], report.get("sql")
         parts.append(stood.check(files, run, report, dungeon, build, signed, [
             line for part in parts for line in part.rests]))
-    if not runs_it:
+        played = "set"
+    if other or sql_out or live:
+        parts += [lives.rows(files, sql_out and Path(sql_out), sql or {}, played),
+                  lives.runs(files, Path(repo), live, build)]
+    if not other or live in (None, lives.BUILDS):
         parts.insert(1, _strand(files, Path(repo), [run.parent, Path(runs)], report, build, without))
     needs = approvals.findings()
     for part in parts:
@@ -116,9 +119,9 @@ COMMANDS = {
         sha="its report's sha256",
         strand="the folder of Strand's runs", build="the judged build's commit",
         dungeon="its key, brc for Blackrock Caverns", approvals="the PM's signed lines"), dict(
-        sql_out="by the simpler rule: the folder with what the rows' installers write with their own --sql-out today",
-        live="by the simpler rule: the folder of the release that put this build onto live, or "
-             f"{lives.BUILDS} if this release builds it")),
+        sql_out="the folder with what the rows' installers write with their own --sql-out today. The simpler rule "
+                "needs it and --live, and whoever gives one of them needs the other",
+        live=f"the folder of the release that put this build onto live, or {lives.BUILDS} if this release builds it")),
     "restart": (_restart, "a finished restart test, as `report` will read it: what lacks in it", dict(
         run="the restart test's folder", of="a run of the same build with a report, the stimuli's or the sets'"), {}),
     "numbers": (_numbers, "the planned patches", dict(

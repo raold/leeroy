@@ -275,6 +275,66 @@ class ReportTest(JudgedCase):
                 self.refused(f"{folder}/{name}: .*twice")
 
 
+class LiveTest(JudgedCase):
+    """A release without a build names the one that put this build onto live, and what the installers write today. By
+    the normal rule nobody else would notice that live runs another server."""
+    def setUp(self):
+        super().setUp()
+        self.exe = self.repo / "build/bin/RelWithDebInfo/worldserver.exe"
+        self.exe.parent.mkdir(parents=True, exist_ok=True)
+        self.exe.write_bytes(b"the server that was built from it")
+        self.live, self.out = self.data / "release-brc", self.data / "sql-out"
+        self.live.mkdir()
+        (self.live / "phases.json").write_text(json.dumps(dict(
+            version=1, steps=dict(release="done"), kept=dict(judged=dict(build=self.build)))), encoding="utf-8")
+        (self.live / "worldserver.sha256").write_text(sha(self.exe), encoding="utf-8")
+        shutil.copytree(self.sql, self.out)
+        self.named = {"--live": str(self.live), "--sql-out": str(self.out)}
+
+    def command(self, argv):
+        return super().command([*argv, *(word for pair in self.named.items() for word in pair)])
+
+    def test_it_is_told_that_live_runs_the_build(self):
+        said = self.goes_on()
+        self.assertIn(f"live runs this build: its worldserver.exe {sha(self.exe)} is the one that was noted after the "
+                      "release in release-brc\n", said)
+        self.assertIn("rows: the installers give the 2 files that the sets were played on: ", said)
+
+    def test_another_server_or_no_such_release_refuses(self):
+        self.exe.write_bytes(b"another one")
+        self.refused("live: its worldserver.exe is .*, and release-brc noted ")
+        self.named["--live"] = str(self.data / "nowhere")
+        self.refused("live: nowhere has no phases.json")
+
+    def test_other_rows_than_the_played_ones_refuse(self):
+        name = sorted(path.name for path in self.out.iterdir())[0]
+        (self.out / name).write_text("-- other\n", encoding="utf-8")
+        self.refused(f"rows: {name} of the installers has the sha256 .*, and the sets were played on ")
+        (self.out / name).write_bytes((self.sql / name).read_bytes())
+        (self.out / "another.sql").write_text("-- nothing\n", encoding="utf-8")
+        self.refused("rows: another.sql lies with the installers' files, and no set was played on it")
+
+    def test_one_of_the_two_alone_asks_for_the_other(self):
+        for left, why in (("--live", "rows: name the folder with the installers' files of today"),
+                          ("--sql-out", "live: does it run this build")):
+            with self.subTest(left=left):
+                self.named = {left: str(self.live if left == "--live" else self.out)}
+                self.refused(why)
+
+    def test_a_report_that_names_no_rows_refuses(self):
+        self.report["sql"] = self.state["sql"] = {}
+        self.refused("judge, again: ValueError: the rows' files are not those that the sets were played on")
+        self.report["sql"] = ...
+        del self.state["sql"]
+        self.refused("judge, again: ")
+
+    def test_strand_is_asked_for_as_ever(self):
+        """Only the simpler rule lets that go where live runs the build already."""
+        for path in self.runs.glob("*-sota-*"):
+            shutil.rmtree(path)
+        self.refused("(?i)strand")
+
+
 class CommitTest(JudgedCase):
     """The build and the commit that judged it."""
 

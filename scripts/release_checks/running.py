@@ -1,9 +1,10 @@
 """Whether the new server lives, and whether it is the one that was judged. Everything here only reads.
 
 A server that doesn't come up or dies raises `Dead`, which takes the release back. Everything else is a finding: by
-then somebody may have played, so what follows from it is the PM's to say."""
+then somebody may have played, so what follows from it is the PM's to say. So is another server in its place."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import re
 import sqlite3
@@ -11,6 +12,7 @@ import subprocess
 import time
 from typing import Callable, NamedTuple
 
+from . import dungeons
 from .approvals import Refused
 from .steps import Dead
 
@@ -32,6 +34,19 @@ class Judged(NamedTuple):
     rows_left: Callable[[], int]  # how many statements the rows' installer would still run
     boot: Callable[[], list[str]]  # what the judge says against the server's start
     health: Callable[[], tuple[int, str]]  # ac-health.sh: how it ended and what it said
+    key: str
+    map_id: int
+
+
+class Played(NamedTuple):
+    """What it has to be after a release without a build."""
+    since: float  # when it was started
+    exe: str  # the program's hash from before
+    keys: list[str]
+    rows_left: Callable[[], int]
+    maps: Callable[[], list[str]]  # what differs between the map that live has now and the played one
+    boot: Callable[[], list[str]]
+    health: Callable[[], tuple[int, str]]
     key: str
     map_id: int
 
@@ -67,8 +82,10 @@ def stays(machine, pid: int, since: float, wait=time.sleep) -> None:
         now = machine.now()
         try:
             if (found := machine.servers()["world"]) != pid:
-                raise Dead([f"the new server (pid {pid}) is gone after {(now - since) / 60:.0f} minutes"
-                            + f", another one runs (pid {found})" * (found is not None)])
+                gone = f"the new server (pid {pid}) is gone after {(now - since) / 60:.0f} minutes"
+                if found is None:
+                    raise Dead([gone])
+                raise Refused([f"{gone}, another one runs (pid {found})"])  # whoever started it may be on it
         except UNREADABLE:
             pass
         if now >= end:
@@ -91,7 +108,19 @@ def _code(machine, judged: Judged) -> list[str]:
     return bad
 
 
-def _config(machine, judged: Judged) -> list[str]:
+def _program(machine, played: Played) -> list[str]:
+    with Path(machine.worldserver).open("rb") as file:
+        bad = ["worldserver.exe isn't the one that the release before this one left"] * (
+            hashlib.file_digest(file, "sha256").hexdigest() != played.exe)
+    began = machine.began(pid) if (pid := machine.servers()["world"]) else None
+    return bad + [f"the server (pid {pid}) isn't from this release's start"] * (began is None or began < played.since)
+
+
+def _maps(_machine, played: Played) -> list[str]:
+    return played.maps()
+
+
+def _config(machine, judged: Judged | Played) -> list[str]:
     """The core writes its first line and what it says of a key through the same logger: without the one, the other's
     absence shows nothing."""
     if not READY.search(log := _log(machine)):
@@ -108,23 +137,23 @@ def _sql(machine, judged: Judged) -> list[str]:
     return [f"{name} was not applied as it is" for name, sha in judged.sql.items() if applied.get(name) != sha.upper()]
 
 
-def _rows(_machine, judged: Judged) -> list[str]:
+def _rows(_machine, judged: Judged | Played) -> list[str]:
     left = judged.rows_left()
     return [f"the installer would run {left} statements more"] if left else []
 
 
-def _boot(_machine, judged: Judged) -> list[str]:
+def _boot(_machine, judged: Judged | Played) -> list[str]:
     return judged.boot()
 
 
-def _listed(machine, judged: Judged) -> list[str]:
-    said = machine.say("dc test list")
-    named = re.search(rf"(?m)^\s+{re.escape(judged.key)}\s.*\(map {judged.map_id}\b", said)
+def _listed(machine, judged: Judged | Played) -> list[str]:
+    said, name = machine.say("dc test list"), dungeons.LISTED.get(judged.key, judged.key)
+    named = re.search(rf"(?m)^\s+{re.escape(name)}\s.*\(map {judged.map_id}\b", said)
     return [] if named and said.startswith("Supported test dungeons") else [
-        f"`dc test list` doesn't name {judged.key} on map {judged.map_id}"]
+        f"`dc test list` doesn't name {name} on map {judged.map_id}"]
 
 
-def _health(machine, judged: Judged) -> list[str]:
+def _health(machine, judged: Judged | Played) -> list[str]:
     ended, said = judged.health()
     lines = [line for line in said.splitlines() if line.strip()]
     fails = [line for line in lines if line.startswith("FAIL")]
@@ -134,12 +163,13 @@ def _health(machine, judged: Judged) -> list[str]:
 
 
 CHECKS = dict(code=_code, config=_config, sql=_sql, rows=_rows, boot=_boot, listed=_listed, health=_health)
+PLAYED = dict(program=_program, config=_config, rows=_rows, maps=_maps, boot=_boot, listed=_listed, health=_health)
 
 
-def look(machine, judged: Judged) -> list[str]:
+def look(machine, judged: Judged | Played, checks: dict = CHECKS) -> list[str]:
     """Every finding against the running server."""
     found = []
-    for name, check in CHECKS.items():
+    for name, check in checks.items():
         try:
             bad = check(machine, judged)
         except (Refused, *UNREADABLE) as error:
