@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: raold <868138+raold@users.noreply.github.com>
-Date: Sat, 2 Jan 2027 05:55:55 -0500
+Date: Sat, 2 Jan 2027 06:16:29 -0500
 Subject: [PATCH] Go for the encounter's foes while the group holds beside them
 
 The Lorewalker's trial wakes two foes beside the group. They look for a target
@@ -8,27 +8,119 @@ only when somebody moves, and the group holds its spot, so both sides waited
 until the run ended. A garrison step can now name its encounter's foes, and the
 leader goes for the nearest that can be attacked while nobody fights.
 ---
- .../Data/DungeonEventRegistry.cpp             |  10 ++
+ .../DungeonClear/Action/DcEngageActions.cpp   |  47 ++++++++
+ .../Data/DungeonEventRegistry.cpp             |  26 ++++
  .../DungeonClear/Data/DungeonEventRegistry.h  |  31 +++++
- t/TestTempleOfTheJadeSerpentEvents.cpp        | 108 ++++++++++++++++++
- 3 files changed, 149 insertions(+)
+ .../Data/Events/DungeonEventTables.h          |   7 ++
+ .../Events/TempleOfTheJadeSerpentEvents.cpp   |   5 +-
+ src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h |   1 +
+ t/TestTempleOfTheJadeSerpentEvents.cpp        | 113 ++++++++++++++++++
+ 7 files changed, 229 insertions(+), 1 deletion(-)
 
+diff --git a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+index 8344baa5..80ec651d 100644
+--- a/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Action/DcEngageActions.cpp
+@@ -1867,6 +1867,37 @@ bool DungeonClearEngageActionBase::DriveDropInHole(EventStep const& step)
+ 
+ namespace
+ {
++    // The foe a garrison's leader goes for now (PickHoldFoe), or null. Only inside
++    // the camp's own circle, so a fight is never walked back to its middle.
++    Creature* HoldFoeToEngage(Player* bot, EventStep const& step)
++    {
++        if (step.holdFoes.empty())
++            return nullptr;
++
++        bool fights = bot->IsInCombat();
++        if (Group* group = bot->GetGroup())
++            for (GroupReference* ref = group->GetFirstMember(); ref && !fights; ref = ref->next())
++                if (Player* member = ref->GetSource())
++                    fights = member->IsInMap(bot) && member->IsAlive() && member->IsInCombat();
++
++        std::vector<Creature*> there;
++        std::vector<HoldFoe> foes;
++        for (uint32 const entry : step.holdFoes)
++        {
++            std::list<Creature*> found;
++            bot->GetCreatureListWithEntryInGrid(found, entry, step.radius * 2.0f);
++            for (Creature* creature : found)
++            {
++                if (!creature->IsAlive() || creature->GetExactDist(step.x, step.y, step.z) > step.radius)
++                    continue;
++                there.push_back(creature);
++                foes.push_back({ entry, bot->IsValidAttackTarget(creature), bot->GetExactDist(creature) });
++            }
++        }
++        int32 const at = PickHoldFoe(step, fights, foes);
++        return at < 0 ? nullptr : there[at];
++    }
++
+     // Is `p` below the given HP / mana rest floors? A non-mana class (warrior /
+     // rogue tank) has GetMaxPower(POWER_MANA) == 0 and is never held on mana. A
+     // 0 threshold means "don't gate on this resource".
+@@ -2316,6 +2347,22 @@ bool DcObjectiveArriveAction::Execute(Event /*event*/)
+                 ClearStall(context);
+                 return true;
+             }
++            // A garrison beside foes that wait for the party (EventStep::holdFoes):
++            // rested and together, the leader goes for the nearest one.
++            if (Creature* foe = HoldFoeToEngage(bot, step))
++            {
++                if (!DcRun::Of(context).Throttled(DcThrottle::HoldFoeLog, 5000))
++                    LOG_INFO("playerbots.dungeonclear",
++                             "[DC:{}] hold foe: {} (entry {}) at {:.1f}yd, nobody fights",
++                             bot->GetName(), foe->GetName(), foe->GetEntry(), bot->GetExactDist(foe));
++                DcMovement::ResolveEscortConflict(bot);
++                SetPhase(context, "objective");
++                // By it, the fight is on whether the foe has noticed him or not, and
++                // whether his swing reaches it or not (a sun hangs above him).
++                if (bot->GetExactDist2d(foe) <= bot->GetCombatReach() + foe->GetCombatReach() + 1.0f)
++                    foe->EngageWithTarget(bot);
++                return EngageDirect(foe);
++            }
+             if (step.kind == EventStepKind::KillCreature && step.engage && step.creatureEntry)
+             {
+                 float const search = step.radius > 0.0f ? step.radius : 250.0f;
 diff --git a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
-index 4f8f1433..7e6ad5b2 100644
+index 4f8f1433..08fb3011 100644
 --- a/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
 +++ b/src/Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.cpp
-@@ -348,6 +348,16 @@ EventBuilder& EventBuilder::WhileHolding(uint32 hookId)
+@@ -5,6 +5,8 @@
+ 
+ #include "DungeonEventRegistry.h"
+ 
++#include <algorithm>
++#include <cstddef>
+ #include <utility>
+ 
+ #include "Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h"
+@@ -348,6 +350,30 @@ EventBuilder& EventBuilder::WhileHolding(uint32 hookId)
      return *this;
  }
  
-+EventBuilder& EventBuilder::EngageWhileHolding(std::vector<uint32> /*entries*/)
++EventBuilder& EventBuilder::EngageWhileHolding(std::vector<uint32> entries)
 +{
++    if (!_ev.steps.empty())
++        _ev.steps.back().holdFoes = std::move(entries);
 +    return *this;
 +}
 +
-+int32 PickHoldFoe(EventStep const& /*step*/, bool /*partyFights*/, std::vector<HoldFoe> const& /*foes*/)
++int32 PickHoldFoe(EventStep const& step, bool partyFights, std::vector<HoldFoe> const& foes)
 +{
-+    return -1;
++    if (partyFights)
++        return -1;
++
++    int32 best = -1;
++    for (std::size_t i = 0; i < foes.size(); ++i)
++    {
++        HoldFoe const& foe = foes[i];
++        if (foe.attackable &&
++            std::find(step.holdFoes.begin(), step.holdFoes.end(), foe.entry) != step.holdFoes.end() &&
++            (best < 0 || foe.distance < foes[best].distance))
++            best = static_cast<int32>(i);
++    }
++    return best;
 +}
 +
  EventBuilder& EventBuilder::UseGO(uint32 goEntry, float searchRadius,
@@ -90,8 +182,61 @@ index 2d43f761..693b4719 100644
      EventBuilder& UseGO(uint32 goEntry, float searchRadius = 0.0f,
                          float x = 0.0f, float y = 0.0f, float z = 0.0f);
      // Skip the LAST-added UseGO's click when the map's InstanceScript already
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+index ca43c298..84f9c7a5 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/DungeonEventTables.h
+@@ -2413,6 +2413,13 @@ namespace DcTempleOfTheJadeSerpent
+     constexpr uint32 NPC_NODDING_TIGER  = 59544;
+     constexpr uint32 NPC_HAUNTING_SHA   = 59555;  // three
+     constexpr uint32 NPC_LIBRARY_SHA    = 59598;  // Lesser Sha, ten
++    // The Lorewalker's two stories: the trial's foes; or Zao's five suns, the
++    // Haunting Sha each lets out, and Zao, whom the last of those turns.
++    constexpr uint32 NPC_STRIFE   = 59051;
++    constexpr uint32 NPC_PERIL    = 59726;
++    constexpr uint32 NPC_SUN      = 56915;
++    constexpr uint32 NPC_SUNS_SHA = 58856;
++    constexpr uint32 NPC_ZAO      = 58826;
+     // The courtyard's seventeen, and Liu's Minions after her.
+     constexpr uint32 NPC_MINION         = 57109;  // Minion of Doubt
+     constexpr uint32 NPC_COURTYARD_SHA  = 58319;  // Lesser Sha, fourteen
+diff --git a/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp b/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
+index 5820e5bc..092b3a29 100644
+--- a/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
++++ b/src/Ai/Dungeon/DungeonClear/Data/Events/TempleOfTheJadeSerpentEvents.cpp
+@@ -67,7 +67,9 @@ void RegisterTempleOfTheJadeSerpentEvents(std::vector<DungeonEvent>& out)
+     // The Scroll's death starts the story; the hold ends on the Lorewalker's
+     // DONE, and his slot back at NOT_STARTED (a wipe; FAIL, too, should the
+     // script ever set it) rewinds the event to the Scroll, which the wipe has
+-    // brought back.
++    // brought back. The trial's foes wake and wait for the party, so the leader
++    // goes for them; the suns' story is in the list only as a net, since its
++    // suns fight whoever killed the Scroll on its spot.
+     out.push_back(EventBuilder(MAP_ID, EVENT_SCROLL, "The Scroll and the Lorewalker's story")
+                       .Anchored(ORDER_SCROLL)
+                       .Persistent()
+@@ -75,6 +77,7 @@ void RegisterTempleOfTheJadeSerpentEvents(std::vector<DungeonEvent>& out)
+                           .Timeout(SCROLL_TIMEOUT_MS)
+                       .MoveToHoldUntilBossState(SCROLL_X, SCROLL_Y, SCROLL_Z, STORY_RADIUS, SLOT_LOREWALKER,
+                                                 DcBossStateBit(DONE))
++                          .EngageWhileHolding({ NPC_STRIFE, NPC_PERIL, NPC_SUN, NPC_SUNS_SHA, NPC_ZAO })
+                           .RestartOnBossState(DcBossStateBit(NOT_STARTED) | DcBossStateBit(FAIL))
+                           .Timeout(STORY_TIMEOUT_MS)
+                       .Build());
+diff --git a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+index 4c0d248f..f2aae7fb 100644
+--- a/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
++++ b/src/Ai/Dungeon/DungeonClear/Util/DcThrottle.h
+@@ -102,6 +102,7 @@ enum class DcThrottle : uint8
+     BrdEventLog,         // the Blackrock Depths Upper City hooks' waiting lines
+     BrdTorchWarn,        // "no Flame Keeper respawned" WARN (once per torch wait)
+     EventLeashLog,       // an event's pack-leash hold line (DungeonEvent::packLeash)
++    HoldFoeLog,          // the leader's line when he goes for a hold's foe (EventStep::holdFoes)
+     UbrsEventLog,        // the Upper Blackrock Spire hooks' waiting lines
+ 
+     // --- action floors (time only) -----------------------------------------
 diff --git a/t/TestTempleOfTheJadeSerpentEvents.cpp b/t/TestTempleOfTheJadeSerpentEvents.cpp
-index 00539a9f..d9be01a8 100644
+index 00539a9f..9ecd3939 100644
 --- a/t/TestTempleOfTheJadeSerpentEvents.cpp
 +++ b/t/TestTempleOfTheJadeSerpentEvents.cpp
 @@ -15,6 +15,7 @@
@@ -102,12 +247,14 @@ index 00539a9f..d9be01a8 100644
  #include "Ai/Dungeon/DungeonClear/Data/DungeonBossInfo.h"
  #include "Ai/Dungeon/DungeonClear/Data/DungeonEventRegistry.h"
  #include "Ai/Dungeon/DungeonClear/Overrides/BossRosterRegistry.h"
-@@ -374,6 +375,113 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
+@@ -374,6 +375,118 @@ TEST(TempleOfTheJadeSerpentEvents, TheStoryIsHeldUntilTheLorewalkerIsDone)
          EXPECT_LE(Dist3d(hold.x, hold.y, hold.z, p.x, p.y, p.z) + 2.0f, hold.radius) << p.x << ", " << p.y;
  }
  
-+// The story's own foes. They wake beside the group and wait for it, so the group has to go for them itself: seed 102 of
-+// the first played runs stood 24 to 30 yd from the trial's two for ten minutes, nobody hurt (2027-01-02).
++// The story's own foes. The trial's two wake beside the group and wait for it, so the group has to go for them itself:
++// seed 102 of the first played runs stood 24 to 30 yd from them for ten minutes, nobody hurt (2027-01-02). The suns and
++// Zao are only a net. They hang within sight of whoever fights the Scroll on its spot, so the group is in their fight
++// before the hold begins (seed 992, the same day); where the Scroll came to the group, as in seed 102, they do not.
 +namespace
 +{
 +    constexpr std::uint32_t STRIFE = 59051;
@@ -173,9 +320,10 @@ index 00539a9f..d9be01a8 100644
 +    EXPECT_EQ(PickHoldFoe(hold, false, { { OSONG, true, 4.0f }, { PERIL, true, 24.3f } }), 1);
 +}
 +
-+// The suns are left to ranged damage dealers by playerbots' own rule (TjsRules::SunsRank), and nobody else starts them:
-+// a group of melee stands below them for good. So the leader goes for each, whoever is in the group, the highest too.
-+TEST(TempleOfTheJadeSerpentEvents, TheSunsAreStartedWithoutARangedDamageDealer)
++// The net: nobody fights, and the suns are up. Playerbots' own rule sends only ranged damage dealers at them
++// (TjsRules::SunsRank), so without one the leader starts each, the highest too. Whether such a group can bring that one
++// down is another question.
++TEST(TempleOfTheJadeSerpentEvents, TheSunsAndZaoAreANetForAGroupThatFightsNobody)
 +{
 +    EventStep const hold = StoryHold();
 +    std::vector<HoldFoe> suns = { { SUN, true, 26.7f }, { SUN, true, 21.8f }, { SUN, true, 22.3f },
@@ -208,8 +356,10 @@ index 00539a9f..d9be01a8 100644
 +                                    "step.kind == EventStepKind::KillCreature && step.engage"));
 +    EXPECT_TRUE(SourceText::InOrder(SourceText::From(source, "if (Creature* foe = HoldFoeToEngage(bot, step))"),
 +                                    "foe->EngageWithTarget(bot);", "return EngageDirect(foe);"));
++    EXPECT_TRUE(SourceText::Has(source, "\"[DC:{}] hold foe: {} (entry {}) at {:.1f}yd, nobody fights\""));
 +    std::string const pick = SourceText::Between(source, "Creature* HoldFoeToEngage(", "PickHoldFoe(");
-+    EXPECT_TRUE(SourceText::Has(pick, "member->IsInMap(bot) && member->IsAlive() && member->IsInCombat()"));
++    EXPECT_TRUE(SourceText::Has(pick, "fights = member->IsInMap(bot) && member->IsAlive() && member->IsInCombat();"));
++    EXPECT_TRUE(SourceText::Has(source, "PickHoldFoe(step, fights, foes)"));
 +    EXPECT_TRUE(SourceText::Has(pick, "bot->IsValidAttackTarget(creature)"));
 +}
 +
