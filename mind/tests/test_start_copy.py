@@ -360,6 +360,52 @@ def test_a_left_over_that_cannot_go_is_named_and_the_start_goes_on(data, monkeyp
     assert f"snapshot_partial_kept: file={OURS[0]} bytes=3 error=PermissionError" in caplog.text
 
 
+def test_a_snapshots_folder_that_cannot_be_listed_does_not_stop_the_start(data, monkeypatch, caplog):
+    """Only old left-overs stay then: the copy is still made, and says by itself when it can't be."""
+    folder = data / "snapshots"
+    folder.mkdir()
+    (folder / OURS[0]).write_bytes(b"xyz")
+    real, asked = Path.iterdir, []
+
+    def iterdir(self):
+        if self == folder and not asked:
+            asked.append(self)
+            raise PermissionError(13, "no right to list it", str(folder))
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+    async def go():
+        async with service(data) as (_, apps):
+            await until(lambda: apps and apps[0].running and last_copy(data))
+    with caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        run(go())
+    assert asked and last_copy(data)["code"] is None
+    assert [n for n in copies(data) if n.endswith(".db")]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("snapshot_partial_")]
+    assert lines == ["snapshot_partial_kept: error=PermissionError"]
+
+
+@pytest.mark.parametrize("look", ["is_symlink", "is_file", "stat"])
+def test_a_left_over_that_cannot_be_looked_at_keeps_no_other_one(data, monkeypatch, caplog, look):
+    folder = data / "snapshots"
+    folder.mkdir()
+    for name in OURS:
+        (folder / name).write_bytes(b"xyz")
+    real = getattr(Path, look)
+
+    def fails(self, *a, **kw):
+        if self.name == OURS[0]:
+            raise OSError(5, "the disk can't read it")
+        return real(self, *a, **kw)
+    with monkeypatch.context() as patched, caplog.at_level(logging.INFO, logger="leeroy_mind"):
+        patched.setattr(Path, look, fails)
+        startcopy.clear_left_overs(folder)
+    assert copies(data) == [OURS[0]]
+    lines = [r.getMessage() for r in caplog.records]
+    assert f"snapshot_partial_kept: file={OURS[0]} bytes=null error=OSError" in lines
+    assert len([line for line in lines if line.startswith("snapshot_partial_cleared")]) == len(OURS) - 1
+
+
 def test_a_left_over_that_vanishes_by_itself_does_not_stop_the_start(data, monkeypatch):
     folder = data / "snapshots"
     folder.mkdir()
