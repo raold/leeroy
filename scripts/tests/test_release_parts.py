@@ -148,7 +148,7 @@ class CheckTest(PartsTest):
         """Python's own error for it is none that a release takes anything back for."""
         self.ask("put")
         for what, old in (("left", "problems: none"), ("take_out", "  kept: none")):
-            for new in ("[creature 7]", "['a', (]", "[7 7]"):
+            for new in ("[creature 7]", "['a', (]", "[creature]"):
                 with self.subTest(what=what, new=new):
                     self.run_ = lambda argv, old=old, new=new, **how: self.says(
                         release_parts.run(argv, **how), old, old.replace("none", new))
@@ -233,7 +233,8 @@ class TakeOutTest(PartsTest):
                     self.ask("put")
                     self.assertEqual(self.ask("take_out"), "")
                     self.nothing_in()
-                    self.assertRegex(self.said, "the installer's note on .* is settled")
+                    was = "was done" if how == "applied" or name in (MAP, CREATURES) else "was not done"
+                    self.assertRegex(self.said, f"the installer's note on .* is settled: what it had .* {was}\n")
 
     def test_one_that_was_cut_off_in_its_way_back_goes_on_from_there(self):
         """The same installers settle that note, and by then the rows may be out or still in."""

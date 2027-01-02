@@ -221,6 +221,11 @@ class ProveTest(ProofCase):
         self.assertEqual([server.did for server in MadeUpServer.made], [[]])
         self.machine.rows["beside"].append("tools/rooms.py")
         self.prove()
+        (self.out / "proof.json").unlink()
+        script.write_text(script.read_text(encoding="utf-8") + 'WAYS = DATA.with_name("ways.json")\n', encoding="utf-8")
+        self.put("tools/ways.json", "{}")
+        self.before = self.files()
+        self.prove("exit.py names ways.json, and tools/ways.json isn't in `beside`")
 
     def test_a_server_that_a_killed_proof_left_is_named(self):
         self.put(pid := self.out / "proof/mysql/mysqld.pid", "4711")
@@ -333,7 +338,8 @@ class FitsTest(ProofCase):
         self.assertEqual(self.against(), "")
         file.write_text(json.dumps({**world, "rows": {"creature": {}}, "scale note": None}), encoding="utf-8")
         self.assertEqual(self.against(), "")  # as a release that was taken back leaves it
-        for change in ({"in": ["another"]}, {"rows": release_parts.noted("another")}, {"files": {}}):
+        for change in ({"in": ["another"]}, {"rows": release_parts.noted("another")}, {"files": {}}, {"more": []},
+                       {"more": 0}):
             with self.subTest(change=change):
                 file.write_text(json.dumps({**world, **change}), encoding="utf-8")
                 self.assertRegex(self.against(), "world.json: the installer's record isn't the one of the proof")

@@ -152,11 +152,8 @@ class Release(judged.Release):
     def _keep_records(self, folder: str = RECORDS) -> None:
         """The installers' records. They alone say what may come out again, each part writes them, and no installer
         flushes them. So the newest copy is the one to go back to."""
-        said = proof.read(self._proven())
-        folders = {Path(part["installer"]).parent for part in self.machine.rows["parts"]}
-        made = {path for folder_ in folders for path in folder_.glob("*.json")  # some begin with their first part
-                if path.relative_to(self.root).as_posix() not in said["sources"]}
-        for path in sorted(made | {self.root / name for name in said["records"]}):
+        its = {path for part in self.machine.rows["parts"] for path in Path(part["installer"]).parent.glob("*.json")}
+        for path in sorted(its | {self.root / name for name in proof.read(self._proven())["records"]}):
             (to := self.out / folder / path.relative_to(self.root)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, pending := to.with_name(f"{to.name}.tmp"))
             flushed(pending)

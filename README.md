@@ -985,7 +985,8 @@ files and settings are missing, `ac-release-rows.py` takes its place. It compile
 nothing and leaves the checkout alone. Its first command puts everything into a
 copy of the live world database, takes it out again and compares every table; no
 release starts without that proof. `check`, `go`, `back` and `after` are as above,
-and releases of rows are taken back newest first.
+and releases of rows are taken back newest first. After a power cut `back` may ask
+for `tables`: that puts the changed tables back as they were before the first part.
 
 ```bash
 python scripts/ac-release-rows.py prove --go --settings <file> --out <folder> --dump <backup set>  # starts a MySQL of its own

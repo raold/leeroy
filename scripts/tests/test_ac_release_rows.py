@@ -320,6 +320,45 @@ class BackTest(RowsCase):
         self.assertIn(b"newer", self.bytes()["playerbots.conf"])
         self.assertEqual(self.now_in()["in"], [])
 
+    def test_nor_does_it_stop_a_way_back_that_goes_on_later(self):
+        """The config was never written, and the first way back came to its end elsewhere."""
+        script, start_old = self.machine.script, self.release.start_old
+
+        def edits(name, *args, **how):
+            if (name, args) == ("ac-server.sh", ("stop",)):
+                self.put(self.bots, "newer\n")
+            return script(name, *args, **how)
+
+        def fails():
+            raise self.refused_(["no database"])
+        self.machine.script, self.release.start_old = edits, fails
+        self.run_(refuses="(?s)configs: .*edited since.*no database")
+        self.release.start_old = start_old
+        self.run_("back")
+        self.assertTrue(all(self.machine.servers().values()))
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
+    def test_what_can_t_be_deleted_is_told_and_keeps_no_server_down(self):
+        self.change(halfway="7250101.map")
+        self.patch(self.rows.proof, "against", lambda *_: [])
+        unlink = Path.unlink
+
+        def held(path, *args, **how):
+            if path.name.endswith(".cata-tmp"):
+                raise PermissionError("somebody reads it")
+            return unlink(path, *args, **how)
+        self.patch(Path, "unlink", held)
+        said = self.run_(refuses="(?s)rows: .*No space left.*everything before it was taken back")
+        self.assertRegex(said, "7250101.map.cata-tmp stays [(]PermissionError[)]: a copy that broke off left it")
+        self.assertTrue(all(self.machine.servers().values()))
+
+    def test_with_one_of_the_servers_down_the_gate_is_asked_for_everything(self):
+        self.run_()
+        self.machine.dead_after, self.looks[:] = self.machine.clock - 1, []
+        self.shut = ["owner: in the game"]
+        self.run_("back", refuses="gate: owner: in the game")
+        self.assertEqual(self.looks, [dict(mind_down=False)])
+
     def test_a_server_that_dies_takes_it_back_by_itself(self):
         self.machine.dead_after, start_old = self.machine.clock + 300, self.release.start_old
 
@@ -556,6 +595,46 @@ class CutTest(RowsCase):
         self.run_("back")
         self.untouched(restarted=True)
 
+    def test_the_tables_wait_for_a_mysql_and_for_the_servers(self):
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="creature: not as before the first part")
+        self.patch(self.machine, "mysql_runs", lambda: True)
+        self.run_("tables", refuses="a mysql.exe still runs that may be writing into them")
+        self.assertEqual(self.now_in()["in"], [CREATURES])
+        self.patch(self.machine, "mysql_runs", lambda: False)
+        self.machine.script("ac-server.sh", "start")  # somebody started them on these rows
+        self.run_("tables")
+        self.assertEqual((self.now_in()["in"], any(self.machine.servers().values())), ([], False))
+
+    def test_tables_that_aren_t_as_before_even_then_are_no_way_back(self):
+        self.cut(rows=noted(MAP))
+        self.run_("back", refuses="creature: not as before the first part")
+        self.patch(self.machine, "load", lambda *_: None)
+        self.run_("tables", refuses="creature: still not as before the first part")
+
+    def test_a_record_that_is_gone_is_shown_by_the_tables(self):
+        """It says that nothing is in, and an installer begins a new one."""
+        self.cut()
+        self.write(self.installers / "state.json", "{}")
+        self.release._keep_records()
+        (self.installers / "state.json").unlink()
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_a_config_that_was_edited_after_the_cut_is_named_first(self):
+        """Its step only began, so each config may be the old one or the new one."""
+        write = self.release.configs
+        self.release.configs = lambda: (write(), self.raises())
+        with self.assertRaises(PowerCut):
+            self.run_()
+        self.release = self.a_release(self.out)
+        self.put(self.bots, "newer\n")
+        self.run_("back", refuses="^playerbots.conf was edited since")
+
+    @staticmethod
+    def raises():
+        raise PowerCut
+
     def test_what_the_old_server_wrote_after_the_dump_is_no_such_difference(self):
         """It runs until the stop. Compared with the dump, its rows would keep the servers down for good."""
         script = self.machine.script
@@ -662,6 +741,8 @@ class CutTest(RowsCase):
         (path := self.data / "maps/7250101.map").write_bytes(b"\0" * 7)
         self.run_("back", refuses="7250101.map was changed since and would stay")
         self.assertTrue(path.is_file())
+        path.unlink()
+        self.run_("back", refuses="7250101.map isn't there as it was before$")  # and no played file is that one
 
 
 class SharedTest(RowsCase):
