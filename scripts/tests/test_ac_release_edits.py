@@ -89,6 +89,16 @@ class Checkout(unittest.TestCase):
     def refused(self, words, command, *more):
         self.assertRegex(self.run_it(command, *more, rc=1), f"REFUSED: .*{words}")
 
+    def damaged(self, file, change, words, *command):
+        """What is said to a record in which a hand or a bad disk changed this. Nothing else changes."""
+        kept, before = file.read_bytes(), self.state()
+        record = json.loads(kept)
+        change(record)
+        file.write_text(json.dumps(record), encoding="utf-8")
+        self.refused(words, *command)
+        self.assertEqual(self.state(), before)
+        file.write_bytes(kept)
+
     def release(self, name="modules/mod-leeroy/src/a.cpp", data=b"released\n"):
         self.put(self.root / name, data)
         self.git("commit", "-qm", "Released", "--", name)
@@ -353,6 +363,60 @@ class EditsTest(Checkout):
         self.run_it("back")
         self.assertEqual({(self.root / name).read_bytes() for name in names}, {b"mine\n"})
 
+    def test_a_save_between_any_two_looks_is_not_written_over(self):
+        """Git's answer lacks the first one, and the second comes while the copy is made ready."""
+        status, copyfile = self.script._status, shutil.copyfile
+        name, left = self.root / "mind/lf.py", []
+
+        def saves():
+            if left:
+                left.pop()
+                self.put(name, b"saved just now\n")
+
+        def asked(root):
+            said = status(root)
+            saves()
+            return said
+
+        def copied(source, target):
+            copyfile(source, target)
+            if Path(source).name == "0001":
+                saves()
+        for when, its in (("git was asked", patch.object(self.script, "_status", asked)),
+                          ("the copy was ready", patch.object(self.script.shutil, "copyfile", copied))):
+            with self.subTest(when):
+                self.out = self.root / "release" / when.replace(" ", "-")
+                self.put(self.root / "mind/app.py", b"mine\n")
+                self.put(name, b"mine\n")
+                self.run_it("aside")
+                left.append(1)
+                with its:
+                    self.refused("mind/lf.py was saved just now", "back")
+                self.assertEqual(name.read_bytes(), b"saved just now\n")
+                self.assertEqual(self.script.state(self.out), "away")
+                self.git("checkout", "-q", "--", "mind/lf.py")
+                self.run_it("back")
+                self.assertEqual(name.read_bytes(), b"mine\n")
+
+    def test_what_a_kill_left_of_a_read_only_file_is_no_hindrance(self):
+        before = self.edit()
+        self.run_it("aside")
+        self.put(self.out / "pending", b"left\n")
+        (self.out / "pending").chmod(0o400)
+        self.run_it("back")
+        self.assertEqual(self.state(), before)
+
+    def test_a_file_in_place_of_a_folder_refuses(self):
+        """Git puts the folder back as it clears the checkout, and then the file has no place to come home to."""
+        self.put(self.root / "mind/deep/a.py", b"a\n")
+        self.git("add", "mind/deep/a.py")
+        self.git("commit", "-qm", "A folder")
+        shutil.rmtree(self.root / "mind/deep")
+        self.put(self.root / "mind/deep", b"mine\n")
+        before = self.state()
+        self.refused("mind/deep: in place of a folder", "aside")
+        self.assertEqual(self.state(), before)
+
     def test_it_says_so_if_the_checkout_didn_t_come_back_as_it_was(self):
         self.edit()
         self.run_it("aside")
@@ -389,6 +453,54 @@ class EditsTest(Checkout):
         self.assertEqual(self.state(), clean)
         (self.out / "edits.json").write_text("{}", encoding="utf-8")
         self.refused("can be read", "back")
+
+    DAMAGE = {"no state": lambda record: record["files"][0].update(state=None),
+              "an empty state": lambda record: record["files"][0].update(state=""),
+              "no hash": lambda record: record["files"][0].update(sha=None),
+              "no copy": lambda record: record["files"][0].update(copy=None),
+              "a row twice": lambda record: record["files"].append(record["files"][0])}
+
+    def test_a_record_with_one_other_value_refuses_before_anything_is_written(self):
+        """Some of them would read as "nothing to do", and the edit would be gone without a word."""
+        self.edit()
+        self.run_it("aside")
+        for what, change in {**self.DAMAGE, "a row less": lambda record: record["files"].pop(),
+                             "home already": lambda record: record.update(home=True),
+                             "another index": lambda record: record["files"][0].update(index="0"),
+                             "no stash": lambda record: record.update(stash=None),
+                             "the first version": lambda record: record.update(version=1),
+                             "a version to come": lambda record: record.update(version=3)}.items():
+            with self.subTest(what):
+                self.damaged(self.out / "edits.json", change, "no edits that can be read", "back")
+        self.run_it("back")
+
+    def first_version(self):
+        """Its record as scripts before this one wrote it: without a sum over itself."""
+        file = self.out / "edits.json"
+        record = json.loads(file.read_text(encoding="utf-8"))
+        record.pop("sum", None)
+        file.write_text(json.dumps(dict(record, version=1)), encoding="utf-8")
+
+    def test_a_folder_of_the_first_version_still_comes_home(self):
+        before = self.edit()
+        self.run_it("aside")
+        self.first_version()
+        self.assertEqual(self.script.state(self.out), "away")
+        self.run_it("back")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.script.state(self.out), "home")
+        self.assertIn("already back", self.run_it("back"))
+
+    def test_a_damaged_record_of_the_first_version_refuses_too(self):
+        self.edit()
+        self.run_it("aside")
+        self.first_version()
+        for what, change in {**self.DAMAGE, "no mode": lambda record: record["files"][0].pop("mode"),
+                             "a deleted file with a hash": lambda record: next(
+                                 row for row in record["files"] if "D" in row["state"]).update(sha="0" * 64),
+                             "merged files": lambda record: record.update(onto=dict(tree="0" * 40, files=[]))}.items():
+            with self.subTest(what):
+                self.damaged(self.out / "edits.json", change, "no edits that can be read", "back")
 
 
 class MergeTest(Checkout):
@@ -619,6 +731,32 @@ def test_fine():
         self.assertIn(str(where), said)
         self.assertEqual(where.read_bytes(), self.BOTH)
 
+    def test_a_reader_speaks_only_for_what_they_were_shown(self):
+        """`--read` is a name: what was merged since, nobody has read."""
+        self.write(self.root, {"README.md": self.MINE})
+        self.rehearse({"README.md": self.THEIRS})
+
+        def shown(text):
+            self.refused_check("nobody was shown README.md as it is merged now: read it .*--read README.md",
+                               "--read", "README.md")
+            self.assertEqual((self.plan / "read/README.md").read_bytes(), text)
+        shown(self.BOTH)
+        mine, both = (text.replace(b"line 3\n", b"mine too\n") for text in (self.MINE, self.BOTH))
+        self.write(self.root, {"README.md": mine})
+        shown(both)
+        theirs, both = (text.replace(b"line 11\n", b"theirs too\n") for text in (self.THEIRS, both))
+        self.rehearse({"README.md": theirs})
+        shown(both)
+        self.assertFalse(self.seen.exists())
+        self.check("--read", "README.md")
+
+    def test_a_file_with_a_passed_test_needs_no_reader(self):
+        """The log would say that no passed test speaks for it."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.put(self.plan / "read" / self.TALK, self.BOTH)
+        self.refused_check(f"a test that names {self.TALK} passed, so it needs no --read", "--read", self.TALK)
+
     def test_a_test_that_was_skipped_proves_nothing(self):
         """On the owner's machine a whole test file says `9 skipped`, for want of a browser."""
         skips = {"one test": b"def test_talk(): pytest.skip('no browser')\n",
@@ -641,6 +779,29 @@ def test_fine():
         self.rehearse({"README.md": self.THEIRS})
         self.check()
         self.run_it("aside", "--merge", self.plan)
+
+    def test_an_edit_that_the_release_brings_with_more_is_none_any_more(self):
+        """Git's answer is the release's file, so no line of the owner's can be missing."""
+        _, after = self.merged({self.TALK: self.MINE, self.FAR: b"mine\n"}, {self.TALK: self.BOTH})
+        self.assertEqual(after[0], {f" M {self.FAR}"})
+        self.assertEqual(self.bytes_of(self.TALK, self.FAR), {self.TALK: self.BOTH, self.FAR: b"mine\n"})
+
+    def test_a_file_without_a_place_in_the_release_refuses_before_it(self):
+        for name, brought, kind in (("mind/new", "mind/new/deep.py", "folder"),
+                                    ("mind/new/deep.py", "mind/new", "file")):
+            with self.subTest(name):
+                words = f"{name} has no place in the release: mind/new is a {kind} there"
+                self.write(self.root, {name: b"mine\n"})
+                self.rehearse({brought: b"theirs\n"})
+                self.refused_check(words)
+                self.run_it("aside")
+                self.real({brought: b"theirs\n"})
+                clean = self.state()
+                self.refused(words, "back")
+                self.assertEqual(self.state(), clean)
+                self.assertEqual(self.script.state(self.out), "away")
+            self.remove(self.root)
+            self.setUp()
 
     def refused_check(self, words, *more):
         before = self.state()
@@ -729,6 +890,22 @@ def test_fine():
         asked, _, more = self.asked()
         self.assertIsNone(more)
         self.assertIn("--maxfail=0", asked)
+
+    def leaving(self, last):
+        """A merged file whose test does this as its run ends."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS, "mind/tests/test_talk.py":
+                       b"import atexit, os, pathlib, sys\n# from leeroy_mind import talk\n"
+                       b"def test_talk(): pass\ndef bye():\n    " + last + b"\natexit.register(bye)\n"})
+
+    def test_a_last_word_on_the_other_stream_is_not_the_count(self):
+        self.leaving(b"sys.stdout.flush(); os.write(2, b'bye')")
+        self.assertRegex(self.check(), r"tests of mind on the merged tree: \d passed")
+
+    def test_a_damaged_report_of_the_tests_is_an_answer(self):
+        self.leaving(b"[pathlib.Path(arg.partition('=')[2]).write_text('<damaged') "
+                     b"for arg in sys.argv if arg.startswith('--junitxml=')]")
+        self.refused_check("the tests of mind left no report that can be read")
 
     def test_a_save_during_the_merge_is_an_edit_since(self):
         self.write(self.root, {self.TALK: self.MINE})
@@ -848,6 +1025,7 @@ def test_fine():
         known = self.known_case(
             {self.HELP: b"def h(): return 1\n", self.TEST: test}, {self.TEST: test + b"    assert N == 1\n"},
             {self.HELP: b"def h(): return 2\n", self.TEST: test.replace(b"N = 1", b"N = 2")})
+        self.refused_check(f"no test that names {self.TEST} passed", *known)
         self.refused_check("test_use fails neither", *known, "--read", self.TEST)
 
     def test_a_fault_in_front_of_a_known_one_is_not_known(self):
@@ -860,6 +1038,42 @@ def test_fine():
             {self.USE: use.replace(b"return 10", b"return 20").replace(b"return a()", b"return a() // 2"),
              self.HELP: b"def gate(): return 'yes'\n"})
         self.refused_check("test_use fails at another place without the merge", *known)
+
+    def test_a_known_line_that_the_merge_moved_is_still_known(self):
+        use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
+        known = self.known_case(
+            {self.USE: use, self.TEST: b"def test_use(): pass\n"},
+            {self.USE: use.replace(b"b(): return 1", b"b(): raise ValueError('gone')"),
+             self.TEST: b"from leeroy_mind import use\ndef test_use(): use.b()\n"},
+            {self.USE: b"# one line more\n" + use})
+        self.check(*known)
+        kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
+        self.assertEqual(kept["tests"]["mind"]["known"][0]["place"], "leeroy_mind/use.py:11: ValueError")
+
+    def test_the_same_words_elsewhere_are_another_place(self):
+        """The owner's edit breaks the first of them, which holds without the merge."""
+        use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
+        first, second = b"    n = use.a()\n    assert n\n", b"    n = use.b() - 2\n    assert n\n"
+        for what, test in (("in one function", b"def test_use():\n" + first + second),
+                           ("in two", b"def one():\n" + first + b"def two():\n" + second
+                            + b"def test_use():\n    one()\n    two()\n")):
+            with self.subTest(what):
+                known = self.known_case(
+                    {self.USE: use, self.TEST: b"def test_use(): pass  # %s\n" % what.encode()},
+                    {self.USE: use.replace(b"b(): return 1", b"b(): return 2"),
+                     self.TEST: b"from leeroy_mind import use\n" + test},
+                    {self.USE: use.replace(b"a(): return 1", b"a(): return 0")})
+                self.refused_check("test_use fails at another place without the merge", *known)
+            self.git("checkout", "-q", "--", ".")
+
+    def test_one_test_has_one_reason(self):
+        """Only the last one would be kept."""
+        known = "--known", "tests/test_talk.py::test_it[broken - so]"
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.LINES.replace(b"line 9\n", b"broken\n")})
+        self.refused_check(r"--known tests/test_talk.py::test_it\[...\] is given twice", *known, self.WHY,
+                           *known, "another reason")
+        self.assertFalse(self.seen.exists())
 
     def test_a_test_that_passes_alone_or_never_ran_is_not_known(self):
         use = b"def a(): return 1\n" + self.PAD + b"def b(): return 1\n"
@@ -931,11 +1145,28 @@ def test_fine():
         self.check()
         kept = json.loads((self.plan / "merge.json").read_text(encoding="utf-8"))
         del kept["tests"]["mind"]
-        (self.plan / "merge.json").write_text(json.dumps(kept), encoding="utf-8")
+        self.script._keep(self.plan, kept, "merge.json")
         self.aside_refused("no test ran on the merged tree", "--merge", self.plan)
-        del kept["tests"]
-        (self.plan / "merge.json").write_text(json.dumps(kept), encoding="utf-8")
-        self.aside_refused("no plan that can be read", "--merge", self.plan)
+
+    def test_a_plan_with_one_other_value_refuses_before_anything_is_cleared(self):
+        """Some would only show after the release, or never: a merged file that needs no proof and doesn't come home."""
+        self.write(self.root, {self.TALK: self.MINE})
+        self.rehearse({self.TALK: self.THEIRS})
+        self.check()
+        for what, change in {
+                "no state": lambda plan: plan["files"][0].update(state=""),
+                "no hash": lambda plan: plan["files"][0].update(sha=None),
+                "no copy": lambda plan: plan["files"][0].update(copy=None),
+                "no files": lambda plan: plan.update(files=[]),
+                "no tree": lambda plan: plan.update(tree=None),
+                "another file's proof": lambda plan: plan["tests"]["mind"].update(passed=["tests/test_far.py"]),
+                "a known failure without its name": lambda plan: plan["tests"]["mind"].update(known=[{}]),
+                "no tests": lambda plan: plan.pop("tests"),
+                "a version to come": lambda plan: plan.update(version=3)}.items():
+            with self.subTest(what):
+                self.damaged(self.plan / "merge.json", change, "no plan that can be read", "aside", "--merge",
+                             self.plan)
+        self.run_it("aside", "--merge", self.plan)
 
     def test_what_changed_since_the_check_refuses_before_anything_is_cleared(self):
         self.write(self.root, {self.TALK: self.MINE})
