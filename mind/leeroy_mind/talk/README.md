@@ -10,7 +10,7 @@ One rule stands above the rest: **every message of his gets a reply that adds so
 
 `[talk]` in `mind.toml`, read at mind start and at each of his logins; `think_private` and `think_budget` at
 mind start only. Boolean keys are on by default unless the row says otherwise; a value that is no boolean turns that
-key off. Ops shows them.
+key off, logged once. Ops shows them.
 
 | Key | What it does |
 | --- | --- |
