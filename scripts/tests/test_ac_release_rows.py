@@ -289,6 +289,13 @@ class BackTest(RowsCase):
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
         self.assertTrue(all(self.machine.servers().values()))
 
+    def test_a_client_s_patch_that_changed_during_the_release_is_the_pm_s(self):
+        look = self.judged.running.look
+        self.patch(self.judged.running, "look", lambda *args: (
+            self.write(self.client / "patch-W.MPQ", "another\n"), look(*args))[1])
+        self.run_(refuses="(?s)look: client: patch W: .*nothing was taken back by itself")
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+
     def test_a_mind_that_isn_t_up_is_left_to_the_pm(self):
         servers = self.machine.servers
         self.machine.servers = lambda: {**servers(), **(
@@ -316,6 +323,36 @@ class BackTest(RowsCase):
         self.assertIn("not as in the dump from before: game_event (new)", said)
         self.assertNotIn("changes that table", said)
         self.untouched(restarted=True)
+
+    def test_one_that_this_release_changes_is_named_as_such(self):
+        self.run_()
+        self.more, dump, row = [("game_event", [3])], self.machine.dump, "INSERT INTO `map_dbc` VALUES ('{}');"
+
+        def changed(database, path):
+            dump(database, path)
+            self.assertIn(row.format(0), text := path.read_text(encoding="utf-8"))
+            path.write_text(text.replace(row.format(0), row.format(7)), encoding="utf-8")
+
+        self.machine.dump = changed
+        self.assertIn("not as in the dump from before: game_event (new), map_dbc (changed, and this release changes "
+                      "that table)\n", self.run_("back"))
+
+    def test_nobody_is_said_to_go_to_their_inn_from_a_map_that_stays(self):
+        self.run_()
+        self.machine.left_inside = [["17"]]
+        ran = self.release.installers
+
+        def leaves_the_files(argv, **how):
+            there = {path: path.read_bytes() for path in self.data.rglob("*725*")}
+            said = ran(argv, **how)
+            for path, data in there.items():
+                path.write_bytes(data)
+            return said
+
+        self.release.installers = leaves_the_files
+        said = self.run_("back")
+        self.assertIn("map files that stay, and nothing uses them: maps/7250101.map", said)
+        self.assertNotIn("last saved on map", said)
 
     def test_it_waits_until_the_machine_is_free(self):
         self.run_()
