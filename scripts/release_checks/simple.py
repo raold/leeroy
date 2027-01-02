@@ -346,6 +346,8 @@ def _runs(its: Played, said: dict, until: str) -> list[Full]:
                     + "; nobody checked what its group wore and how it rested" * won)
         else:
             text = (STOPPED if entry in stopped else "it left no record") + f", and {its.torn}" * bool(its.torn)
+        if at := ", ".join(f"{_plain(of.get('t'))} s" for of in record.get("regroups") or []):
+            text += f"; the party regrouped at {at}" + ", so it is no clear" * (not (result and result["cleared"]))
         if why := _plain(record.get("failReason")):
             text += f"; {why}"
         if entry.get("manual"):
