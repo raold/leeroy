@@ -1085,6 +1085,13 @@ class WorldTest(JudgedCase):
         self.approvals = []
         self.refused(against)
 
+    def test_one_between_two_runs_of_this_build_stays_with_the_first(self):
+        last = "20261220_200000-tott-tries-x-1234abcd"
+        records.dated(self.sessions(last) / "state.json", began(last) + timedelta(minutes=30))
+        self.realm.world(began(SETS) + timedelta(hours=10), ">> ABORTED")
+        self.sessions("20261221_000000-tott-tries-x-5678abcd")
+        self.assertNotIn("between:", self.refused(f"{last}: the server crashed, and no signed line lifts that"))
+
     def test_what_was_asked_of_such_a_world_before_is_still_asked(self):
         """The sets' own checks count every world up to the next run's folder, and the one line takes none from them."""
         between = "between 1 the older build, its own first lines say so"
