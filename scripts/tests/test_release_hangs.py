@@ -198,9 +198,11 @@ class BehindTest(HangCase):
         self.refused(rf"12:20:12 9713ms .*{re.escape(self.BACK)}{back}")
 
     def test_one_whose_world_ended_soon_after_did_not_run_on(self):
-        self.realm.world("12:01", ENDED, minutes=21)
         self.events(("12:10:00", "suspend"), ("12:20:00", "resume"))
-        self.hangs(("12:20:12", 9713), f"{self.BACK}NO", line=f"hang {WORLD} 2026-12-20 12:20:12 9713ms")
+        for minutes, back in ((21, "NO"), (23, "NO"), (24, "yes")):  # the four minutes are over at 12:24:12
+            with self.subTest(minutes=minutes):
+                self.realm.world("12:01", ENDED, minutes=minutes)
+                self.hangs(("12:20:12", 9713), f"{self.BACK}{back}", line=f"hang {WORLD} 2026-12-20 12:20:12 9713ms")
 
 
 class LogTest(HangCase):
