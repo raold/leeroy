@@ -38,6 +38,7 @@ class MadeUpServer:
     """The copy's MySQL: its one database is the world of the copied installers."""
     made: list["MadeUpServer"] = []
     loads, stays = None, None  # a table that the copy has otherwise from the start, and one that the way back changes
+    still, elsewhere = False, False  # nothing changes on it, and the installers' own login leads to another server
     at = Path("patches", "install")  # where the installers are
 
     def __init__(self, folder: Path, **_):
@@ -56,18 +57,23 @@ class MadeUpServer:
     def load(self, database, dump):
         self.did.append(f"load {database} from {dump.name}")
 
+    def same(self, conf):
+        self.did.append(f"asked with {conf.name}")
+        if self.elsewhere:
+            raise records.part("approvals").Refused(["the login of the installers leads to another server"])
+
     def dump(self, database, path):
         self.dumps += 1
         more = [(name, [7]) for name in (self.loads, self.stays if self.dumps == 3 else None) if name]
-        path.write_text(dump_of(json.loads(self.world.read_text(encoding="utf-8")), more), encoding="utf-8")
+        world = json.loads(self.world.read_text(encoding="utf-8"))
+        path.write_text(dump_of({**world, **({"in": [], "scale": None, "exit": False} if self.still else {})}, more),
+                        encoding="utf-8")
 
     def stop(self):
         self.did.append("stop")
 
 
 class ProofCase(unittest.TestCase):
-    FILES = 3
-
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="leeroy-proof-")
         self.addCleanup(temporary.cleanup)
@@ -75,7 +81,7 @@ class ProofCase(unittest.TestCase):
         self.installers = self.root / "patches" / "install"
         self.installers.mkdir(parents=True)
         self.proof, self.refused = records.part("proof"), records.part("approvals").Refused
-        self.world = release_parts.install(self.installers, self.FILES)
+        self.world = release_parts.install(self.installers, "../map/server-data", self.root / BIN / "Data")
         for script in self.installers.glob("*.py"):
             script.write_text(script.read_text(encoding="utf-8") + NOTED.format(live=self.root / BIN), encoding="utf-8")
         self.put("patches/install/backup-1.sql", "an old backup\n")
@@ -88,16 +94,22 @@ class ProofCase(unittest.TestCase):
         self.put(BIN / "Data/maps/0000101.map", "live's ground\n")
         self.put(BIN / "configs/worldserver.conf",
                  'WorldDatabaseInfo = "127.0.0.1;3306;acore;LIVE_SECRET;acore_world"\n')
+        rock = self.root / BIN / "Data/vmaps/Rock.m2.vmo"  # another dungeon's, by its place on live
+        sha = hashlib.sha256(rock.read_bytes()).hexdigest()
+        self.world["files"] = {str(rock): dict(sha256=sha, owners=["another"])}
+        self.put("patches/install/world.json", json.dumps(self.world))
         named = release_parts.named(self.installers)
         named[2]["data"] = str(self.root / "patches/map/server-data")
         self.machine = types.SimpleNamespace(
             root=self.root, binaries=self.root / BIN, mysql="X:/mysql/bin/mysql.exe", sql=lambda *_: [["STRICT"]],
+            began=lambda _pid: None,
             rows=dict(map_id=725, parts=named, played="", beside=["tools/dungeons.json"]))
         self.dump, self.out = self.root / "db_backup/after_20270101_200000", self.root.parent / "snapshots/release-sc"
         for name in ("acore_world", "acore_characters"):
             self.put(self.dump / f"{name}.sql", dump_of(self.world))
         self.out.mkdir(parents=True)
         MadeUpServer.made, MadeUpServer.loads, MadeUpServer.stays = [], None, None
+        MadeUpServer.still, MadeUpServer.elsewhere = False, False
         self.before = self.files()
 
     def put(self, name, text):
@@ -137,9 +149,13 @@ class ProveTest(ProofCase):
             (self.dump / "acore_world.sql").read_bytes()).hexdigest()))
         [server] = MadeUpServer.made
         self.assertEqual(server.did, ["start", "load acore_world from acore_world.sql",
-                                      "load acore_characters from acore_characters.sql", "stop"])
+                                      "load acore_characters from acore_characters.sql",
+                                      "asked with worldserver.conf", "stop"])
         self.assertIn("3 tables changed and are as before again", self.said)
         self.assertFalse((self.out / "proof/mysql").exists())  # it is as big as the dumps
+        left = json.loads((self.out / "proof/tree/patches/install/world.json").read_text(encoding="utf-8"))
+        self.assertEqual((left["rows"], left["scale note"]), ({"creature": {}}, None))  # what a way back leaves there
+        self.assertEqual(left["files"], self.world["files"])
 
     def test_the_copied_installers_know_nothing_of_live_s_world(self):
         self.prove()
@@ -179,6 +195,42 @@ class ProveTest(ProofCase):
         self.assertFalse(self.prove("the copy isn't the dump: pool_template: new").exists())
         self.assertEqual(MadeUpServer.made[0].did[-1], "stop")
 
+    def test_a_copy_on_which_no_table_changed_proves_nothing(self):
+        """Then the rows went somewhere else, or nowhere."""
+        MadeUpServer.still = True
+        self.assertFalse(self.prove("no table of the copy changed").exists())
+        self.assertEqual(MadeUpServer.made[0].did[-1], "stop")
+
+    def test_no_part_is_asked_before_the_installers_own_login_has_led_to_the_copy(self):
+        MadeUpServer.elsewhere = True
+        self.assertFalse(self.prove("the login of the installers leads to another server").exists())
+        self.assertEqual(json.loads((self.out / "proof/tree/patches/install/world.json").read_text())["history"], [])
+        self.assertEqual(MadeUpServer.made[0].did[-1], "stop")
+
+    def test_a_file_that_an_installer_names_beside_a_known_one_has_to_be_known_too(self):
+        """The copy hasn't got it otherwise, and nobody would see that it changed since the proof."""
+        script = self.installers / "exit.py"
+        script.write_text(script.read_text(encoding="utf-8") + 'ROOMS = DATA.with_name("rooms.py")\n', encoding="utf-8")
+        self.before = self.files()
+        self.prove()  # there is no such file
+        (self.out / "proof.json").unlink()
+        self.put("tools/rooms.py", "print()\n")
+        self.before, MadeUpServer.made = self.files(), []
+        self.assertFalse(self.prove("exit.py names rooms.py, and tools/rooms.py isn't in `beside`").exists())
+        self.assertEqual([server.did for server in MadeUpServer.made], [[]])
+        self.machine.rows["beside"].append("tools/rooms.py")
+        self.prove()
+
+    def test_a_server_that_a_killed_proof_left_is_named(self):
+        self.put(pid := self.out / "proof/mysql/mysqld.pid", "4711")
+        self.before = self.files()
+        since = pid.stat().st_mtime
+        self.machine.began = {4711: since - 2}.get
+        self.prove("the MySQL of an earlier proof still runs in .*mysql [(]pid 4711[)]")
+        self.assertEqual(([server.did for server in MadeUpServer.made], pid.is_file()), ([], True))
+        self.machine.began = {4711: since + 60}.get  # another program, which only got its number
+        self.prove()
+
     def change(self, **more):
         (file := self.installers / "world.json").write_text(json.dumps({**self.world, **more}), encoding="utf-8")
         self.before = {**self.files(), **{file.relative_to(self.root).as_posix(): file.read_bytes()}}
@@ -195,9 +247,8 @@ class ProveTest(ProofCase):
     def test_a_map_file_that_stays_behind_is_no_proof(self):
         script = self.installers / "package.py"
         text = script.read_text(encoding="utf-8").replace(
-            'world["copied"][slug] = staged\n', 'world["copied"][slug] = staged\n'
-            '(Path(__file__).parents[2] / "build/bin/RelWithDebInfo/Data/maps").mkdir(exist_ok=True)\n'
-            '(Path(__file__).parents[2] / "build/bin/RelWithDebInfo/Data/maps/left.map").write_text("x")\n')
+            'dst.write_bytes(src.read_bytes())\n', 'dst.write_bytes(src.read_bytes())\n'
+            '        (LIVE / "maps/left.map").write_text("x")\n')
         self.assertIn("left.map", text)
         script.write_text(text, encoding="utf-8")
         self.before = self.files()
@@ -207,7 +258,7 @@ class ProveTest(ProofCase):
         """The next release reads it, and no dump shows it."""
         script = self.installers / "package.py"
         text = script.read_text(encoding="utf-8").replace(
-            'world["in"].remove(slug)\n', 'world["in"].remove(slug)\n            world["left"] = slug\n')
+            'world["in"].remove(slug)\n', 'world["in"].remove(slug)\n                world["left"] = slug\n')
         self.assertIn('world["left"]', text)
         script.write_text(text, encoding="utf-8")
         self.before = self.files()
@@ -266,8 +317,12 @@ class FitsTest(ProofCase):
         file.write_text(json.dumps({**world, "history": ["more"], "history": [1], "client": {"sha256": "W"}}),
                         encoding="utf-8")
         self.assertEqual(self.against(), "")
-        file.write_text(json.dumps({**world, "in": ["another"]}), encoding="utf-8")
-        self.assertRegex(self.against(), "world.json: the installer's record isn't the one of the proof")
+        file.write_text(json.dumps({**world, "rows": {"creature": {}}, "scale note": None}), encoding="utf-8")
+        self.assertEqual(self.against(), "")  # as a release that was taken back leaves it
+        for change in ({"in": ["another"]}, {"rows": release_parts.noted("another")}, {"files": {}}):
+            with self.subTest(change=change):
+                file.write_text(json.dumps({**world, **change}), encoding="utf-8")
+                self.assertRegex(self.against(), "world.json: the installer's record isn't the one of the proof")
 
     def test_another_report_than_the_proven_files_refuses(self):
         played = self.played
@@ -279,6 +334,16 @@ class FitsTest(ProofCase):
     def test_without_a_proof_it_says_so(self):
         (self.out / "proof.json").unlink()
         self.assertRegex(self.against(), "there is no proof of the way back")
+
+    def test_a_proof_that_says_nothing_or_is_of_another_form_is_none(self):
+        """With no table in it, `go` would compare none."""
+        whole = self.noted()
+        for change in (dict(touched={}), dict(version=2), dict(version=None)):
+            with self.subTest(change=change):
+                (self.out / "proof.json").write_text(json.dumps({**whole, **change}), encoding="utf-8")
+                self.assertRegex(self.against(), "there is no proof of the way back that can be read")
+                with self.assertRaises(self.refused):
+                    self.proof.same_world(self.out, self.dump / "acore_world.sql")
 
     def test_live_s_own_tables_have_to_be_those_of_the_proof(self):
         """Only the tables that this release changes: bots and events write others all day."""
@@ -307,8 +372,10 @@ class MysqlTest(unittest.TestCase):
         if (stdin := kw.get("stdin")) not in (None, subprocess.DEVNULL):
             self.told.append(Path(stdin.name).name)
         out = ""
-        if "@@port" in argv[-1]:
-            out = self.where or f"{self.server.port}\t{self.folder / 'data'}{os.sep}\n"
+        if "@@port" in argv[-1]:  # the answer is that of the server to which the login in its file leads
+            login = Path(argv[1].removeprefix("--defaults-extra-file=")).read_text(encoding="utf-8")
+            out = self.where or (f"{self.server.port}\t{self.folder / 'data'}{os.sep}\n"
+                                 if f"\nport={self.server.port}\n" in login else "3306\tC:\\Data\\\n")
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def popen(self, argv, **kw):
@@ -364,6 +431,32 @@ class MysqlTest(unittest.TestCase):
                 self.where = "nothing"
                 with self.assertRaisesRegex(self.refused, "isn't the copy"):
                     self.server.load("acore_world", self.folder / "begin.sql")
+
+    def test_the_installers_own_login_is_asked_as_well(self):
+        """They open their own connection, by the worldserver.conf of the copied tree."""
+        self.assertTrue(hasattr(self.server, "same"), "nobody asks it")
+        self.start()
+        its, live = (self.server.line("acore_world"), "127.0.0.1;3306;acore;LIVE_SECRET;acore_world")
+        conf = self.folder / "worldserver.conf"
+        for world, characters, leads in ((its, its, True), (live, its, False), (its, live, False)):
+            with self.subTest(world=world == its, characters=characters == its):
+                conf.write_text(f'WorldDatabaseInfo = "{world}"\nCharacterDatabaseInfo = "{characters}"\n',
+                                encoding="utf-8")
+                if leads:
+                    self.server.same(conf)
+                    continue
+                with self.assertRaisesRegex(self.refused, "isn't the copy") as raised:
+                    self.server.same(conf)
+                self.assertNotIn("LIVE_SECRET", "".join(raised.exception.reasons))
+        self.assertFalse([argv for argv in self.ran if "LIVE_SECRET" in " ".join(argv)])
+        conf.write_text("DataDir = \"D\"\n", encoding="utf-8")
+        with self.assertRaisesRegex(self.refused, "names no WorldDatabaseInfo"):
+            self.server.same(conf)
+
+    def test_its_number_is_noted_for_whoever_finds_it_later(self):
+        self.start()
+        self.assertTrue((pid := self.folder / "mysqld.pid").is_file())
+        self.assertEqual(pid.read_text(encoding="utf-8"), "1")
 
     def test_it_asks_once_more_before_each_load(self):
         self.start()

@@ -113,12 +113,17 @@ class LivesTest(RunningCase):
     def test_it_has_to_stay_the_same_process_for_fifteen_minutes(self):
         self.stays()
         self.assertGreaterEqual(self.machine.clock, START + 900)
-        for change in (dict(pid=None), dict(pid=99)):
-            with self.subTest(change=change):
-                self.setUp()
-                self.machine.script = {360: change}
-                with self.assertRaisesRegex(self.dead, "after 6 minutes"):
-                    self.stays()
+        self.setUp()
+        self.machine.script = {360: dict(pid=None)}
+        with self.assertRaisesRegex(self.dead, "after 6 minutes"):
+            self.stays()
+
+    def test_another_server_in_its_place_is_the_pm_s(self):
+        """Somebody started it, and may be on it already. Taking the release back would stop it."""
+        self.machine.script = {360: dict(pid=99)}
+        with self.assertRaisesRegex(self.refused, "is gone after 6 minutes, another one runs .pid 99.") as raised:
+            self.stays()
+        self.assertNotIsInstance(raised.exception, self.dead)
 
     def test_one_look_that_fails_kills_nobody_but_the_last_one_has_to_see_it(self):
         self.machine.script = {300: dict(hidden=True, mute=True), 360: dict(hidden=False, mute=False)}

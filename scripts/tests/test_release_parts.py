@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 import release_parts
-from release_parts import CREATURES, MAP
+from release_parts import CREATURES, MAP, noted
 import release_records as records
 
 NEEDS = [f"needs {MAP} installed first"]
@@ -22,18 +22,25 @@ OUT = [f"{CREATURES} --rollback --go", f"{MAP} --rollback --go", "--revise-exit 
 
 
 class PartsTest(unittest.TestCase):
-    EVERY, FILES = True, 0
+    EVERY, FILES = True, {}
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder, self.said, self.asking = Path(temporary.name), "", False
         self.made, self.refused = records.part("parts"), records.part("approvals").Refused
-        self.world = release_parts.install(self.folder, self.FILES)
+        self.world, self.live = release_parts.install(self.folder), self.folder / "live"
+        for name, text in self.FILES.items():
+            self.write(self.folder / "data" / name, text)
         self.named = release_parts.named(self.folder, self.EVERY)
         self.played = {part["file"]: hashlib.sha256(self.world["sql"][Path(part["file"]).stem].encode()).hexdigest()
                        for part in self.named}
         self.known, self.run_ = None, release_parts.run
+
+    @staticmethod
+    def write(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
     def ask(self, what: str) -> str:
         """What it refused with; what the installers were asked is in `asked`, and what it answered in `answer`."""
@@ -55,8 +62,9 @@ class PartsTest(unittest.TestCase):
 
     def nothing_in(self):
         world = self.world
-        self.assertEqual((world["in"], world["copied"], world["scale"], world["exit"], world["pending"],
-                          world["scale note"], world["exit note"]), ([], {}, None, False, None, None, None))
+        self.assertEqual((world["in"], world["scale"], world["exit"], world["pending"], world.get("scale note"),
+                          world["exit note"]), ([], None, False, None, None, None))
+        self.assertEqual([path for path, of in world["files"].items() if of["owners"] != ["another"]], [])
 
 
 class CheckTest(PartsTest):
@@ -100,7 +108,8 @@ class CheckTest(PartsTest):
 
     def test_a_part_that_is_in_already_refuses(self):
         for change, name in ((dict(scale="0.22"), "spells.sql"), (dict(exit=True), "exit.sql"),
-                             ({"in": [MAP]}, f"{MAP}.sql"), ({"in": [MAP, CREATURES]}, f"{MAP}.sql")):
+                             ({"in": [MAP], "rows": noted(MAP)}, f"{MAP}.sql"),
+                             ({"in": [MAP, CREATURES], "rows": noted(MAP, CREATURES)}, f"{MAP}.sql")):
             with self.subTest(change=change):
                 self.setUp()
                 self.world.update(change)
@@ -250,38 +259,101 @@ class TakeOutTest(PartsTest):
 
 
 class MapFilesTest(PartsTest):
-    """The Stonecore brings its map: two packages, and the first one has files."""
-    EVERY, FILES = False, 67
+    """The Stonecore brings its map: two packages, and the first one has files. Another dungeon may have one of them."""
+    EVERY, LAST = False, "vmaps/Barrel.m2.vmo"
+    FILES = {"maps/7250101.map": "ground", "maps/7250102.map": "more ground", "vmaps/725.vmtree": "a tree",
+             LAST: "a barrel"}
+
+    def there(self):
+        return sorted(path.relative_to(self.live).as_posix() for path in self.live.rglob("*") if path.is_file())
+
+    def nothing_in(self, *stays):
+        super().nothing_in()
+        self.assertEqual(self.there(), sorted(stays))
+
+    def another_s(self):
+        """The last of the files came with another dungeon."""
+        self.write(path := self.live / self.LAST, self.FILES[self.LAST])
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.world["files"] = {str(path): dict(sha256=sha, owners=["another"])}
+        return str(path)
 
     def test_the_files_go_in_with_the_rows_and_come_out_with_them(self):
         self.assertEqual(self.ask("put"), "")
-        self.assertEqual(self.world["copied"][MAP], 67)
+        self.assertEqual(self.there(), sorted(self.FILES))
+        self.assertEqual((self.ask("left"), self.answer), ("", 0))
         self.assertEqual(self.ask("take_out"), "")
         self.nothing_in()
 
     def test_files_that_are_missing_count_as_left(self):
         self.ask("put")
-        self.world["copied"][MAP] = 60
-        self.ask("left")
-        self.assertEqual(self.answer, 7)
+        for name in list(self.FILES)[1:3]:
+            (self.live / name).unlink()
+        self.assertEqual((self.ask("left"), self.answer), ("", 2))
 
     def test_a_copy_that_broke_off_leaves_no_hole_behind(self):
-        """Its note is settled by then, so the ledger alone says that it is in."""
-        self.world["halfway"] = MAP
-        self.assertRegex(self.ask("put"), "did not verify")
-        self.assertEqual((self.world["copied"], self.world["pending"]), ({MAP: 66}, None))
+        """Its note is settled by then, and the record names a file that isn't there: that comes before the copying."""
+        for name in self.FILES:
+            with self.subTest(name=name):
+                self.setUp()
+                self.world["halfway"] = Path(name).name
+                self.assertRegex(self.ask("put"), "No space left")
+                self.assertIn(str(self.live / name), self.world["files"])
+                self.assertFalse((self.live / name).exists())
+                self.assertEqual(self.ask("take_out"), "")
+                self.nothing_in(f"{name}.cata-tmp")
+
+    def test_a_way_back_that_broke_off_goes_on_with_the_same_command(self):
+        """The rows are gone by then and half of the files, and the record still names them all."""
+        self.ask("put")
+        self.world["cut back"] = MAP
+        self.assertRegex(self.ask("take_out"), "KeyboardInterrupt")
+        self.assertEqual((self.world["in"], len(self.there()), len(self.world["files"])), ([], 2, 4))
         self.assertEqual(self.ask("take_out"), "")
         self.nothing_in()
 
-    def test_a_file_that_would_stay_refuses_unless_another_dungeon_has_it_too(self):
+    def test_a_file_that_somebody_changed_since_refuses_by_its_name(self):
         self.ask("put")
-        self.world["shared"] = ["another"]
-        self.assertEqual(self.ask("take_out"), "")
-        self.setUp()
-        self.ask("put")
-        self.world["changed"] = 2
-        self.assertRegex(self.ask("take_out"), f"{MAP}.sql: 2 of its files were changed since and would stay")
+        self.write(self.live / "maps/7250101.map", "another ground")
+        (self.live / "maps/7250102.map").unlink()  # nobody has to keep that one
+        why = self.ask("take_out")
+        self.assertRegex(why, f"{MAP}.sql: .*7250101.map was changed since and would stay")
+        self.assertNotIn("7250102", why)
         self.assertEqual(self.world["in"], [MAP])  # the creatures are out already, and the same command goes on
+
+    def test_one_that_another_dungeon_has_too_stays(self):
+        path = self.another_s()
+        self.assertEqual(self.ask("put"), "")
+        self.assertEqual(self.world["files"][path]["owners"], ["another", MAP])
+        self.assertEqual((self.ask("left"), self.answer), ("", 0))
+        self.assertEqual(self.ask("take_out"), "")
+        self.assertIn("1 files that another dungeon has too", self.said)
+        self.nothing_in(self.LAST)
+        self.assertEqual(self.world["files"][path]["owners"], ["another"])
+
+    def test_one_that_isn_t_noted_as_this_dungeon_s_as_well_counts_as_left(self):
+        """Every new file is there, and the install broke off right before that note."""
+        self.another_s()
+        self.world["halfway"] = Path(self.LAST).name
+        self.assertRegex(self.ask("put"), "KeyboardInterrupt")
+        self.assertEqual(self.there(), sorted(self.FILES))
+        self.assertEqual((self.ask("left"), self.answer), ("", 2))  # that one, and the creatures' rows
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in(self.LAST)
+
+    def test_one_that_was_there_before_and_is_in_no_record_is_no_hindrance(self):
+        """On the copy of the proof it is so for each that another dungeon has: the record names it by its place on
+        live. No install makes it this dungeon's, so it must not count as left."""
+        self.write(self.live / self.LAST, self.FILES[self.LAST])
+        self.assertEqual(self.ask("put"), "")
+        self.assertEqual(self.ask("take_out"), "")
+        self.nothing_in(self.LAST)
+
+    def test_another_file_in_its_place_refuses_before_anything_goes_in(self):
+        self.write(self.live / self.LAST, "another barrel")
+        for what in ("look", "put"):
+            self.assertRegex(self.ask(what), "CONFLICT 1")
+            self.assertEqual(self.went(), [])
 
 
 if __name__ == "__main__":

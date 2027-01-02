@@ -158,6 +158,9 @@ class ConfigTest(Judged):
         self.put(self.clear, "DungeonClear.SmartRest = 0\nDungeonClear.RestManaPct = 65\n"
                              "DungeonClear.RestHealthPct = 7\n")
         self.assertEqual(self.config.other_rest(self.root, self.build), ["DungeonClear.RestHealthPct is 7, not 55"])
+        self.put(self.clear, "DungeonClear.SmartRest = 1\nDungeonClear.SmartRest = 0\n"
+                             "DungeonClear.RestManaPct = 65\n")  # the core takes the first one
+        self.assertEqual(self.config.other_rest(self.root, self.build), ["DungeonClear.SmartRest stands there 2 times"])
 
     def test_a_tool_that_changes_another_line_refuses(self):
         self.tool("Playerbots.Old = 7", "Playerbots.Old = 8")
@@ -187,6 +190,33 @@ class ConfigTest(Judged):
         before = self.bytes()
         self.refused("mod_dungeon_clear.conf was edited since", "undo")
         self.assertEqual(self.bytes(), before)
+
+    def test_what_was_never_written_needs_no_way_back(self):
+        """Else an edit between the plan and the writing would keep the servers down for good."""
+        self.run_config("plan")
+        self.put(self.clear, "newer\n")
+        self.refused(r"edited since: it has to be as planned or as before, \d.new or \d.old in .*config", "write")
+        before = self.bytes()
+        self.assertIn("nothing to take back", self.run_config("undo"))
+        self.assertEqual(self.bytes(), before)
+        self.put(self.clear, self.before["mod_dungeon_clear.conf"].decode())
+        self.run_config("write")
+        self.put(self.clear, "newer\n")
+        self.refused("edited since", "undo")  # now it was written
+
+    def test_whether_one_was_edited_is_asked_without_writing(self):
+        self.assertTrue(hasattr(self.config, "ready"), "nobody asks it before the servers stop")
+        self.run_config("plan")
+        for does in ("nothing", "write"):
+            if does != "nothing":
+                self.run_config(does)
+            before = self.bytes()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.config.ready(self.root, self.out)
+            self.assertEqual(self.bytes(), before)
+        self.put(self.clear, "newer\n")
+        with self.assertRaisesRegex(self.config.Refused, "mod_dungeon_clear.conf was edited since"):
+            self.config.ready(self.root, self.out)
 
     def test_a_missing_config_or_a_damaged_copy_refuses(self):
         self.run_config("plan")

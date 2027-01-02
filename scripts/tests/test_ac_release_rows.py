@@ -31,12 +31,15 @@ class RowsMachine(MadeUpMachine):
         super().__init__(case)
         self.rows = dict(map_id=725, parts=case.parts, played=str(case.played), beside=[], stays=[STAYS])
         self.mysql, self.left_inside, self.runs = "X:/bin/mysql.exe", [], [("explorer.exe", None)]
+        self.instances = 0
 
     def sql(self, database, query):
         if "sql_mode" in query:
             return [["STRICT"]]
         if "SELECT guid FROM characters WHERE map" in query:
             return self.left_inside
+        if "FROM instance WHERE map" in query:
+            return [[str(self.instances)]]
         return super().sql(database, query)
 
     def dump(self, database, path):
@@ -47,8 +50,6 @@ class RowsMachine(MadeUpMachine):
 
 
 class RowsCase(ReleaseCase):
-    FILES = 2  # map files that the first package brings
-
     def stand_in(self):
         self.rows, self.refused_ = load("ac-release-rows"), records.part("approvals").Refused
         self.assertIsNotNone(self.rows, "there is no such script")
@@ -56,7 +57,7 @@ class RowsCase(ReleaseCase):
         self.installers = self.root / AT
         self.installers.mkdir(parents=True)
         self.write(self.root / ".git/info/exclude", "/db_backup/\n/client-patches/\n/world.sql\n")
-        self.world = release_parts.install(self.installers, self.FILES)
+        self.world = release_parts.install(self.installers, live=self.bin / "Data")
         self.write(self.root / "world.sql", dump_of(self.world))
         self.assertEqual(DUMP.count("[[ -z ${CUT"), 1)
         self.write(self.root / "scripts/ac-backup.sh", DUMP.replace("[[ -z ${CUT", WORLD))
@@ -94,20 +95,8 @@ class RowsCase(ReleaseCase):
 
     def a_release(self, out):
         release = self.rows.Release(self.machine, out, self.args, self.machine.wait)
-        release.installers = self.ran
+        release.installers = release_parts.run
         return release
-
-    def ran(self, argv, **how):
-        """An installer, and the map files that the made-up one only counts."""
-        said = release_parts.run(argv, **how)
-        if argv[3] == MAP and "--go" in argv:
-            there = self.now_in()["copied"].get(MAP, 0)
-            for n, name in enumerate(("maps/7250101.map", "vmaps/725.vmtree")):
-                if n < there:
-                    self.write(self.data / name, (self.installers / "data" / name).read_text())
-                else:
-                    (self.data / name).unlink(missing_ok=True)
-        return said
 
     @staticmethod
     def sha(text):
@@ -130,7 +119,7 @@ class RowsCase(ReleaseCase):
 
     def untouched(self, restarted):
         now = self.now_in()
-        self.assertEqual((now["in"], now["scale"], now["exit"], now["copied"]), ([], None, False, {}))
+        self.assertEqual((now["in"], now["scale"], now["exit"], now["files"]), ([], None, False, {}))
         self.assertEqual(sorted(path.name for path in self.data.rglob("*") if path.is_file()), ["Map.dbc"])
         self.assertEqual(self.bytes(), self.before)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.live)
@@ -182,6 +171,20 @@ class GoTest(RowsCase):
         self.untouched(restarted=False)
         self.assertEqual(self.machine.actions(), [])
         self.assertEqual(list(self.release.notes.steps()), ["report", "rehearsal", "gate"])
+
+    def test_the_installers_records_are_copied_before_anything_goes_in(self):
+        """Without them there is no way back, and the installers write them again and again."""
+        self.run_()
+        self.assertTrue((kept := self.out / "records" / AT / "world.json").is_file())
+        kept = json.loads(kept.read_text(encoding="utf-8"))
+        self.assertEqual((kept["in"], kept["files"], kept["scale"], kept["exit"]), ([], {}, None, False))
+
+    def test_rest_settings_that_may_differ_are_told(self):
+        """The PM has signed that they may, and has to see in what."""
+        for name, repo in self.repos.items():
+            self.install(repo, name, 2)
+        self.assertIn("live's rest settings stay as they are: DungeonClear.SmartRest is 1, not 0; "
+                      "DungeonClear.RestManaPct is 0, not 65\n", self.run_("check"))
 
     def test_the_look_asks_for_this_start_this_program_and_this_map(self):
         self.run_()
@@ -237,6 +240,14 @@ class RefusesTest(RowsCase):
         self.refuses("dumps: map_dbc isn't as it was at the proof")
         self.assertEqual(self.sets(), [SET])
 
+    def test_a_config_that_was_edited_after_the_plan(self):
+        """Nothing is written yet, so nobody has to go without the server for it."""
+        self.patch(self.judged.gate, "twice", lambda *_: self.put(self.bots, "newer\n"))
+        self.run_(refuses=r"(?s)stop: .*playerbots.conf was edited since: .*0\.new or 0\.old in .*config.*everything "
+                          "before it was taken back")
+        self.assertEqual(self.done(), ["backup pre-sc"])
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+
     def test_a_client_s_file_that_isn_t_the_noted_one(self):
         self.write(self.client / "patch-W.MPQ", "another\n")
         self.refuses("report: patch W: ")
@@ -267,11 +278,30 @@ class BackTest(RowsCase):
                 self.doCleanups()
 
     def test_map_files_that_are_not_all_there_never_meet_a_server(self):
-        self.change(halfway=MAP)
-        self.patch(self.rows.proof, "against", lambda *_: [])
-        self.run_(refuses="(?s)rows: .*did not verify.*everything before it was taken back")
-        self.assertEqual(self.done(), ["backup pre-sc", "server stop", "server start"])  # the old one, last of all
-        self.untouched(restarted=True)
+        for name in ("7250101.map", "725.vmtree"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.change(halfway=name)
+                self.patch(self.rows.proof, "against", lambda *_: [])
+                said = self.run_(refuses="(?s)rows: .*No space left.*everything before it was taken back")
+                self.assertEqual(self.done(), ["backup pre-sc", "server stop", "server start"])  # the old one, last
+                self.assertIn(f"{name}.cata-tmp goes as well: a copy that broke off left it", said)
+                self.untouched(restarted=True)
+                self.doCleanups()
+
+    def test_a_config_that_is_edited_during_the_stop_keeps_no_server_down(self):
+        """It was never written, so there is nothing of it to take back."""
+        script = self.machine.script
+
+        def edits(name, *args, **how):
+            if (name, args) == ("ac-server.sh", ("stop",)):
+                self.put(self.bots, "newer\n")
+            return script(name, *args, **how)
+        self.machine.script = edits
+        self.run_(refuses="(?s)configs: .*playerbots.conf was edited since.*everything before it was taken back")
+        self.assertTrue(all(self.machine.servers().values()))
+        self.assertIn(b"newer", self.bytes()["playerbots.conf"])
+        self.assertEqual(self.now_in()["in"], [])
 
     def test_a_server_that_dies_takes_it_back_by_itself(self):
         self.machine.dead_after, start_old = self.machine.clock + 300, self.release.start_old
@@ -305,11 +335,12 @@ class BackTest(RowsCase):
 
     def test_back_takes_everything_out_and_says_what_stays(self):
         self.run_()
-        self.machine.left_inside = [["17"], ["23"]]
+        self.machine.left_inside, self.machine.instances = [["17"], ["23"]], 4
         said = self.run_("back")
         self.untouched(restarted=True)
         self.assertIn("live's world is as in the dump", said)
-        self.assertIn("2 characters were last saved on map 725 (17, 23)", said)
+        self.assertIn("2 characters were last saved on map 725 (17, 23), which is gone again", said)
+        self.assertIn("4 saved instances of map 725 stay in acore_characters", said)
         self.assertIn(f"  stays: the client's patches S, W, Y\n  stays: {STAYS}\n", said)
         self.assertIn(f"{SET}-keep keeps its name", said)
         self.assertNotIn("ac-release.sh", said)
@@ -352,7 +383,10 @@ class BackTest(RowsCase):
         self.release.installers = leaves_the_files
         said = self.run_("back")
         self.assertIn("map files that stay, and nothing uses them: maps/7250101.map", said)
-        self.assertNotIn("last saved on map", said)
+        self.assertIn("1 characters were last saved on map 725 (17), whose map files stay: they come back into it, "
+                      "without what this release had put there", said)
+        self.assertNotIn("inn", said)
+        self.assertNotIn("saved instances", said)
 
     def test_it_waits_until_the_machine_is_free(self):
         self.run_()
@@ -361,6 +395,37 @@ class BackTest(RowsCase):
         self.assertEqual(self.looks, [dict(mind_down=False)])
         self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
         self.assertTrue(all(self.machine.servers().values()))
+
+    def test_with_the_servers_down_it_asks_who_else_works_on_them(self):
+        """Nobody plays then, and whoever wrote to the guild a minute ago wants the servers back."""
+        self.run_()
+        self.machine.script("ac-server.sh", "stop")
+        self.shut, self.looks[:] = ["locks: a native build (.superpowers/live-build.lock)"], []
+        self.run_("back", refuses="^gate: locks: a native build")
+        self.assertEqual(self.looks, [dict(mind_down=True, only=("client", "machine", "locks"))])
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.shut = []
+        self.run_("back")
+        self.untouched(restarted=True)
+
+    def test_another_dungeon_s_settings_take_nothing_out(self):
+        """The two files differ in three letters, and each part is asked by what the settings say."""
+        self.run_()
+        rows = self.machine.rows
+        other = [dict(part, of="another") for part in rows["parts"]]
+        for change in (dict(map_id=960), dict(parts=rows["parts"][:3]), dict(parts=rows["parts"][::-1]),
+                       dict(parts=other)):
+            with self.subTest(change=change):
+                self.machine.rows = {**rows, **change}
+                self.release = self.a_release(self.out)
+                for command in ("back", "after"):
+                    self.run_(command, refuses="the settings file names another (?:map|dungeon's parts) than the notes")
+                self.assertEqual(self.done().count("server stop"), 1)
+                self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.machine.rows = rows
+        self.release = self.a_release(self.out)
+        self.run_("back")
+        self.untouched(restarted=True)
 
     def test_it_waits_for_a_script_that_an_earlier_run_left(self):
         self.run_()
@@ -410,10 +475,16 @@ class BackTest(RowsCase):
         self.run_("back", refuses="taking rows back: vmaps/725.vmtree isn't there as it was before")
         self.assertFalse(all(self.machine.servers().values()))
 
-    def test_a_config_that_was_edited_since_is_named_before_it_is_lost(self):
+    def test_a_config_that_was_edited_since_is_named_before_the_stop(self):
+        """Nothing overwrites it, and the same command goes on once it is one of the two again."""
         self.run_()
         self.put(self.bots, "newer\n")
-        self.run_("back", refuses="taking configs back: .*playerbots.conf was edited since")
+        self.run_("back", refuses=r"playerbots.conf was edited since: .*0\.new or 0\.old in .*config")
+        self.assertEqual(self.done().count("server stop"), 1)
+        self.assertEqual(self.now_in()["in"], [MAP, CREATURES])
+        self.bots.write_bytes((self.out / "config/0.new").read_bytes())
+        self.run_("back")
+        self.untouched(restarted=True)
 
 
 class LaterTest(RowsCase):
@@ -507,6 +578,26 @@ class ProveTest(RowsCase):
         self.machine.runs = [("explorer.exe", None)]
         self.assertEqual(self.main("--go"), 0)
         self.assertEqual(self.proved, [(self.machine, self.root.parent / "dump", self.machine.data / "snapshots/new")])
+
+    def test_it_needs_room_and_no_release_or_gpu_run_beside_it(self):
+        for name, what in self.judged.gate.LOCKS.items():
+            with self.subTest(name=name):
+                self.write(self.root / name, "{}")
+                self.assertEqual(self.main("--go"), 1)
+                self.assertIn(f"REFUSED: {what} ({name})", self.said)
+                self.assertEqual(self.proved, [])
+                (self.root / name).unlink()
+        self.patch(self.judged.shutil, "disk_usage", lambda _: types.SimpleNamespace(free=9.4 * 2 ** 30))
+        self.assertEqual(self.main("--go"), 1)
+        self.assertIn("REFUSED: 9 GB are free, not 10", self.said)
+        self.assertEqual(self.proved, [])
+
+    def test_its_help_names_what_has_to_be_there_before(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.rows.main(["prove", "--help"])
+        said = " ".join(out.getvalue().split())
+        for words in ("the client's patches have to be in place", "made after the owner's logout", "ends in -keep"):
+            self.assertIn(words, said)
 
     def test_its_folder_is_right_in_the_mind_s_snapshots(self):
         self.assertEqual(self.main("--go", out=self.root.parent / "elsewhere"), 1)
