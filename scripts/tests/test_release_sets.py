@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 import json
 import os
+import re
 import shutil
 import unittest
 from unittest import mock
@@ -622,6 +623,9 @@ class StimulusTest(JudgedCase):
             path.write_text(kept, encoding="utf-8")
 
 
+FULL_RUN, ELSEWHERE = "20261220_070000-brc-full-99999999", "20261220_070000-tott-tries-x-1234abcd"
+
+
 class WorldTest(JudgedCase):
     """Every world of the sets and of the build's stimuli ended in order, or the PM signs the crash with its cause."""
 
@@ -640,6 +644,53 @@ class WorldTest(JudgedCase):
                     self.refused(rf"crash: no signed line for {out} \w{{64}} \(.*{SETS}.*outside the code that")
                     self.approvals = [self.crash(out, self.realm.logs / out)]
                     self.assertIn(out, self.goes_on())
+
+    def test_a_crash_of_the_server_refuses_whatever_is_signed(self):
+        """As by the simpler rule: a `crash` line is for a world whose end was none (PM, 2027-01-01)."""
+        for folder, n, out in ((SETS, 1, "worldserver-20261220_120100.out"),
+                               (STIM, 0, "worldserver-20261220_100100.out")):
+            for word in ("ABORTED", "ASSERTION FAILED", "FATAL ERROR"):
+                with self.subTest(folder=folder, word=word):
+                    self.setUp()
+                    end = f"a line before it\n>> {word}\n\nand where it was"
+                    if n:
+                        self.ends[folder, n] = end
+                    else:
+                        shutil.rmtree(self.runs / folder)
+                        self.stim(folder, ends=(end, ENDED))
+                    self.approvals = [self.crash(out, self.realm.logs / out)]
+                    self.refused(f"{folder}: the server crashed, and no signed line lifts that: {out} says itself why "
+                                 "it ended")
+
+    def test_so_does_one_in_any_run_of_the_build_whatever_was_played(self):
+        """No line names a full run or another dungeon's test here, and it was the same server."""
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        for folder in (FULL_RUN, ELSEWHERE):
+            with self.subTest(folder=folder):
+                self.setUp()
+                self.sessions(folder, ends=(ENDED, ">> ABORTED"))
+                self.refused(f"{folder}: the server crashed, and no signed line lifts that: worldserver-20261220_072100"
+                             ".out says itself why it ended")
+                self.sessions(folder, ends=(ENDED, ENDED))
+                self.assertIn("crash dumps from the time of this build's runs: none in ", self.goes_on())
+                dump = self.realm.dump(7.5)  # an access violation leaves no word in the output
+                self.refused(f"{folder}: the server crashed, and no signed line lifts that: {re.escape(dump.name)}")
+                dump.unlink()
+                self.sessions(folder, ends=(ENDED, ">> ABORTED"), source=other)
+                self.goes_on()  # another build's
+
+    def test_a_run_of_any_kind_that_nobody_can_read_may_be_the_build_s(self):
+        run = self.sessions(ELSEWHERE)
+        self.goes_on()
+        (run / "state.json").write_text("{", encoding="utf-8")
+        self.refused(f"{ELSEWHERE}/state.json: it can't be read whole")
+        other = dict(self.source, revisions=dict(self.source["revisions"], source=self.before))
+        (run / "progress.json").write_text(json.dumps(dict(source=other)), encoding="utf-8")
+        self.assertIn(f"{ELSEWHERE} is another build's, and its state.json can't be read", self.goes_on())
+
+    def test_without_the_server_s_own_folder_nobody_knows_of_a_dump(self):
+        self.realm.server.unlink()
+        self.refused(f"{SETS}: its worlds can't be read [(]ValueError: no worldserver.exe in ")
 
     def test_so_does_the_log_that_the_sets_kept_of_a_session(self):
         self.ends[SETS, "s2"] = HALTED
