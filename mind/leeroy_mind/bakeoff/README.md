@@ -103,8 +103,8 @@ D=F:/azerothcore/mind-data
   at a time (`keep_alive` 5m per call, the model unloaded when the next begins), then the
   reflection model for the judge, and unloads every model it used at the end, an interrupted run
   (Ctrl+C) included. Models that are not pulled are listed as missing and skipped; the tool never
-  pulls one. Native mod-ollama-chat can still load Orion while it runs (bot chatter near a
-  player): for clean timings stop the worldserver too.
+  pulls one. If native mod-ollama-chat uses the same Ollama, it can still load its model
+  while this runs (bot chatter near a player): for clean timings stop the worldserver too.
 - **Which turns.** Captured turns of the last 14 days (the 14 before the stored plan's end on a
   resumed run) whose every line is in the Turing corpus (typed, not spoken, not deleted), of
   the chosen `--kinds` (`whisper`, `dm`, `gdm`, `discord`, `guild`, `officer`, `party`, `raid`,
@@ -176,7 +176,7 @@ replies of every candidate and the three baselines, `sent` included, shuffled an
 C. Replies that read the same are one option (a turn answered on the first try has `first` and
 `live` alike). `key.json` beside it says which is which. He rates every option 0-3 (0 empty,
 wrong, a bot tell or out of character; 1 generic or sycophantic; 2 specific and in her voice; 3
-would pass as her), as bake-off 1 was judged, and may pick one:
+would pass as her) and may pick one:
 `{"1": {"scores": {"A": 2, "B": 0}, "pick": "A"}}` (`"-"` is none; `{"1": "A"}` alone is a pick
 without ratings). `tally` gives per candidate the mean rating, the share rated 2 or more, and the
 pick rate (also `tally.json`). **The sheet quotes his own whispers and DMs, explicit ones too:
@@ -207,8 +207,7 @@ schema, does not fit or errs is skipped and the line goes without it. What it ma
 read back from the request (the memories under "You remember:", the earlier chat lines that are
 not hers, never the line she answers), since the composed prompt's own list is not stored. The
 result keeps the beat's want code or why it was skipped, never its words; the report gives how
-many turns used one and the wants. It combines with `prompt_variant` (bake-off 1's best was
-Orion + beat + situation on public channels). The beat is asked on every captured turn, game
+many turns used one and the wants. It combines with `prompt_variant`. The beat is asked on every captured turn, game
 channels too, which the live pipeline does not do.
 
 **`think` has three settings.** `false` (the default when the key is left out, as the live
@@ -218,23 +217,20 @@ HTTP 400), Qwen3 thinks by default too. A candidate whose `think` is not `false`
 one: the captured `stop` is dropped (the live blank-line stop would
 fire inside the thinking; the content is cut at its first blank line afterwards), `num_predict`
 is raised by `think_budget` and `num_ctx` raised to fit (4096 + 1400 becomes 6144).
-**Bake-off 1 (2026-11-16) found native thinking worse on Orion** (5-7 s, 400-550 words of prompt
-recap, 15-30% empty answers) and Qwen3 32B thinking empty at a small budget; the setting exists
-for other models, not to retry Orion's.
+**Native thinking made Orion's answers worse**, slower and often empty, and Qwen3's empty at a small
+budget; the setting exists for other models, not to retry those.
 
-Prompt variants (`variants.py`): `as_is` sends the captured messages unchanged. `situation` is
-bake-off 1's situation variant: of the system prompt's "How you talk here:" list it keeps the
-three hard rules (no talk of AI; write only your line; no other people's lines), the rule against
-invented shared history ("React only to the chat shown...", whose absence bake-off 1 blamed for
-the dense models' invented events) and the (nothing) rule, and drops the built-in soft ones (2009
+Prompt variants (`variants.py`): `as_is` sends the captured messages unchanged. `situation`
+keeps three hard rules of the system prompt's "How you talk here:" list (no talk of AI; write only your
+line; no other people's lines), the rule against invented shared history ("React only to the chat
+shown...", without which models invent events) and the (nothing) rule, and drops the built-in soft ones (2009
 slang, react to what happened, moody or wrong, no guilt-trip, the length rule); everything else
 stays (the persona card, the flirting rule, his tuning and nudge lines, the chat, the memories,
 the turn's instruction). A bullet it does not recognise as built-in (an owner overlay's wording)
-stays too. **It is a stand-in for the design's section 9 prompt**, which will also spend the freed
-tokens on what she is in the middle of. To add a variant, add a function to `VARIANTS` and its
+stays too. To add a variant, add a function to `VARIANTS` and its
 name to `config.VARIANTS`.
 
-A first bake-off 2 (design addendum, section 8; native thinking left out after bake-off 1):
+An example with one model's variants and a second model:
 
 ```toml
 [[candidate]]

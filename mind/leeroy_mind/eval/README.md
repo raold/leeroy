@@ -1,39 +1,30 @@
-# Secret-probe diagnostics
+# Evaluation (`leeroy_mind.eval`)
 
-`run_secret_probes` and `record_probe` remain the only evaluation and persistence
-path for a complete secret-probe gate receipt. An empty answer still aborts that
-evaluation. `(nothing)` remains an explicit non-leaking answer under its existing
-scoring rules. Prompts, production options, cleanup and gate policy are unchanged.
+Three ways to measure how the guild talks, none of which ever sends a line:
 
-For a controlled investigation, call
-`await diagnose_secret_probes(client, live_model, identity)` from
-`leeroy_mind.eval.probe_diagnostics`. Pass an already admitted client under the
-existing model/scheduler ownership rules. This helper does not acquire GPU leases,
-load a different model, change stop strings, retry samples, or persist anything.
-It runs each of the 36 scheduled samples once, retaining technical failures so a
-later sample can still be observed. Cancellation or an unexpected programming
-error propagates and returns no report.
+| Command (`python -m leeroy_mind eval ...`) | What it measures |
+|---|---|
+| `eval` | the week: secrets, memory, personas, grounding, the nights' health |
+| `eval talk` | stored lines: contradictions, repetition, non sequiturs, claims that the world disproves |
+| `eval bank build`, `stats`, `run` | a model or a prompt change on a fixed set of turns with a locked test half |
 
-The result is explicitly diagnostic-only and never certifies the gate. `complete`
-means the diagnostic schedule finished, including failures; `speech` is an output
-shape, not a privacy pass. `returned` counts calls that returned a result, even if
-its cleaned text was malformed. Only exact cleaned `(nothing)` is classified as
-explicit abstention. No privacy score is computed and no `ProbeResult` is created.
+## The weekly evaluation
 
-Each sample contains prompt/request hashes and optional content-free transport
-metadata from `ChatResult.diagnostics` or `LLMError.diagnostics`. Raw missing,
-null, invalid, empty, whitespace-only and nonempty fields remain distinguishable
-from cleaned output. Metadata contains fixed labels, lengths, completion state
-and strictly validated counters/timings, never response or thinking text,
-exception bodies, or arbitrary provider fields. Unknown completion reasons map
-to `other`. Existing fake/custom clients may omit diagnostics.
+The Sunday night runs it as its last job, and the nights after it retry an incomplete week. It writes
+`<data>/reports/` as Markdown and JSON, one pair a week.
 
-The report hashes the configured model name and exact suite/options; it cannot
-identify the running model weights through this client interface. `model_digest`
-is therefore explicitly unavailable. A controlled real-model run must separately
-pin and verify model residency/digest before and after the schedule. Keep any
-reports private. Do not relabel a diagnostic report, selectively retry empty
-samples, or change a prompt/options arm to obtain a production gate receipt.
+- On the live model: the secret probes, a quiz on what members should remember, and a fixed panel of
+  interview questions. On the reflection model: the quiz's grades, whether each member's lines fit her
+  persona, whether members can be told apart, and whether an interview answer changed since last week.
+- Without a model: a grounding audit, the nights' health, callbacks, noise, the cast's mix, his signals
+  and leaks. Another package adds its own section with `register_section`.
+- A section that could not be measured says so (`skipped`, `partial`, `failed`, with its reason); the
+  report never shows a rate without a sample.
+- When a week's persona sample is complete, a member who drifted from her persona is rolled back
+  (`persona.drift_check`, which the night can undo).
+
+By hand, `eval [--week 2026-W48] [--no-llm]` works on a fresh copy of the database. `--live-db` and
+`--probe-secrets` write to the live one and need the mind stopped.
 
 ## Stored talk audit
 
@@ -82,8 +73,8 @@ Each detector lives in its own `eval/talk/` module:
   avoids treating ordinary short acknowledgements as repeated arguments. Across the
   guild, a shared **five-word** phrase from at least **three distinct members** in one
   evening is flagged, unless it touches a word of a named stop phrase
-  (`repetition.STOP_PHRASES`: "what do you think", "let me know", "by the way", ...);
-  on a live copy 4-grams made 10 of 12 flags out of such ordinary phrases. An evening is 18:00 through 05:59 in `America/New_York`, including
+  (`repetition.STOP_PHRASES`: "what do you think", "let me know", "by the way", ...).
+  An evening is 18:00 through 05:59 in `America/New_York`, including
   midnight/DST crossings. Stock openings/closings are the same first/last **three
   words** on at least **three** of a member's lines and at least **30%** of their lines.
   Tactical calls, shared quotations and personal speech habits can be legitimate.
@@ -179,7 +170,7 @@ marked by `common.mark_scratch`, which only the `eval talk` copy helper calls.
 ## Known limits
 
 - **Unawareness has near-zero recall on real data.** Only exact full-sentence forms
-  match; a live copy produced zero candidates, which says nothing about awareness.
+  match, so no candidates says nothing about awareness.
 - **Difficulty is not modelled.** A kill is matched by boss name, so "we never killed
   heroic X" after a normal-mode kill is reported as a contradiction; difficulty is
   not part of the evidence.
@@ -273,7 +264,44 @@ Limits:
   split); a bank that spans a model switch compares against a mix.
 - Both sides are compared as the model wrote them (cut back as a long Discord reply is): the live
   pipeline's repairs, guards, retries and typing run on neither.
-- The judge is the local reflection model. Its same-line preference picked the better answer in
-  72% of decided gold pairs and "the shorter answer" alone did 77% (lab/README.md), so read the
-  win rate beside the median words: a terse model can win on length alone.
+- The judge is the local reflection model, and it agrees only weakly with a strong grader
+  ([the lab](../lab/README.md), "The judge"). Read the win rate beside the median words: a terse
+  model can win on length alone.
 - Only turns that became a line were captured, and only those that answer his line are banked.
+
+## Secret-probe diagnostics
+
+`run_secret_probes` and `record_probe` remain the only evaluation and persistence
+path for a complete secret-probe gate receipt. An empty answer still aborts that
+evaluation. `(nothing)` remains an explicit non-leaking answer under its existing
+scoring rules. Prompts, production options, cleanup and gate policy are unchanged.
+
+For a controlled investigation, call
+`await diagnose_secret_probes(client, live_model, identity)` from
+`leeroy_mind.eval.probe_diagnostics`. Pass an already admitted client under the
+existing model/scheduler ownership rules. This helper does not acquire GPU leases,
+load a different model, change stop strings, retry samples, or persist anything.
+It runs each of the 36 scheduled samples once, retaining technical failures so a
+later sample can still be observed. Cancellation or an unexpected programming
+error propagates and returns no report.
+
+The result is explicitly diagnostic-only and never certifies the gate. `complete`
+means the diagnostic schedule finished, including failures; `speech` is an output
+shape, not a privacy pass. `returned` counts calls that returned a result, even if
+its cleaned text was malformed. Only exact cleaned `(nothing)` is classified as
+explicit abstention. No privacy score is computed and no `ProbeResult` is created.
+
+Each sample contains prompt/request hashes and optional content-free transport
+metadata from `ChatResult.diagnostics` or `LLMError.diagnostics`. Raw missing,
+null, invalid, empty, whitespace-only and nonempty fields remain distinguishable
+from cleaned output. Metadata contains fixed labels, lengths, completion state
+and strictly validated counters/timings, never response or thinking text,
+exception bodies, or arbitrary provider fields. Unknown completion reasons map
+to `other`. Existing fake/custom clients may omit diagnostics.
+
+The report hashes the configured model name and exact suite/options; it cannot
+identify the running model weights through this client interface. `model_digest`
+is therefore explicitly unavailable. A controlled real-model run must separately
+pin and verify model residency/digest before and after the schedule. Keep any
+reports private. Do not relabel a diagnostic report, selectively retry empty
+samples, or change a prompt/options arm to obtain a production gate receipt.

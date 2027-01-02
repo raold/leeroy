@@ -132,10 +132,11 @@ class DungeonCase(records.JudgedCase):
                     kept=dict(judged=dict(build=self.build, dungeon="brc"), since=1.0))
         change(said)
         (folder / "phases.json").write_text(json.dumps(said), encoding="utf-8")
-        if noted is ...:
-            noted = f"{sha(exe)} *worldserver.exe\n"
         (folder / "worldserver.sha256").unlink(missing_ok=True)
-        if noted is not None:
+        if noted is ...:
+            self.assertTrue(hasattr(live := records.part("live"), "note"), "no release notes the server that it built")
+            live.note(folder, exe, self.repo)  # as `go` of that release does
+        elif noted is not None:
             (folder / "worldserver.sha256").write_text(noted, encoding="utf-8")
         return folder
 

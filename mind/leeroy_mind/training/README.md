@@ -1,6 +1,38 @@
-# Pull ledger foundation
+# The training ground
 
-The training service (`service.py`, `[training] enabled`, on by default) attaches
+It records every boss pull of his raids and the guild's offline raids in `mind.db` (the `tg_` tables),
+checks what each member did, and says what killed the raid. On top of that evidence it tries tactics in
+offline raids, runs a nightly rotation lab on target dummies and plans who takes over what worked. Members' bodies are
+changed only through journaled commands that are taken back.
+
+The switches are in `[training]` of `mind.toml`, read at start and on by default:
+
+| Key | What it does |
+|---|---|
+| `enabled` | the whole training ground |
+| `telemetry` | native records pulls, as the overhead gate allows |
+| `act` | the evidence may change a member's tactics, at the earliest 28 days after the first pull |
+| `experiments` | tactic trials in offline raids; needs `act` |
+| `lab` | the nightly rotation lab on dummies |
+| `spread` | on Sundays: plans which members should take over a setup that proved better (healing only so far); needs `act` |
+| `benchmark` | weekly raids by a rival guild, to compare with |
+| `lead_voice` | urgent callouts by the raid lead |
+| `playbooks` | scores the [raid playbooks'](../raidplay/README.md) checks; the responder needs it |
+
+Windows, counts and thresholds (`observe_days`, `lab_*`, `benchmark_*`, `gate_*`) are in `config.py`,
+class `TrainingConfig`. Native has switches of its own, `Leeroy.Telemetry.Enable` and
+`Leeroy.Training.Enable`. Turning a switch off is no proof that every body is restored: keep journals and
+pending receipts until the cleanup is confirmed.
+
+Commands, all `python -m leeroy_mind training <command> --data-dir <mind-data>`:
+
+- reading, also while the mind runs: `status`, `gate`, `report`, `trials`, `cards`, `lessons`, `lab`,
+  `hurt`, `fixes`, `debrief`, `voicecheck`, `spells check`;
+- writing, only with the mind stopped: `rescore`, `rollback`, `stock`, `lab-clear`, `gate --reset`.
+
+## The pull ledger
+
+The training service (`service.py`) attaches
 the ledger to the mind. The ledger accepts parsed training events through
 `Ledger.on_event`; the service calls `Ledger.on_connection` at connection changes
 and `Ledger.expire` periodically. No command, model, game connection, or live database is opened by this module.
@@ -55,9 +87,10 @@ positions remain available; incomplete or aborted pulls and non-fight steps
 never become scoreable. Future metric producers must apply the per-metric
 restrictions documented in `store.py` and the C++ training README.
 
-# The overhead gate measures his raids too
+## The overhead gate
 
-While the gate is in `ab` it measures his raids (raid nights and the add-command
+Recording costs the worldserver time, so the gate compares recorded and unrecorded fights before
+anything may act on the evidence. While it is in `ab` it measures his raids (raid nights and the add-command
 groups the raid night adopts) as well as offline raids. Each kind keeps its own
 per-family parity counter (`tg_gate:family:<map>:<difficulty bits>` for offline
 raids, `tg_gate:family:his:<map>:<difficulty bits>` for his) and its own
@@ -80,7 +113,7 @@ fights without two samples, incomplete routes, or visits to different raid
 sizes/difficulties may add no pairs. When a boss terminal arrives late, the
 writer discards stats whose native timestamp is after the fight ended; at
 least two in-fight samples must remain. Existing receipt validation stays
-strict, and historical invalid receipts are not repaired automatically.
+strict, and invalid receipts are not repaired.
 
 To finish a stalled gate, collect the missing opposite-arm measurements on
 repeat visits to the same raid kind, map and difficulty, with comparable
@@ -118,16 +151,16 @@ after `passed_at` (`store.full_since_ms`): the Realm's "faster than us"
 (`realm/race.py` `_guild_best`) and the lead's "fastest kill yet"
 (`facts.TalkHook`). Medians and descriptive counts may still use the sample.
 
-# Untanked seconds
+## Untanked seconds
 
 The generic `behind` (melee in the boss's front half for more than 30% of the
 time) and `aggro` (a non-tank held by the boss for 2 s or more) checks leave out
 every second nobody can tank the boss (`checks.untanked_seconds`): each observed
 second the boss track names no player victim (not attackable, in the air, in the
 other realm, holding no one), and with `[training] playbooks` each second of a
-playbook phase marked `no_tank` (raidplay README; today Kel'Thuzad's phase one).
+playbook phase marked `no_tank` ([playbooks](../raidplay/README.md)).
 The `behind` share is of the remaining seconds. Pulls store checks version 3, or
-4 with the playbooks (1 and 2 before); every stored pull below it is rechecked
+4 with the playbooks; every stored pull below it is rechecked
 once, by `rescore_stored` in the training ground's load step at the next mind
 start (after the spell book loads, with him offline and no raid running) or by
 `training rescore` with the mind stopped. A recheck zeroes the pull's old
@@ -140,7 +173,7 @@ connection keeps past `busy_timeout` is left as it was, logged
 pruned at 04:30, so a pull rechecked after that has no positions: its `behind`,
 `aggro` and `spread` failures become `*:tracks` coverage gaps, not passes.
 
-# What hurt them
+## What hurt them
 
 `python -m leeroy_mind training hurt [--context MAP:BOSS:DIFFICULTY|MAP:*:DIFFICULTY]
 [--last N] [--kind his|offline|benchmark]` reads stored pulls (read-only, never
@@ -158,23 +191,21 @@ since the last one (meta `tg:spell_names:rowid`). The console's Training tab
 shows the same report for the 12 most recently fought bosses. Each context also
 counts its trivial pulls (`trivial_pulls`, `trivial` by reason), see below.
 
-# Trivial pulls
+## Trivial pulls
 
 A pull is trivial when it is a kill with no recorded death (his included) and
 either lasted under 10 s or he did at least 99% of the recorded boss damage
 (`score.trivial_reason`; damage is requested, so this is a share, and his guid
-is meta `human_guid`). A wipe, or any pull with a death, is never trivial (PM
-ruling 2026-12-05): a wipe he carried, such as an H25 Lich King wipe with 30
-deaths, keeps its score. A trivial pull carries no signal about the cast:
+is meta `human_guid`). A wipe, or any pull with a death, is never trivial, so a
+wipe he carried keeps its score. A trivial pull carries no signal about the cast:
 its checks are stored as usual, but it gets no score (`score` NULL,
 `score_basis = "trivial"`), so it stays out of every score, the weekly report's
 contexts, the coach and every farm status (listener, experiments, report, new
 benchmark baselines, and spread, whose farm history and healer HPS skip it in
-`spread._guild_pulls`). Stored pulls get it when they are next scored, which
-the checks version bump forces once for all of them. `hurt` and `fixes` still
+`spread._guild_pulls`). `hurt` and `fixes` still
 read trivial pulls and label them.
 
-# What to fix first
+## What to fix first
 
 `python -m leeroy_mind training fixes [--since DAYS] [--no-logs]
 [--native-log-dir PATH]` (read-only, never migrates) joins what hurt the cast
@@ -207,11 +238,12 @@ playbook (the debrief's rule), and the counts are lower bounds. The console's
 Training tab shows the same list ("What to fix first") from mind.db only,
 without the logs' activations.
 
-The rotation lab (`[training] lab`) starts a night only after this process has seen a hello whose
-`features` list `dummy_party_on_arrival` (`lab_runner.DUMMY_FEATURE`). A native without it formed each
-dummy-trial bot's solo party before the teleport to Orgrimmar, and the core disbands a one-member group as
-its bot lands on another map, so every trial it accepted failed `ownership_changed` and blocked the lab
-(2026-11-10..14). Against such a native the lab claims nothing, sends nothing and logs
+## The rotation lab
+
+The lab (`[training] lab`) starts a night only after this process has seen a hello whose
+`features` list `dummy_party_on_arrival` (`lab_runner.DUMMY_FEATURE`): the core disbands a one-member
+group when its bot lands on another map, so a native that forms the party before the teleport fails every
+trial. Against such a native the lab claims nothing, sends nothing and logs
 `training_lab_native_unsupported` once; its reason reads `native_dummy_unsupported`.
 
 A lab blocked on its current trial clears itself once native has said that trial let go of its bodies:
@@ -221,13 +253,12 @@ trial= evidence= members=`). It ends the night exactly as the operator's `traini
 result, every receipt kept, a summary with the halt as its reason, `recovered.by = "native"`) and releases
 the lab's body claims. A member with a standing setup or a record that would not validate keeps the block
 (`training_lab_recovery_refused reason=`, once per reason); any other block (no trial in flight, a mind-side
-restoration) stays the operator's. On 2026-11-23 native released its trial at 07:01 (`unfinished=1507`) and
-the lab's 8 members stayed held for more than a day until an operator could stop the mind for `lab-clear`.
+restoration) stays the operator's.
 
 The lab reads its members' bodies in one snapshot (`TrainingPorts.holders_of`, `BodyLedger.holders_of`):
-its eligibility pass over the cast, its "still ours" check and its preemption check. One `holder()`
-per member read every body source again, the whole Realm journal included, and on 2026-11-22 held
-the mind's event loop at 100% CPU for 40 minutes until `[training] lab = false`.
+its eligibility pass over the cast, its "still ours" check and its preemption check. Never ask `holder()`
+once per member there: each call reads every body source again, the whole Realm journal included, and that
+can hold the mind's event loop for many minutes.
 Discovery speakers and the weekly spread score pass also use one snapshot per eligible
 cohort. Spread refreshes the selected recipients and sources together again immediately
 before committing plans. Missing entries remain held; a batch never extends an old proof.
@@ -289,7 +320,7 @@ checked after opening. Output contains selected IDs, codes, counts and static
 playbook labels, never raw logs/chat/payloads. The CLI has an eight-second
 query/read budget and Ops four seconds with one worker at a time. Retention
 gaps and suppressed records cannot be disproved, so log counts are always
-lower bounds. A read-only report requires no migration or native rebuild.
+lower bounds.
 
 ### Debrief proposals (`--propose`)
 
@@ -323,5 +354,5 @@ run is removed), and prints a JSON summary. Local data, never committed.
   1 s are one cast; run-outs are measured only for casts with no player target (centred on the caster), worded by
   `handled_by`.
 - Anything else is **not a playbook lever**, with its reason: stock playerbots handles it (`handled_by = "playerbots"`),
-  the responder does not act on it, left in time, too little evidence, or the raid brain's interrupts (#599).
+  the responder does not act on it, left in time, too little evidence, or the raid brain's interrupts.
 - No post-raid hook: it is a CLI the PM runs after a raid, because a proposal needs a human to read it.

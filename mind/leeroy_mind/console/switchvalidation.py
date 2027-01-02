@@ -88,16 +88,18 @@ def valid_table(name, table, raw):
                     all(type(t) is str and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',t) for t in v))
         return not set(table)-{f.name for f in fields(ServerConfig)} and all(valid(k,v) for k,v in table.items())
     if name == 'realm':
-        from leeroy_mind.realm.config import RealmConfig, _month_day
+        from leeroy_mind.realm.config import RETIRED, RealmConfig, _month_day
         def valid(k,v):
-            if k in ('enabled','gank_human'):
+            if k in RETIRED:
+                return True
+            if k == 'enabled':
                 return type(v) is bool
             if k == 'trial_rank':
                 return type(v) is int and 2<=v<=9
             if k == 'member_cap':
                 return type(v) is int and 1<=v<=1000
             return _month_day(v)
-        return not set(table)-{f.name for f in fields(RealmConfig)} and all(valid(k,v) for k,v in table.items())
+        return not set(table)-RETIRED-{f.name for f in fields(RealmConfig)} and all(valid(k,v) for k,v in table.items())
     if name == 'training':
         from leeroy_mind.training.config import load_training_config
         try:

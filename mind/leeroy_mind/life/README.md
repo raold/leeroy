@@ -1,16 +1,15 @@
 # Her day (`leeroy_mind.life`)
 
 A member's day outside the game: a deterministic plan of her local day built from her persona,
-where she is at any minute, and how closely she is watching the game and Discord. Section 1 of
-the human-likeness design ("Her day: presence and availability").
+where she is at any minute, and how closely she is watching the game and Discord.
 
-**`[life] availability`** (0-10, code default 0: always present, today's behaviour; the release
-sets 6, the design point) moves Discord presence and the replies on her own time (below,
-"Presence on Discord"), who answers him in game and how soon (below, "In game: who answers and
-how soon") and her stepping away mid-conversation (below, "Interruptions and coming back").
+**`[life] availability`** (0-10, code default 0: always present; 6 is the design point) moves Discord
+presence and the replies on her own time (below, "Presence on Discord"), who answers him in game and how
+soon (below, "In game: who answers and how soon") and her stepping away mid-conversation (below,
+"Interruptions and coming back").
 **`[life] state`**
 (default true) records each member's feeling through the day (below, "Her
-feeling right now"); talk reads it into her prompt. There is no migration and no native change.
+feeling right now"); talk reads it into her prompt.
 
 The day, presence, state and interruption models (`day.py`, `presence.py`, `state.py`,
 `interrupt.py`) are pure: no clock, no
@@ -37,9 +36,8 @@ member without a home keeps US Eastern, as Discord presence has it (`local_time`
 
 From `job + " " + rhythm`, case-folded. With `[talk] coherence` on (default on; read at the
 mind's start and at his login; off, a card reads exactly as the table reads it and the rows
-marked "coherence" below do not exist) three readings come around the table (2026-11-17, the
-self-play audit: a bartender, a trainer with early clients, a half-day worker and a paralegal on
-maternity leave all had the `day` plan). They read only **clauses about work**: the text is
+marked "coherence" below do not exist) three readings come around the table, because a bartender,
+a half-day worker or someone on leave has no `day` plan. They read only **clauses about work**: the text is
 split at commas, full stops, brackets, "and", "then", "but", and a clause about raiding,
 playing, the game, the guild, being online, the gym, sleep or "after work" is left out, so
 "raids 8pm to 11pm", "early mornings at the gym" and "opens the guild bank" shape nothing.
@@ -155,8 +153,7 @@ event the day cannot have reads as `none`.
 
 In game, a member in his group always gives full attention.
 
-**Availability** (`[life] availability`, 0-10; 6 is the design point; 0 means always present and
-the callers keep today's behaviour):
+**Availability** (`[life] availability`, 0-10; 0 means always present: no draw, no delay):
 
 - `attention_weight(att, availability)` = `BASE_W[att] ** (availability / 6)` with full 1.0,
   half 0.6, glancing 0.2, none 0.05; 1.0 at availability 0.
@@ -177,9 +174,8 @@ the callers keep today's behaviour):
 
 ### Her evening under a job shape (`[talk] coherence`)
 
-With the switch on no job shape alone has her asleep before 23:30 (`day.BED_FLOOR`): the early
-plan sleeps from 21:00-22:00, the hours he plays, and five of six live cards read as early
-shifts say they play late. A card that states late play (the night-owl field, "late nights",
+With the switch on no job shape alone has her asleep before 23:30 (`day.BED_FLOOR`), or an early
+plan would sleep through the hours he plays. A card that states late play (the night-owl field, "late nights",
 "up late", "raids evenings", "raid nights", "plays until 11pm", "nights are for the game") is
 awake until midnight; a card that states an early bedtime ("in bed by nine", "early nights")
 keeps its shape's. Her work hours and waking time are the shape's as before. The `life day|now`
@@ -222,7 +218,7 @@ These defaults are `config.LifeCfg`, read as `MindConfig.life`. An invalid
 `availability` that is not an integer 0-10 (a bool is not) reads as 0, a `state` that is not a
 boolean as false and a `wow_vs_life` that is not an integer 0-10 as 5, each logged once per value
 (`life_<key>_invalid key= want= default=`, never the value); a `[life]` that is not a table reads
-as empty (`life_invalid`). The night still refuses an invalid `wow_vs_life` as before
+as empty (`life_invalid`). The night refuses an invalid `wow_vs_life`
 (`nightly.settings.load_life` raises `ConfigError`, logged `nightly_config_error`). `availability` is also a world dial
 (console Tuning, `tuning.dials.WORLD_DIALS["availability"]`): an override in mind.db replaces
 mind.toml's value without writing it.
@@ -238,19 +234,19 @@ member without a persona.
 
 ## Presence on Discord
 
-With availability above 0, `discord.presence.presence_of` (unchanged signature, so every caller
+With availability above 0, `discord.presence.presence_of` (every caller
 follows: the Discord talk, the server engine and its seats, DMs and reactions, banter, decisions
 and the console) reads her day:
 
 - **State:** `discord_state(presence_at(p, local, medium="discord"), dnd_day=...)` with the same
-  dnd day as today (one weekday in seven): asleep offline; at work idle, or dnd on her dnd day;
+  dnd day (one weekday in seven): asleep offline; at work idle, or dnd on her dnd day;
   driving, at the gym or out idle; home duty, free and gaming online. A member in his group is
-  online and playing, as today.
+  online and playing.
 - **Playing:** online, her game body online and a gaming block (or in his group).
 - **Status line** (`status_text`, `STATUS_SHARE` unchanged): work `at work` / `in meetings` /
   `working` (and `lunch break` 12:00-13:00), commute `commuting` / `on my way home`, home duty
   `kids' bedtime` / `family time` / `making dinner`, gym `at the gym`, out `out tonight`; free and
-  gaming (or playing) take today's clock evening and late phrases, never the clock's work or
+  gaming (or playing) take the clock's evening and late phrases, never the clock's work or
   commute.
 
 **Replies on her own time.** `DiscordTalk.own_time()` is `[talk] dm_own_time` or availability
@@ -261,22 +257,28 @@ she is away by her schedule
 (asleep, at work, driving, at the gym, out): `discord_dm_later`, meta
 `discord:dm:deferred:<guid>`, then `discord_dm_answered_later` (urgent words and three posts in a
 row still cut the wait). The waits (`owntime.PHONE_S` for idle and dnd, `BACK_S` after she is
-back) are scaled by `max(availability, 1) / 6`, never under 30 s (`LIFE_FLOOR_S`): 6 keeps
-today's bounds. A late answer says where she was from her day (`life.presence.away_words(...,
+back) are scaled by `max(availability, 1) / 6`, never under 30 s (`LIFE_FLOOR_S`). A late answer says where she was from her day (`life.presence.away_words(...,
 "discord")`: asleep, at work, driving, at the gym, out, with the kids, away from your phone).
 `[talk] dm_own_time` keeps its meaning and stays the owner's.
+
+**The longest wait.** `[life] dm_wait_cap_s` (default 75; 0 = no cap; an invalid value reads 75) caps how
+long his Discord DM, or a group DM line that names her, waits for her answer, whatever `availability`
+says: idle and do-not-disturb alike, twice the cap for a member asleep or not about, and for a
+post made while she stepped away. The cap is applied in `discord/owntime.due_at` after the
+availability scaling; a capped wait is drawn in the cap's upper half. An answer that waited 45 s
+or more says where she was (the LATE shape with `[talk] shape`, else the late note). The mind
+writes the cap in force to meta `life:dm_wait_cap_s`; health's `owner-replies` bound follows it.
 
 **The console** has no mind.toml of the mind's: `console/discordview._members` reads meta
 `life:availability` (an integer string 0-10; anything else is 0) and pins it before computing
 presence, so the Discord tab shows the members away that the mind has away.
 
-Availability 0 is exactly today's presence, status line and DM timing (pinned by a hash of a
+At availability 0 presence, status line and DM timing come from the clock alone (pinned by a hash of a
 week of states in `tests/life/test_discord_presence_life.py`).
 
 ## In game: who answers and how soon
 
-With availability above 0 (at 0 every line below is skipped and the talk engine draws exactly
-today's numbers from its own generator):
+With availability above 0 (at 0 every line below is skipped):
 
 - **Who.** Every speaker weight in game (`talk.pipeline._weigh`: answers to his lines, greeters,
   openers, whispers, raid reactions, the owed watch's rescues) is multiplied by
@@ -292,7 +294,7 @@ today's numbers from its own generator):
   The rest go out in order of their delay: the first waits its own draw, each later one
   `max(uniform(2, 6), its draw - the one before)` (one job says them one after another), and the
   first carries the owed answer. Logged `reply_latency: line= guid= att= delay_s= owed=0|1`. A line
-  he spoke in a voice room is answered on today's timing (the members there are in the room with
+  he spoke in a voice room is answered without these delays (the members there are in the room with
   him). The altered states' delay multiplier is not applied to these draws, so the cap holds.
 - **Waiting answers.** An answer in its delay can be hurried (`Pipeline.hurry`: `TurnMeta.wake`,
   `Pipeline._delay`). His whisper to a member whose answer to him is still waiting plans nothing
@@ -311,7 +313,7 @@ today's numbers from its own generator):
   once it was being composed: his "gn all" then /logout still reaches him). Neither this session's
   end nor a later logout cancels it (`carried_jobs`). Logged `life_carried: guid= line=`; the owed
   watch logs `owed_carried: line= guid=` and keeps the stretch until her DM answer lands (it
-  closes it); if that answer never comes, the whisper waits for his next login, as before.
+  closes it); if that answer never comes, the whisper waits for his next login.
 - **A mind stop** (`MindApp._shutdown` sets `TalkEngine.stopping`; a clean stop, or one after the
   bridge dropped) carries nothing into the shutdown: the owed watch keeps every whisper of his
   still owed (an answer waiting, composing, held, or carried to her DM) in meta `life:carried`, a
@@ -319,23 +321,20 @@ today's numbers from its own generator):
   `owed_persisted: whispers=`). The next start reads and clears it (`owed_restored: line= guid=
   dm=`) and, once its start grace has passed, answers each again: in her DM while he is offline
   (`owed_rescue ... channel=dm:<guid> ... reason=restored`, then `owed_carried`), else by whisper.
-  A crash writes nothing (as before).
+  A crash writes nothing.
 - **Health.** `owner-replies` reads `life:availability` from meta: above 0 a game line is answered
   in time within `game_cap_s` plus 2 minutes, a DM or group DM by when her own time answers it
   (`owntime.due_at`, the latest she would: never urgent; a group DM's slowest member) plus 2
-  minutes, and her DM line answers his whisper too. At 0 it is today's 5 minutes.
+  minutes, and her DM line answers his whisper too. At 0 the bound is 5 minutes.
 - **Her state** is read once per member per `STATE_SNAPSHOT_S` (30 s; `StateBook.get` costs about
   three queries).
 - **Discord.** His group DM drawn to one member (no one named) goes to its members online by their
-  day when there are any, never first to one idle at work while another is online (review-335
-  P3-E).
+  day when there are any, never first to one idle at work while another is online.
 
-Unverified without a live model: how her late answers read (the late excuse is Task 9's shape).
-
-## Interruptions and coming back (`life/interrupt.py`, core plan Task 10)
+## Interruptions and coming back (`life/interrupt.py`)
 
 With availability above 0 (no draw at 0, so nothing moves), after a line of hers to him in their
-whisper or her Discord DM her day can call her away mid-conversation (spec section 1: "brb",
+whisper or her Discord DM her day can call her away mid-conversation ("brb",
 "kid's up", "boss walking by"). In memory only: a mind restart forgets every away.
 
 - **When it is drawn** (`LifeService.after_line`, from the talk's `_after_sent`, so only after a
@@ -349,10 +348,13 @@ whisper or her Discord DM her day can call her away mid-conversation (spec secti
   message of hers replies to yet (its answer was dropped and waits for the owed watch's rescue),
   or a stretch of his the owed watch still holds for her (`OwedWatch.open_for`). Never in a quiet
   (`_quiet`, as nothing starts a conversation with him then): his raid's fight, wipe silence or
-  debrief, a boss fight of his group, his AFK, the quiet after his login.
+  debrief, a boss fight of his group, his AFK, the quiet after his login. Never within 60 s of his
+  message, after his bad news (`talk/hisline.py`) or in an explicit scene he is turning up; and a work
+  line needs a workplace (`interrupt.workplace`): a member on leave, at home or out of work gets the
+  home lines, one who works from home has no boss walking by.
 - **The draw** (`draw_interruption`, seeded `("interrupt", night, her, minute, her line id)`):
   her block as her presence on that medium says it (her own game's while she plays in his WoW
-  group: PM log D15). `p = BASE[block] * availability / 6 * (1 + max(0, stress))`:
+  group). `p = BASE[block] * availability / 6 * (1 + max(0, stress))`:
 
   | Block | BASE | Median away at 6 | Reason, her line |
   |---|---|---|---|
@@ -419,7 +421,7 @@ whisper or her Discord DM her day can call her away mid-conversation (spec secti
   now seeing this (you were away): say so in a few words, then answer." (a DM keeps its DM
   wording and length first), and her day's own excuse is left out. In her DM the own-time late
   note is then left out too; without a shape (shape off, `dm_mirror` 0, a photo's turn) the late
-  note says "while you were away" (from 10 minutes late, as before).
+  note says "while you were away" (from 10 minutes late).
 - **Coming back** (`LifeService.tick`, every second from the app's ticker): once an away has
   ended, to a conversation he left quiet since her brb she says her drawn back line the same way
   (a whisper only while he is in game), else nothing. Withheld (`_back_held`) if he writes first,
@@ -427,7 +429,7 @@ whisper or her Discord DM her day can call her away mid-conversation (spec secti
   Logged `life_back: guid= said=0|1`.
 - **Health.** Recent aways are in meta `life:away:<guid>` = `<since>,<until>;...` (unix seconds,
   numbers only; at most 64 intervals; `LifeService._mark`; each dropped a day after it ended).
-  The old single-interval value still reads. Early returns replace their own interval;
+  Early returns replace their own interval;
   a later interruption never removes the earlier post's bound. Writing and pruning share one transaction. The
   mind never reads it back (a restart forgets every away); health's `owner-replies` bound for his
   DM or group-DM post made during an away is no sooner than her return plus 120 s, plus its
@@ -440,7 +442,7 @@ whisper or her Discord DM her day can call her away mid-conversation (spec secti
 
 ## Her feeling right now (`life/state.py`, `life/statebook.py`)
 
-Section 3 of the human-likeness design. **`[life] state`** (default true): while it is on, `LifeService.state` is a `StateBook` and each member carries five numbers,
+**`[life] state`** (default true): while it is on, `LifeService.state` is a `StateBook` and each member carries five numbers,
 each in [-1, 1], that move through her day. While it is off, `LifeService.state` is None and
 nothing is read or written. Game latency and who answers read her energy, stress and social (above,
 "In game"), and talk reads it for her mood line, "It lands" and the draws. Only cast members move: a guild
@@ -523,7 +525,7 @@ only when `to_him`, never on another member's turn.
 `lands(state, tone, agreeableness=, forms=)` is how his line lands on her now ("it stings", "it
 annoys you", "nice, but you're still a bit sore with him", "it makes you smile", "one more thing
 on a busy day", "it barely registers", "you're not feeling it right now", or ""): a feeling, never
-how much she says (review-340: the reply's length is the shape's).
+how much she says (the reply's length is the shape's).
 
 **Logs**: `life_state_tick impulses=<n> members=<n>`, at most once a minute when something moved;
 `life_state_row_skipped` and `life_state_failed` as above. Ids, counts and codes only: no text,
@@ -548,18 +550,3 @@ on a turn from her persona and her presence then (talk/README.md, "Wants"). `sta
 member, `<guid> now valence= energy= stress= social= toward_him= stored=<age>|none` (her
 feeling now, two decimals) and `<guid> baseline ...`; it never writes, even while `[life]
 state` is off. Exit 0 done, 1 unknown guid or a database error, 2 no `mind.db`.
-
-## His DMs are answered promptly (2026-11-17)
-
-`[life] dm_wait_cap_s` (default 75; 0 = no cap; an invalid value reads 75) is the longest his
-Discord DM, or a group DM line that names her, waits for her answer, whatever `availability`
-says: idle and do-not-disturb alike, twice the cap for a member asleep or not about, and for a
-post made while she stepped away. The cap is applied in `discord/owntime.due_at` after the
-availability scaling; a capped wait is drawn in the cap's upper half. An answer that waited 45 s
-or more says where she was (the LATE shape with `[talk] shape`, else the late note). The mind
-writes the cap in force to meta `life:dm_wait_cap_s`; health's `owner-replies` bound follows it.
-
-Interruptions (`interrupt.py`, `LifeService._after_line`) never start within 60 s of his message,
-after his bad news (`talk/hisline.py`) or in an explicit scene he is turning up, and a work line
-needs a workplace (`interrupt.workplace`): a member on leave, at home or out of work gets the
-home lines, one who works from home has no boss walking by.

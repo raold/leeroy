@@ -97,7 +97,6 @@ SWITCHES = (
     ('world','selfies','World persona selfies','world.enabled; selfies.enabled',True),
     ('playstyle','enabled','Play styles','Leeroy.PlayStyle.Enable = 1',True),
     ('realm','enabled','The Realm','Leeroy.Realm.Enable = 1; realm/blocklist.txt',True),
-    ('realm','gank_human','Gankers may attack him','realm.enabled',True),
     ('training','enabled','Training','',True),
     ('training','telemetry','Training telemetry','training.enabled',True),
     ('training','act','Training acts on what it learns','training.enabled',True),

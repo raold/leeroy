@@ -85,7 +85,7 @@ Free GPU stops it too. The worker's whole process tree ends before any live mode
 outcome names the cause: his post, an answer owed to him, a group DM's answer, his login and so
 on.
 
-**A run a lease stopped resumes by itself** (2026-11-21): the same local day, at least two
+**A run a lease stopped resumes by itself**: the same local day, at least two
 minutes after it stopped (an offline raid's start refused as `driver_pending` tries again after
 one), once the click's own checks pass again; the mind looks every minute. Sets already ready
 stay ready, so the resumed run renders what is still queued. His Stop (also pressed while it
@@ -139,9 +139,9 @@ counts only.
 
 ## Operator notes
 
-- No migration and no switch: the button appears with this release and does nothing until
-  clicked. Rolling back leaves only harmless `manual:` receipts.
-- Ops' **Render now** is unchanged: it still asks the booth (`booth = true` only) under the
+- There is no switch: the button does nothing until clicked. Rolling back leaves only harmless
+  `manual:` receipts.
+- Ops' **Render now** is a different button: it asks the booth (`booth = true` only) under the
   booth's own limits, and refuses while a Render selfies run renders.
 - A run renders whatever is queued when it starts, plus "4 more" asked while its sets render.
   Photos planned after it started wait for the night or the next run.
